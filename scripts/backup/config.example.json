@@ -1,0 +1,17 @@
+{
+  "bot_dir": "/opt/vernatun-bot/bot",
+  "env_file": "/opt/vernatun-bot/.env",
+  "repo_dir": "/var/lib/vernatun-participants-backup/repository",
+  "state_dir": "/var/lib/vernatun-participants-backup/state",
+  "staging_root": "/run/vernatun-participants-backup",
+  "recipient_file": "/etc/vernatun-backup/age-recipient.txt",
+  "ssh_key": "/etc/vernatun-backup/github-deploy-key",
+  "known_hosts": "/etc/vernatun-backup/known_hosts",
+  "ssh_config": "/etc/vernatun-backup/ssh_config",
+  "remote": "git@github.com:Nighttech1/Vernatun-Bot-Base.git",
+  "postgres_container": "vernatun-postgres",
+  "node_bin": "/usr/bin/node",
+  "docker_bin": "/usr/bin/docker",
+  "git_bin": "/usr/bin/git",
+  "age_bin": "/usr/bin/age"
+}

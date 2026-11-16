@@ -1,0 +1,21 @@
+[Unit]
+Description=Vernatun Telegram Bot
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=8
+
+[Service]
+Type=simple
+User=vernatun-bot
+Group=vernatun-bot
+WorkingDirectory=/opt/vernatun-bot/bot
+ExecStart=/bin/bash -c 'mkdir -p logs; exec /usr/bin/node dist/index.js >>logs/bot-run.log 2>&1'
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=20
+SyslogIdentifier=vernatun-bot
+
+[Install]
+WantedBy=multi-user.target

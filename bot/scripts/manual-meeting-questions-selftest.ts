@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import type { Context, Telegraf } from "telegraf";
+import type { EnvShape } from "../src/env.js";
+import { CB_MEETING_QUESTIONS, cartelQuickInlineKeyboard } from "../src/help/familyMenu.js";
+import { registerMeetingQuestions, type ManualMeetingQuestionsOptions } from "../src/modules/preflightPoster/registerMeetingQuestions.js";
+import { DISCUSSION_FORMAT, type MeetingDiscussion } from "../src/modules/preflightPoster/meetingDiscussion.js";
+
+const creator = 42;
+const env = { botCreatorTelegramUserId: creator } as EnvShape;
+const root = await fs.mkdtemp(path.join(os.tmpdir(), "vernatun-manual-questions-"));
+type Handler = (ctx: Context) => Promise<void>;
+
+function guide(topic: string, long = false): MeetingDiscussion {
+  const questions = Array.from({ length: 20 }, (_, i) => ({
+    ru: long ? `Как ${"важный ".repeat(16)}выбор ${i + 1} меняет жизнь?` : `Как выбор номер ${i + 1} влияет на ваше развитие?`,
+    hy: long ? `Ինչպե՞ս է ${"որոշում ".repeat(22)}${i + 1} ազդում կյանքի վրա։` : `Ինչպե՞ս է ${i + 1} որոշումն ազդում ձեր զարգացման վրա։`,
+  }));
+  return { format: DISCUSSION_FORMAT, topic, questions, answerReview: { version: 1, status: "passed",
+    reviewerThreadId: "00000000-0000-4000-8000-000000000001", checkedPairs: 190, repairRounds: 2,
+    questionSha256: createHash("sha256").update(JSON.stringify(questions)).digest("hex") } };
+}
+const sheet = (topic: string) => ({ ok: true as const, event: { topic, date: "10.11.26", time: "20:00", place: "Тестовое место", note: "Не передавать примечание модели" }, brief: "unused" });
+function harness(name: string, options: ManualMeetingQuestionsOptions = {}, failQuestionPart = 0, configuredEnv = env) {
+  const actions = new Map<string, Handler>();
+  const commands = new Map<string, Handler>();
+  const sent: { uid: number; text: string }[] = [];
+  let questionParts = 0;
+  const bot = { action: (key: string, handler: Handler) => actions.set(key, handler), command: (key: string, handler: Handler) => commands.set(key, handler),
+    telegram: { sendMessage: async (uid: number, text: string) => {
+      if (text.startsWith("🗣 20 вопросов") || /^\d+\. /u.test(text)) {
+        questionParts++;
+        if (questionParts === failQuestionPart) throw new Error("injected transport failure");
+      }
+      sent.push({ uid, text }); return { message_id: sent.length };
+    } },
+  } as unknown as Telegraf;
+  const control = registerMeetingQuestions(bot, configuredEnv, { stateDir: path.join(root, name), ...options });
+  return { actions, commands, sent, control };
+}
+function context(id: number, options: { uid?: number; chatId?: number; group?: boolean; callbackId?: string; bot?: boolean } = {}): Context {
+  const uid = options.uid ?? creator;
+  return { from: { id: uid, is_bot: options.bot ?? false }, chat: { id: options.chatId ?? uid, type: options.group ? "supergroup" : "private" },
+    update: { update_id: id }, ...(options.callbackId ? { callbackQuery: { id: options.callbackId, data: CB_MEETING_QUESTIONS } } : {}),
+    answerCbQuery: async () => {},
+  } as unknown as Context;
+}
+async function until(predicate: () => boolean) { for (let n = 0; n < 100; n++) { if (predicate()) return; await new Promise(r => setTimeout(r, 10)); } throw new Error("Fixture did not advance"); }
+
+try {
+  assert.ok(!JSON.stringify(cartelQuickInlineKeyboard()).includes(CB_MEETING_QUESTIONS));
+  assert.ok(JSON.stringify(cartelQuickInlineKeyboard({ meetingQuestions: true })).includes("🗣 Сформировать вопросы"));
+  let fetchCount = 0, genCount = 0, currentTopic = "Первая активная тема";
+  let release: (() => void) | undefined;
+  let block = new Promise<void>(resolve => { release = resolve; });
+  const calls: { topic: string; caption: string }[] = [];
+  const h = harness("requests", { fetchMeeting: async () => { fetchCount++; return sheet(currentTopic); }, generate: async (topic, caption) => {
+    genCount++; calls.push({ topic, caption }); await block;
+    return { ok: true, discussion: guide(topic), jobId: `fixture-${genCount}` };
+  } });
+  for (const ctx of [context(1, { uid: 7, callbackId: "foreign" }), context(2, { group: true, callbackId: "group" }), context(3, { bot: true }), context(4, { chatId: 900 })]) {
+    await h.actions.get(CB_MEETING_QUESTIONS)!(ctx);
+  }
+  await h.control.waitForIdle();
+  assert.equal(fetchCount, 0); assert.equal(genCount, 0); assert.equal(h.sent.length, 0);
+  const first = context(10, { callbackId: "first" });
+  await h.actions.get(CB_MEETING_QUESTIONS)!(first);
+  await until(() => genCount === 1);
+  assert.equal(genCount, 1, "Handler returned while model is still blocked");
+  await h.actions.get(CB_MEETING_QUESTIONS)!(first);
+  currentTopic = "Изменённая активная тема";
+  await h.actions.get(CB_MEETING_QUESTIONS)!(context(11, { callbackId: "while-busy" }));
+  assert.equal(fetchCount, 1); assert.equal(genCount, 1);
+  release!(); block = Promise.resolve();
+  await h.control.waitForIdle();
+  assert.ok(h.sent.every(message => message.uid === creator));
+  assert.equal(h.sent.filter(message => message.text.startsWith("🗣 20 вопросов")).length, 1);
+  assert.deepEqual(calls[0], { topic: "Первая активная тема", caption: "Тема: Первая активная тема" });
+  await h.commands.get("meeting_questions")!(context(12)); await h.control.waitForIdle();
+  assert.equal(genCount, 2); assert.equal(calls[1].topic, currentTopic);
+  await h.commands.get("meeting_questions")!(context(12)); await h.control.waitForIdle(); assert.equal(genCount, 2);
+  await h.commands.get("meeting_questions")!(context(13)); await h.control.waitForIdle(); assert.equal(genCount, 3, "Later intentional request is allowed");
+
+  const restarted = harness("requests", { fetchMeeting: async () => { throw new Error("Duplicate must not fetch"); } });
+  await restarted.actions.get(CB_MEETING_QUESTIONS)!(first); await restarted.control.waitForIdle(); assert.equal(restarted.sent.length, 0);
+
+  const missingCreator = harness("missing", { fetchMeeting: async () => { throw new Error("Missing creator must not fetch"); } }, 0, {} as EnvShape);
+  await missingCreator.commands.get("meeting_questions")!(context(19));
+  await missingCreator.actions.get(CB_MEETING_QUESTIONS)!(context(19, { callbackId: "missing" }));
+  await missingCreator.control.waitForIdle();
+  assert.equal(missingCreator.sent.length, 0);
+  const failedSheet = harness("sheet-failure", { fetchMeeting: async () => ({ ok: false, reason: "not_found" }), generate: async () => { throw new Error("Must not generate"); } });
+  await failedSheet.commands.get("meeting_questions")!(context(20)); await failedSheet.control.waitForIdle();
+  assert.ok(!failedSheet.sent.some(message => /^\d+\. /m.test(message.text)));
+  assert.ok(failedSheet.sent.at(-1)?.text.includes("Не удалось"));
+  for (const kind of ["failed", "unreviewed", "wrong-topic"] as const) {
+    const invalid = harness(kind, { fetchMeeting: async () => sheet("Нужная тема встречи"), generate: async topic => {
+      if (kind === "failed") return { ok: false, error: "secret diagnostics must not leak" };
+      const result = guide(kind === "wrong-topic" ? "Другая тема встречи" : topic);
+      if (kind === "unreviewed") delete (result as unknown as { answerReview?: unknown }).answerReview;
+      return { ok: true, discussion: result, jobId: "invalid" };
+    } });
+    await invalid.commands.get("meeting_questions")!(context(21)); await invalid.control.waitForIdle();
+    assert.ok(!invalid.sent.some(message => /^\d+\. /m.test(message.text)));
+    assert.ok(!JSON.stringify(invalid.sent).includes("secret diagnostics"));
+  }
+  const partial = harness("partial", { fetchMeeting: async () => sheet("Нужная тема встречи"), generate: async topic => ({ ok: true, discussion: guide(topic, true), jobId: "long" }) }, 2);
+  await partial.commands.get("meeting_questions")!(context(30)); await partial.control.waitForIdle();
+  assert.equal(partial.sent.filter(message => message.text.startsWith("🗣 20 вопросов")).length, 1);
+  assert.ok(partial.sent.at(-1)?.text.includes("Не все вопросы"));
+
+  // Exercise the real queue adapter and result/provenance parser, not only injected generators.
+  const queueRoot = path.join(root, "queue-worker");
+  await fs.mkdir(path.join(queueRoot, "queue"), { recursive: true }); await fs.mkdir(path.join(queueRoot, "results"));
+  await fs.writeFile(path.join(queueRoot, "worker-status.json"), JSON.stringify({ version: 1, ready: true, updatedAt: Date.now() }));
+  const queued = harness("real-adapter", { fetchMeeting: async () => sheet("Тема настоящей очереди"), queueOptions: { queueRoot, pollMs: 5, timeoutMs: 2000 } });
+  await queued.actions.get(CB_MEETING_QUESTIONS)!(context(40, { callbackId: "queue" }));
+  let queuedFile = "";
+  for (let n = 0; n < 100; n++) { queuedFile = (await fs.readdir(path.join(queueRoot, "queue"))).find(name => name.endsWith(".json")) ?? ""; if (queuedFile) break; await new Promise(r => setTimeout(r, 10)); }
+  assert.ok(queuedFile);
+  const job = JSON.parse(await fs.readFile(path.join(queueRoot, "queue", queuedFile), "utf8"));
+  assert.equal(job.format, DISCUSSION_FORMAT); assert.equal(job.kind, "meeting-discussion");
+  assert.equal(job.caption, `Тема: ${job.topic}`); assert.ok(!JSON.stringify(job).includes("Не передавать"));
+  await fs.writeFile(path.join(queueRoot, "results", `${job.id}.json`), JSON.stringify({ version: 1, id: job.id, ok: true, discussion: guide(job.topic) }));
+  await queued.control.waitForIdle();
+  assert.ok(queued.sent.some(message => message.text.startsWith("🗣 20 вопросов")));
+  assert.ok(queued.sent.every(message => message.uid === creator));
+  console.log("OK manual-meeting-questions-selftest: owner-private button/command, fresh Sheet topic, nonblocking work, in-flight/update/restart dedup, intentional regeneration, reviewed queue provenance, private-only whole pairs and failure/partial no-retry; mocked transport only");
+} finally {
+  assert.equal(path.dirname(path.resolve(root)), path.resolve(os.tmpdir()));
+  assert.ok(path.basename(root).startsWith("vernatun-manual-questions-"));
+  await fs.rm(root, { recursive: true, force: true });
+}

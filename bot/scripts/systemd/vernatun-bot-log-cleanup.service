@@ -1,0 +1,11 @@
+[Unit]
+Description=Vernatun bot log cleanup (older than 15 days)
+After=network.target
+
+[Service]
+Type=oneshot
+User=vernatun-bot
+Group=vernatun-bot
+WorkingDirectory=/opt/vernatun-bot/bot
+ExecStart=/bin/bash -c 'exec bash scripts/vps-cleanup-old-logs.sh'
+Nice=10

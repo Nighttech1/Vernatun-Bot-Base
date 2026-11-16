@@ -1,0 +1,89 @@
+# =============================================================================
+# Маршрутизация команд по темам форума (супергруппа с включёнными «Темами»)
+# =============================================================================
+#
+# Как пользоваться:
+# 1) Строки с # — комментарии.
+# 2) Строка вида [Название темы] должна ТОЧНО совпадать с названием темы в Telegram
+#    (как в списке тем слева). Регистр не важен, лишние пробелы по краям игнорируются.
+# 3) Под секцией — имена команд БЕЗ слэша или СО слэшем, через пробел или запятую.
+# 4) Строгий режим: сначала включите его (кнопка «Только заданные темы» в личке с ботом у Картеля
+#    или поле forum_topic_command_gate в БД). Тогда, если в этом файле есть непустые секции,
+#    в отслеживаемых супергруппах команда выполняется только в перечисленной теме; иначе — молча игнор.
+# 5) Переименуйте заголовки [ ... ] под ваши реальные темы (например «Команды»,
+#    «Вкл/выкл чатов», «Анонсы встреч» — как у вас в группе).
+# 6) Тема «Все сообщения» / General в клиенте Telegram тоже имеет название —
+#    узнайте его в настройках темы и добавьте секцию [Это название].
+#
+# Ответы бота: если файл только для фильтра команд — ответы всё равно уходят в ту же
+# тему, откуда пришло сообщение (не в общую ленту).
+#
+# Отключить строгий фильтр: кнопка в личке (или в .env FORUM_TOPIC_COMMAND_GATE=0 только при первом seed).
+# Ответы в форум-группе всё равно остаются в той же теме, откуда написали (в личке с ботом тем нет).
+#
+# Другой путь к файлу: FORUM_TOPIC_COMMANDS_FILE=my-map.txt (относительно папки bot/)
+# =============================================================================
+
+# --- Разделы как в справке /help (переименуйте под названия ваших тем) -----------
+
+[1.0 Участникам — общий клубный чат]
+stats top
+
+[1.1 Проверки]
+dbcheck aicheck
+
+[1.2 Блок Картель — личка и команды доступа]
+start help commands bot_listen sync_admins cartel_set cartel_add
+say_hi_setup say_hi_config say_hi_setup_cancel
+new_member_welcome_setup new_member_welcome_setup_cancel
+say_hi sayhi
+
+[1.3 Анонсы встреч]
+lesson_announce_help lesson_announce lesson_announce_picture
+lesson_announce_base_image lesson_announce_base_image_clear lesson_announce_picture_template
+lesson_announce_revise lesson_announce_preflight lesson_announce_send
+lesson_announce_schedule lesson_announce_publish_slots lesson_announce_publish_stop lesson_announce_publish_resume
+
+[1.4 Драмы и звания]
+adjust_drams sync_rank_titles sync_my_rank_title
+
+[1.5 Учебный материал и база знаний]
+lesson_material lesson_material_view lesson_material_clear knowledge_base
+
+[1.6 Десять слов недели]
+week_words week_words_show week_words_clear
+
+[1.7 Викторины]
+quiz question quiz_content quiz_content_cancel quiz_batch
+quiz_prompt quiz_prompt_begin quiz_prompt_clear
+question_1 question_2 question_3
+question_content question_content_cancel question_batch
+
+[1.8 Игры в теме форума]
+game100_help game100_start game100_stop game100_hint game100_next
+game100 sto_k_odnomu
+gamehang_help gamehang_start gamehang_stop gamehang_hint
+gamehang pole_chudes
+jan_help jan_start gamejan djan_quiz
+
+[1.9 Настройки игр с нейросетью]
+game_settings game_prompt game_prompt_begin game_prompt_clear
+game_behavior game_behavior_begin game_behavior_clear
+game_difficulty game_chat
+
+[1.10 Посты из новостей и черновики]
+post_revise_begin draft_status post_discard
+content_panel post_prompt post_prompt_begin post_prompt_clear posts_per_day
+rss_list rss_add rss_del rss_fetch content_demo demo_seen_reset
+
+# --- Примеры имён тем «как на скриншоте» — раскомментируйте и подставьте свои ---
+
+# [Команды]
+# stats top help commands dbcheck aicheck start bot_listen sync_admins cartel_set cartel_add
+# say_hi_setup say_hi_config new_member_welcome_setup say_hi sayhi
+
+# [Вкл/выкл чатов]
+# bot_listen
+
+# [Анонсы встреч]
+# lesson_announce_help lesson_announce lesson_announce_send lesson_announce_schedule

@@ -1,0 +1,436 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// Участник чата: XP, карма, серии, анти-накрутка XP.
+model User {
+  id     String @id @default(cuid())
+  /// Числовой ID пользователя в Telegram (уникален).
+  tgId   BigInt @unique @map("tg_id")
+  username    String?
+  displayName String? @map("display_name")
+
+  xp     Int @default(0)
+  karma  Int @default(0)
+  streak Int @default(0)
+  level  Int @default(1)
+
+  lastActiveDate DateTime? @map("last_active_date")
+  /// Календарный день UTC, для которого уже обновляли streak (не крутить серию дважды в сутки).
+  lastStreakUtcDate DateTime? @db.Date @map("last_streak_utc_date")
+
+  /// Кулдаун для квиза (и совместимости с прошлым поведением).
+  lastXpGrantedAt DateTime? @map("last_xp_granted_at")
+  /// Кулдаун начисления драм за обычное сообщение (ч.12: 1 минута).
+  lastMessageXpGrantedAt DateTime? @map("last_message_xp_granted_at")
+  /// Кулдаун отдельно для бонуса «ответ на сообщение» (+драмы).
+  lastReplyXpGrantedAt DateTime? @map("last_reply_xp_granted_at")
+  /// После квиза ранг мог вырасти без chat_id — синхронизировать подпись при следующем сообщении в группе.
+  pendingRankTitleSync Boolean @default(false) @map("pending_rank_title_sync")
+  /// Календарная дата (UTC), к которой относится счётчик xpGrantedToday.
+  xpDayDate      DateTime? @db.Date @map("xp_day_date")
+  xpGrantedToday Int       @default(0) @map("xp_granted_today")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  karmaReceived KarmaEvent[] @relation("KarmaToUser")
+  karmaGiven    KarmaEvent[] @relation("KarmaFromUser")
+
+  /// TMA: разрешена ли переписка боту (кэш после requestWriteAccess / webhook)
+  writeAccessGranted Boolean   @default(false) @map("write_access_granted")
+  writeAccessAt      DateTime? @map("write_access_at")
+  role               UserRole  @default(member)
+
+  bookings   Booking[]
+  userTags   UserTag[]
+  clubPasses ClubPass[]
+
+  @@map("users")
+}
+
+enum UserRole {
+  member
+  moderator
+  admin
+}
+
+enum EventStatus {
+  draft
+  published
+  cancelled
+  completed
+}
+
+enum BookingStatus {
+  confirmed
+  cancelled
+  waitlist
+}
+
+enum ClubPassStatus {
+  inactive
+  active
+  expired
+}
+
+model Department {
+  id        String   @id @default(cuid())
+  slug      String   @unique
+  title     String
+  icon      String
+  sortOrder Int      @default(0) @map("sort_order")
+  isActive  Boolean  @default(true) @map("is_active")
+
+  events    Event[]
+  materials Material[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("departments")
+}
+
+model Event {
+  id            String      @id @default(cuid())
+  title         String
+  departmentId  String      @map("department_id")
+  startAt       DateTime    @map("start_at")
+  endAt         DateTime?   @map("end_at")
+  location      String
+  maxCapacity   Int         @map("max_capacity")
+  price         Int         @default(0)
+  description   String      @db.Text
+  status        EventStatus @default(draft)
+  coverImageUrl String?     @map("cover_image_url")
+
+  department Department @relation(fields: [departmentId], references: [id])
+  bookings   Booking[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([status, startAt])
+  @@index([departmentId, startAt])
+  @@map("events")
+}
+
+model Booking {
+  id              String        @id @default(cuid())
+  userId          String        @map("user_id")
+  eventId         String        @map("event_id")
+  status          BookingStatus @default(confirmed)
+  ticketCode      String        @unique @map("ticket_code")
+  reminderEnabled Boolean       @default(false) @map("reminder_enabled")
+  reminderSent    Boolean       @default(false) @map("reminder_sent")
+  cancelledAt     DateTime?     @map("cancelled_at")
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([userId, eventId])
+  @@index([eventId, status])
+  @@index([reminderEnabled, reminderSent])
+  @@map("bookings")
+}
+
+model Material {
+  id             String  @id @default(cuid())
+  title          String
+  slug           String  @unique
+  description    String? @db.Text
+  fileUrl        String? @map("file_url")
+  telegramFileId String? @map("telegram_file_id")
+  departmentId   String? @map("department_id")
+  isActive       Boolean @default(true) @map("is_active")
+  sortOrder      Int     @default(0) @map("sort_order")
+
+  department Department? @relation(fields: [departmentId], references: [id])
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("materials")
+}
+
+model UserTag {
+  id     String @id @default(cuid())
+  userId String @map("user_id")
+  tag    String
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([userId, tag])
+  @@map("user_tags")
+}
+
+model ClubPass {
+  id                String         @id @default(cuid())
+  userId            String         @map("user_id")
+  status            ClubPassStatus @default(inactive)
+  validFrom         DateTime?      @map("valid_from")
+  validTo           DateTime?      @map("valid_to")
+  externalPaymentId String?        @map("external_payment_id")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([userId, status])
+  @@map("club_passes")
+}
+
+/// Журнал выдачи кармы (анти-спам «спасибо»).
+model KarmaEvent {
+  id String @id @default(cuid())
+
+  toUserId   String @map("to_user_id")
+  fromUserId String @map("from_user_id")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  toUser   User @relation("KarmaToUser", fields: [toUserId], references: [id], onDelete: Cascade)
+  fromUser User @relation("KarmaFromUser", fields: [fromUserId], references: [id], onDelete: Cascade)
+
+  @@index([toUserId, fromUserId, createdAt])
+  @@map("karma_events")
+}
+
+/// Одна строка настроек контента (singleton id = 1).
+model ContentConfig {
+  id Int @id @default(1)
+
+  postsPerDay Int @default(2) @map("posts_per_day")
+
+  weightNews       Float @default(1) @map("weight_news")
+  weightHumor      Float @default(1) @map("weight_humor")
+  weightDiscussion Float @default(1) @map("weight_discussion")
+  weightLanguage   Float @default(1) @map("weight_language")
+
+  /// JSON: какие источники включены, например { "rss_armmuseum": true }.
+  sourcesEnabledJson Json @default("{}") @map("sources_enabled_json")
+
+  /// Дополнительный текст к системному промпту постов (редактируется командами бота).
+  postPromptAppend String? @map("post_prompt_append") @db.Text
+
+  /// JSON-массив строк — URL RSS-лент.
+  rssFeedsJson Json @default("[]") @map("rss_feeds_json")
+
+  /// Когда последний раз ушёл автопост по расписанию.
+  lastAutoPostAt DateTime? @map("last_auto_post_at")
+
+  /// Нормализованные SHA-256 последних опубликованных постов (анти-повтор).
+  recentPostNormHashesJson Json @default("[]") @map("recent_post_norm_hashes_json")
+
+  /// Последний материал для ИИ-викторин (/quiz content); снова по /quiz.
+  lastQuizContentMaterial String? @map("last_quiz_content_material") @db.Text
+  /// Сколько квизов отправить за серию (последние значения от админа).
+  quizBatchLastCount Int @default(1) @map("quiz_batch_last_count")
+  /// Пауза между постами серии (минуты); 0 — подряд с короткой задержкой (анти-flood).
+  quizBatchLastIntervalMinutes Int @default(0) @map("quiz_batch_last_interval_minutes")
+
+  /// Доп. фрагмент к системному промпту генерации ИИ-викторин (/quiz_prompt_begin).
+  quizGenerationPromptAppend String? @map("quiz_generation_prompt_append") @db.Text
+
+  /// 1 — вопрос по материалу, в вариантах армянский + (рус.); 2 — слово на армянском в вопросе, в вариантах армянский + (рус.); 3 — слово на русском в вопросе, варианты на армянском.
+  quizGenerationFormat Int @default(1) @map("quiz_generation_format")
+
+  /// false — викторины только по сохранённому материалу (/lesson_quiz_mode material); true — если материала нет, можно случайный вопрос из БД.
+  quizAllowDbFallback Boolean @default(true) @map("quiz_allow_db_fallback")
+
+  /// Последний список «10 слов недели»: JSON [{ "hy", "tr", "ru" }] для /quiz … words и /question_* words.
+  weekWordsListJson Json? @map("week_words_list_json")
+
+  /// Пример картинки «слова на фоне» (/wordcard_1).
+  wordCardExampleMime  String? @map("word_card_example_mime") @db.VarChar(32)
+  wordCardExampleImage Bytes?  @map("word_card_example_image")
+
+  /// Последний черновик /wordcard_3 для публикации /wordcard_4.
+  wordCardDraftMime  String? @map("word_card_draft_mime") @db.VarChar(32)
+  wordCardDraftImage Bytes?  @map("word_card_draft_image")
+
+  /// Игры: в production слать только в TEST_CHAT_ID (пока не переключите /game_chat auto).
+  gamesRouteTestOnly Boolean @default(false) @map("games_route_test_only")
+
+  /// Если задано — заменяет PROMPT_GENERATION_QUESTION для игр (100, виселица, Джан); иначе берётся из .env.
+  gameLlmGenerationPromptOverride String? @map("game_llm_generation_prompt_override") @db.Text
+
+  /// Если задано — заменяет PROMPT_BOT_BEHAVIOR для игр; иначе из .env.
+  gameLlmBehaviorPromptOverride String? @map("game_llm_behavior_prompt_override") @db.Text
+
+  /// easy | normal | hard — переопределяет GAME_LLM_DIFFICULTY из .env; null/пусто = из .env.
+  gameLlmDifficultyOverride String? @map("game_llm_difficulty_override") @db.VarChar(16)
+
+  /// true — в форум-группе команды /… только в темах из forum-topic-commands.txt; false — команды в любой теме (ответы всё равно в текущую ветку). Переключается кнопкой в личке или начальным значением из .env при первом создании строки.
+  forumTopicCommandGate Boolean @default(false) @map("forum_topic_command_gate")
+
+  /// both | test_only | main_only | all — прослушивание чатов; all/both также задают маршрут анонсов (см. resolveAnnouncePublishDestinations).
+  botListenMode String @default("both") @map("bot_listen_mode") @db.VarChar(16)
+  /// Если true — основной чат клуба игнорируется (драмы, игры, приветствия), тестовый работает.
+  mainChatPaused Boolean @default(false) @map("main_chat_paused")
+
+  /// Текст для /say_hi и приветствия при добавлении бота в чат; если null — из файла «Start message about bot».
+  clubWelcomeMessageOverride String? @map("club_welcome_message_override") @db.Text
+
+  /// HTML-шаблон приветствия при входе **живого** участника в чат; подстановка {mention}. Пусто — встроенный текст (см. welcomeNewMembers).
+  newMemberWelcomeMessageOverride String? @map("new_member_welcome_message_override") @db.Text
+
+  /// JSON-массив Telegram user id (числа) — «Картель»; задаётся командой создателя /cartel_set.
+  cartelAdminTgIdsJson Json @default("[]") @map("cartel_admin_tg_ids_json")
+
+  /// true — одноразовая очистка «тихих» админок под звания уже выполнена (нативные плашки setChatMemberTag).
+  rankBadgeAdminCleanupDone Boolean @default(false) @map("rank_badge_admin_cleanup_done")
+
+  /// Шаблон картинки анонса (загрузка: /lesson_announce_base_image); правка через /lesson_announce_picture_template.
+  lessonAnnounceBaseImageMime String? @map("lesson_announce_base_image_mime") @db.VarChar(32)
+  lessonAnnounceBaseImage     Bytes? @map("lesson_announce_base_image")
+
+  /// Полная системная инструкция для ИИ при /lesson_announce; пусто = встроенный текст по умолчанию. Редактируется: /lesson_announce_revise.
+  lessonAnnounceGenerationSystemPrompt String? @map("lesson_announce_generation_system_prompt") @db.Text
+
+  /// Системный промпт для «📋 Анонс» / /draft_post; пусто = встроенный DEFAULT. Редактируется: /announce_prompt или кнопка «Промт анонса».
+  announceGenerationSystemPrompt String? @map("announce_generation_system_prompt") @db.Text
+
+  /// Последний актуальный текст анонса (черновик или после отправки) — для /lesson_announce_preflight и напоминаний.
+  lessonAnnounceLastPreviewText String? @map("lesson_announce_last_preview_text") @db.Text
+  /// file_id последней картинки к анонсу в Telegram (если была).
+  lessonAnnounceLastPreviewFileId String? @map("lesson_announce_last_preview_file_id") @db.VarChar(256)
+
+  /// Последний вопрос опроса «приду / не приду» (текст от ИИ при генерации анонса).
+  lessonAnnounceLastPollQuestion String? @map("lesson_announce_last_poll_question") @db.Text
+  /// Варианты ответа опроса (JSON-массив строк), в том же порядке что у Telegram.
+  lessonAnnounceLastPollOptionsJson Json? @map("lesson_announce_last_poll_options_json")
+
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("content_config")
+}
+
+/// Базовые фоны для карточек «слово + перевод» (/wordcard_2).
+model WordCardBaseBackground {
+  id        String   @id @default(cuid())
+  mime      String   @db.VarChar(32)
+  image     Bytes
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("word_card_base_backgrounds")
+}
+
+/// Один активный черновик на модерацию (личка модератора → «в атаку» в целевой чат).
+model ContentModerationDraft {
+  id Int @id @default(1)
+
+  bodyText String @map("body_text") @db.Text
+
+  /// demo | rss | revise
+  sourceKind String @default("demo") @map("source_kind")
+
+  rssDedupeKey String? @map("rss_dedupe_key")
+  rssFeedUrl  String? @map("rss_feed_url") @db.Text
+  rssTitle    String? @map("rss_title") @db.Text
+  rssLink     String? @map("rss_link") @db.Text
+
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("content_moderation_draft")
+}
+
+/// RSS-элемент зарезервирован под черновик на модерации (пока не «в атаку» или отмена).
+model RssDraftHold {
+  dedupeKey String   @id @map("dedupe_key")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("rss_draft_holds")
+}
+
+/// Уже опубликованные элементы лент (дедуп по ключу).
+model PostedFeedItem {
+  id        String   @id @default(cuid())
+  dedupeKey String   @unique @map("dedupe_key")
+  feedUrl   String   @map("feed_url") @db.Text
+  title     String?  @db.Text
+  link      String?  @db.Text
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("posted_feed_items")
+}
+
+/// Материалы RSS, уже использованные в /content_demo (в т.ч. отклонённые через /post_discard) — чтобы следующий демо-брал другую новость.
+model ContentDemoSeenItem {
+  dedupeKey String   @id @map("dedupe_key") @db.VarChar(64)
+  seenAt    DateTime @default(now()) @map("seen_at")
+
+  @@map("content_demo_seen_items")
+}
+
+/// Материалы, отсеянные SMM-фильтром (не «куда сходить») — не предлагать снова в RSS-очереди.
+model RssSmmFilterSkip {
+  dedupeKey String   @id @map("dedupe_key") @db.VarChar(64)
+  skippedAt DateTime @default(now()) @map("skipped_at")
+
+  @@map("rss_smm_filter_skips")
+}
+
+/// Вопросы викторин (Poll quiz + explanation).
+model QuizQuestion {
+  id       String @id @default(cuid())
+  question String
+
+  /// Массив из 4 строк — варианты ответа.
+  optionsJson Json @map("options_json")
+  /// Индекс правильного варианта 0..3.
+  correctIndex Int @map("correct_index")
+  explanation  String
+
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("quiz_questions")
+}
+
+/// Singleton (id=1): напоминания в ЛС про анонсы по московскому времени (публикация в чат — вручную или по слотам).
+model LessonAnnounceSchedule {
+  id Int @id @default(1)
+
+  enabled Boolean @default(false)
+
+  /// JSON [0–6]: вс–сб — когда напоминать «пора выложить пост в группу» (+ префлайт)
+  reminderWeekdaysJson Json @default("[]") @map("reminder_weekdays_json")
+  reminderHour         Int  @default(10) @map("reminder_hour")
+  reminderMinute       Int  @default(0) @map("reminder_minute")
+
+  /// JSON-массив Telegram user id (числа) — доп. получатели ЛС вместе с создателем из .env
+  reminderExtraRecipientTgIdsJson Json @default("[]") @map("reminder_extra_recipient_tg_ids_json")
+
+  lastReminderSlotKey String? @map("last_reminder_slot_key") @db.VarChar(64)
+
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("lesson_announce_schedule")
+}
+
+/// Singleton (id=1): дата/время/место авто-публикации анонса в целевые чаты (текст+фото из последнего префлайта).
+model LessonAnnouncePublishSlots {
+  id Int @id @default(1)
+
+  /// Если true — слоты не срабатывают (/lesson_announce_publish_stop).
+  frozen Boolean @default(false)
+
+  /// JSON: [{ "id": string, "ymd": "YYYY-MM-DD", "hour": 0-23, "minute": 0-59, "place": string, "fired": boolean }]
+  slotsJson Json @default("[]") @map("slots_json")
+
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("lesson_announce_publish_slots")
+}

@@ -1,13 +1,57 @@
-# Vernatun encrypted participant backup
+# Код бота «Вернатун»
 
-Only age ciphertext and nonsecret snapshot metadata belong in this repository.
-`latest.age` is the current encrypted snapshot. Git history retains older
-encrypted versions; there is no automatic history deletion or 30-day pruning.
+Исходники скопированы 17 ноября 2026 года из `D:\Applications\TG Bot Վերնատուն`.
+Рабочая локальная папка и работающий бот на VPS не изменены.
 
-Recovery requires the private age identity kept OFF the VPS and OFF GitHub.
-Download the desired commit, verify status.json SHA256, decrypt off the VPS,
-then follow RESTORE.md inside the authenticated archive. Never restore directly
-over a working database: validate first in an isolated PostgreSQL 15 instance.
+## Ветки репозитория
 
-This is a participant/database/state backup, not a complete server/media image.
-Separate PostgreSQL and CSV snapshots have a documented capture window.
+- **`bot-code`** — код бота и Mini App. Все изменения программы делать здесь.
+- **`main`** — ежедневные зашифрованные резервные копии базы и состояния.
+
+Не объединять `bot-code` с `main` и не менять назначение `main`: серверный
+backup проверяет, что в ней есть только три файла резервной копии. Добавление
+исходников в `main` остановит резервное копирование.
+
+## Что находится в копии
+
+- `bot/src/` — Telegram-бот (TypeScript, Telegraf).
+- `bot/prisma/` — схема PostgreSQL, миграции и исходники seed.
+- `bot/scripts/` — проверки, worker генерации и обслуживание сервера.
+- `bot/assets/`, `bot/resources/` — изображения, логотипы и шрифты.
+- `miniapp/` — отдельное приложение клуба; не основной процесс бота.
+- `scripts/` — существующие средства ручной выкладки и резервного копирования.
+
+Рабочие `.env`, ключи, база, пользовательские данные, журналы, установленные
+зависимости и собранные файлы не загружены. `latest.age` и `status.json` в этой
+ветке унаследованы от точки создания ветки и не обновляются ежедневно;
+актуальную резервную копию брать только из `main`.
+
+## Изменения с телефона или в браузере
+
+Открыть ветку `bot-code`, выбрать файл в `bot/src/`, нажать кнопку редактирования
+и сохранить изменение коммитом в `bot-code` либо отдельной веткой для проверки.
+Полный браузерный редактор GitHub открывается клавишей `.` на странице репозитория
+или заменой `github.com` на `github.dev` в адресе.
+
+## Проверка сборки
+
+В папке `bot` выполнить `npm ci`, затем `npm run build`.
+Для запуска нужны отдельная PostgreSQL и собственный локальный `.env` в корне
+проекта. Не запускать вторую копию с рабочим Telegram-токеном параллельно VPS.
+Не применять seed или тестовые данные к рабочей базе.
+
+## VPS и следующий шаг
+
+**Автодеплой в этой копии ещё не настроен.** Коммит в GitHub сам по себе
+не обновляет рабочий сервер. Существующие PowerShell-скрипты предназначены
+для ручной выкладки с компьютера владельца.
+
+Для GitHub Actions следует отдельно настроить доступ к VPS, проверку ключа
+сервера, сборку и проверки до выкладки, резервную копию и восстановление при
+неудаче. Запускать выкладку только при изменении кода в `bot-code`, исключив
+коммиты резервных копий в `main`. Секреты хранить в GitHub Actions Secrets,
+рабочую конфигурацию и базу оставлять на VPS. Mini App развёртывается отдельно.
+
+Перед включением автодеплоя проверить актуальность существующего сценария
+`bot/scripts/vps-deploy-remote.sh`: он меняет установленные файлы и останавливает
+службу до завершения всех проверок; автоматический откат в нём не реализован.

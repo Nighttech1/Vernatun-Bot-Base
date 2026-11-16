@@ -1,0 +1,40 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+!**/.env.example
+*.local.ps1
+*.pem
+*.key
+id_ed25519*
+id_rsa*
+credentials*.json
+service-account*.json
+auth.json
+/vps door/
+/Server door.txt
+
+# Dependencies and generated builds
+node_modules/
+dist/
+.next/
+.vercel/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+__pycache__/
+playwright-report/
+test-results/
+
+# Runtime data and local backups
+bot/data/
+bot/memory/
+logs/
+*.log
+*.dump
+*.sql.gz
+*.tgz
+*.bak
+update-backups/
+.DS_Store
+Thumbs.db

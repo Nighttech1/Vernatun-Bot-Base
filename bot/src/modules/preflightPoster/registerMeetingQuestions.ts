@@ -1,0 +1,127 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import type { Context, Telegraf } from "telegraf";
+import type { EnvShape } from "../../env.js";
+import { resolveBotCreatorTelegramUserId } from "../../admin/cartelAuth.js";
+import { CB_MEETING_QUESTIONS } from "../../help/familyMenu.js";
+import { DATA_DIR } from "../shared/paths.js";
+import { DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL, fetchAnnouncementFromSheet, type FetchAnnouncementSheetResult } from "./fetchAnnouncementSheet.js";
+import { formatMeetingDiscussion, generateMeetingDiscussion } from "./meetingDiscussion.js";
+import type { SubscriptionPhotoOptions } from "./subscriptionPhoto.js";
+
+export type ManualMeetingQuestionsOptions = {
+  fetchMeeting?: () => Promise<FetchAnnouncementSheetResult>;
+  generate?: typeof generateMeetingDiscussion;
+  queueOptions?: SubscriptionPhotoOptions;
+  stateDir?: string;
+};
+
+/** Owner-only explicit action; model/Sheet work never blocks the update handler. */
+export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: ManualMeetingQuestionsOptions = {}) {
+  const running = new Map<number, Promise<void>>();
+  const seen = new Set<string>();
+  const directory = path.resolve(options.stateDir ?? path.join(DATA_DIR, "manual-meeting-questions"));
+  const fetchMeeting = options.fetchMeeting ?? (() => fetchAnnouncementFromSheet(DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL));
+  const generate = options.generate ?? generateMeetingDiscussion;
+
+  const start = async (ctx: Context) => {
+    const uid = ctx.from?.id;
+    const creatorId = resolveBotCreatorTelegramUserId(env);
+    if (!creatorId || uid !== creatorId || ctx.from?.is_bot || ctx.chat?.type !== "private" || ctx.chat.id !== creatorId) {
+      if (ctx.callbackQuery) await ctx.answerCbQuery("Только создателю в личке с ботом").catch(() => {});
+      return;
+    }
+    if (!Number.isSafeInteger(ctx.update.update_id) ||
+        (ctx.callbackQuery && (typeof ctx.callbackQuery.id !== "string" || !ctx.callbackQuery.id))) return;
+    const identity = ctx.callbackQuery ? `callback:${ctx.callbackQuery.id}` : `update:${ctx.update.update_id}`;
+    if (seen.has(identity)) {
+      if (ctx.callbackQuery) await ctx.answerCbQuery().catch(() => {});
+      return;
+    }
+    seen.add(identity);
+    if (seen.size > 1024) seen.delete(seen.values().next().value!);
+    if (running.has(uid)) {
+      if (ctx.callbackQuery) await ctx.answerCbQuery("Вопросы уже готовятся").catch(() => {});
+      else await bot.telegram.sendMessage(uid, "Вопросы уже готовятся. Дождитесь результата перед новым запросом.").catch(() => {});
+      return;
+    }
+
+    // Claim before model work and keep it across restarts. A later deliberate
+    // click has a new callback ID, so the same topic can be requested again.
+    const key = createHash("sha256").update(`${uid}:${identity}`).digest("hex");
+    const file = path.join(directory, `${key}.json`);
+    const state: Record<string, unknown> = { version: 1, status: "claimed", createdAt: Date.now(), deliveredParts: 0 };
+    const save = async () => {
+      const temporary = `${file}.${randomUUID()}.tmp`;
+      await fs.writeFile(temporary, JSON.stringify({ ...state, updatedAt: Date.now() }), { flag: "wx", mode: 0o640 });
+      await fs.rename(temporary, file);
+    };
+    const task = (async () => {
+      let claimed = false;
+      let phase: "sheet" | "generation" | "delivery" = "delivery";
+      try {
+        await fs.mkdir(directory, { recursive: true, mode: 0o750 });
+        try { await fs.writeFile(file, JSON.stringify(state), { flag: "wx", mode: 0o640 }); claimed = true; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return; throw error; }
+        await bot.telegram.sendMessage(uid, "📖 Читаю активную тему из Google Таблицы для вопросов…");
+        phase = "sheet";
+        const fetched = await fetchMeeting();
+        if (!fetched.ok || !fetched.event.topic.trim()) throw new Error("sheet_unavailable");
+        const topic = fetched.event.topic.trim();
+        state.topic = topic; state.status = "generating";
+        await save();
+        phase = "delivery";
+        await bot.telegram.sendMessage(uid, `🗣 Тема из таблицы: ${topic}\nГотовлю 20 коротких вопросов с армянским переводом и проверяю, чтобы вероятные ответы не повторялись. Это может занять несколько минут.`);
+        // No note, payment details or publication destinations enter this job.
+        phase = "generation";
+        const result = await generate(topic, `Тема: ${topic}`, { ...options.queueOptions, onQueued: async jobId => {
+          state.jobId = jobId; state.stage = "unknown";
+          await save();
+        } });
+        if (!result.ok) {
+          if (/^[0-9a-f-]{36}$/i.test(result.jobId ?? "")) state.jobId = result.jobId;
+          state.stage = /^(?:candidate|review|repair-[12]|review-after-repair-[12])$/.test(result.stage ?? "") ? result.stage : "unknown";
+          state.errorCode = ["discussion_timeout", "discussion_unavailable", "worker_unavailable", "queue_full", "cancelled", "caller_timeout", "invalid_result"].includes(result.errorCode ?? "") ? result.errorCode : "generation_unavailable";
+          throw new Error("reviewed_questions_unavailable");
+        }
+        if (!result.ok || result.discussion.topic !== topic) throw new Error("reviewed_questions_unavailable");
+        const parts = formatMeetingDiscussion(result.discussion);
+        state.discussion = result.discussion; state.jobId = result.jobId; state.status = "sending";
+        await save();
+        phase = "delivery";
+        for (const part of parts) {
+          await bot.telegram.sendMessage(uid, part);
+          state.deliveredParts = Number(state.deliveredParts) + 1;
+          await save();
+        }
+        state.status = "sent";
+        await save();
+      } catch {
+        if (claimed) {
+          state.status = "failed_no_retry";
+          state.failurePhase = phase;
+          state.errorCode ??= phase === "sheet" ? "sheet_unavailable" : phase === "delivery" ? "delivery_failed" : "generation_unavailable";
+          await save().catch(() => {});
+        }
+        const message = phase === "sheet"
+          ? "⚠️ Не удалось прочитать активную тему из таблицы. Попробуйте ещё раз позже."
+          : phase === "generation"
+            ? /^(?:review|review-after-repair-[12])$/.test(String(state.stage ?? ""))
+              ? "⚠️ Не удалось завершить проверку вопросов на повторяющиеся ответы. Непроверенный список не отправляю. Попробуйте ещё раз позже."
+              : "⚠️ Не удалось подготовить проверенные вопросы. Попробуйте ещё раз позже."
+            : Number(state.deliveredParts) > 0
+              ? "⚠️ Не все вопросы удалось доставить. Проверенный результат сохранён; автоматически повторно не отправляю."
+              : "⚠️ Не удалось отправить сообщение в личку. Попробуйте ещё раз позже.";
+        await bot.telegram.sendMessage(uid, message).catch(() => {});
+      }
+    })();
+    running.set(uid, task);
+    void task.finally(() => { if (running.get(uid) === task) running.delete(uid); }).catch(() => {});
+    if (ctx.callbackQuery) await ctx.answerCbQuery("Формирую вопросы…").catch(() => {});
+  };
+
+  bot.action(CB_MEETING_QUESTIONS, start);
+  bot.command("meeting_questions", start);
+  return { waitForIdle: async () => { while (running.size) await Promise.allSettled([...running.values()]); } };
+}

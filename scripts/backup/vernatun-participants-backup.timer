@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily encrypted Vernatun participant backup at 03:00 Moscow
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 Europe/Moscow
+Persistent=true
+AccuracySec=1min
+RandomizedDelaySec=0
+Unit=vernatun-participants-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,183 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { randomUUID, createHash } from "node:crypto";
+import type { Telegram } from "telegraf";
+import { DATA_DIR } from "../shared/paths.js";
+import { SUBSCRIPTION_QUEUE_ROOT, type SubscriptionPhotoOptions } from "./subscriptionPhoto.js";
+
+export const DISCUSSION_FORMAT = "ru-hy-v2-answer-reviewed" as const;
+export const DISCUSSION_WORKER_BUDGET_MS = 900_000;
+export const DISCUSSION_WAIT_MS = 960_000;
+export type DiscussionStage = "candidate" | "review" | "repair-1" | "review-after-repair-1" | "repair-2" | "review-after-repair-2" | "unknown";
+export type MeetingDiscussionOptions = SubscriptionPhotoOptions & { onQueued?: (jobId: string) => Promise<void> };
+export type MeetingDiscussionFailure = { ok: false; error: string; jobId?: string; stage?: DiscussionStage; errorCode?: string };
+export type AnswerReview = { version: 1; status: "passed"; reviewerThreadId: string; checkedPairs: 190; questionSha256: string; repairRounds: 0 | 1 | 2 };
+export type MeetingDiscussion = { format: typeof DISCUSSION_FORMAT; topic: string; questions: { ru: string; hy: string }[]; answerReview: AnswerReview };
+export type DiscussionDeliveryResult = { ok: true; deliveredParts: number } | { ok: false; deliveredParts: number };
+type DiscussionOptions = SubscriptionPhotoOptions & { stateDir?: string };
+
+export function parseMeetingDiscussion(raw: unknown, expectedTopic: string): MeetingDiscussion | null {
+  if (!raw || typeof raw !== "object") return null;
+  const value = raw as { format?: unknown; topic?: unknown; questions?: unknown; answerReview?: Partial<AnswerReview> };
+  if (value.format !== DISCUSSION_FORMAT || value.topic !== expectedTopic || !Array.isArray(value.questions) || value.questions.length !== 20) return null;
+  const questions: MeetingDiscussion["questions"] = [];
+  for (const pair of value.questions) {
+    if (!pair || typeof pair !== "object" || !validLanguageLine(pair.ru, "ru") || !validLanguageLine(pair.hy, "hy")) return null;
+    questions.push({ ru: pair.ru.trim(), hy: pair.hy.trim() });
+  }
+  const normalized = (line: string) => line.normalize("NFKC").toLowerCase().replaceAll("ё", "е").replace(/[^\p{L}\p{N}]/gu, "");
+  if (["ru", "hy"].some(language => new Set(questions.map(pair => normalized(pair[language as "ru" | "hy"]))).size !== 20)) return null;
+  const review = value.answerReview;
+  if (!review || review.version !== 1 || review.status !== "passed" || review.checkedPairs !== 190 ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(review.reviewerThreadId ?? "") ||
+      ![0, 1, 2].includes(review.repairRounds ?? -1) ||
+      review.questionSha256 !== createHash("sha256").update(JSON.stringify(questions)).digest("hex")) return null;
+  return { format: DISCUSSION_FORMAT, topic: expectedTopic, questions, answerReview: review as AnswerReview };
+}
+
+function validLanguageLine(value: unknown, language: "ru" | "hy"): value is string {
+  if (typeof value !== "string" || value.trim().length < 20 || value.length > (language === "ru" ? 150 : 230) || /\p{Cc}/u.test(value)) return false;
+  const letters = value.match(/\p{L}/gu) ?? [];
+  const script = value.match(language === "ru" ? /\p{Script=Cyrillic}/gu : /\p{Script=Armenian}/gu) ?? [];
+  if (script.length < 15 || script.length / letters.length < 0.8) return false;
+  if (language === "hy") return /[՞?？]/u.test(value);
+  const text = value.trim().replace(/^(?:На\s+ваш\s+взгляд|По\s+вашему\s+мнению|По\s+вашему\s+опыту)[,:]?\s+/iu, "");
+  return /[?？]$/.test(text) && /^(?:Как|Как(?:ой|ом|ое|ого|ому|ую|им|ими|их|ие|ая)|Почему|Что|Чем|Чего|Чему|Куда|Откуда|Отчего|Кого|Кому|Кем|Где|Когда|Насколько|Зачем|Сколько|Чь(?:и|я|ё|е|их|им|ими)|(?:В|Во|С|Со|По|К|Ко|О|Об|От|Для|Без|Из|На|За|Перед|Между|При)\s+(?:как(?:ой|ом|ое|ого|ому|ую|им|ими|их|ие|ая)|ч[её]м|чего|чему|что|кого|кому|кем))(?=\s)/iu.test(text);
+}
+
+/** Text-only Codex request. The private manual action releases only reviewed results. */
+export async function generateMeetingDiscussion(
+  topic: string,
+  caption: string,
+  options: MeetingDiscussionOptions = {},
+): Promise<{ ok: true; discussion: MeetingDiscussion; jobId: string } | MeetingDiscussionFailure> {
+  const configured = options.queueRoot ?? (process.env.VERNATUN_ANNOUNCE_QUEUE_DIR?.trim() || SUBSCRIPTION_QUEUE_ROOT);
+  if (!path.isAbsolute(configured) || !topic.trim() || topic.length > 500 || caption.length > 8000) {
+    return { ok: false, error: "Некорректные данные темы для вопросов." };
+  }
+  const root = path.resolve(configured);
+  const id = randomUUID();
+  let queued = false, settled = false;
+  const fail = (error: string, errorCode: string, stage: DiscussionStage = "unknown"): MeetingDiscussionFailure =>
+    ({ ok: false, error, errorCode, stage, ...(queued ? { jobId: id } : {}) });
+  try {
+    const status = JSON.parse(await fs.readFile(path.join(root, "worker-status.json"), "utf8"));
+    if (status.version !== 1 || status.ready !== true || !Number.isFinite(status.updatedAt) ||
+        Date.now() - status.updatedAt > 45_000 || status.updatedAt > Date.now() + 5000) {
+      return fail("Исполнитель вопросов по подписке сейчас недоступен.", "worker_unavailable");
+    }
+    const queue = path.join(root, "queue");
+    if ((await fs.readdir(queue)).filter(name => name.endsWith(".json")).length >= 10) {
+      return fail("Очередь вопросов заполнена.", "queue_full");
+    }
+    if (options.signal?.aborted) return fail("Подготовка вопросов отменена.", "cancelled");
+    const job = { version: 1, id, kind: "meeting-discussion", format: DISCUSSION_FORMAT, createdAt: Date.now(), topic, caption };
+    const temporary = path.join(queue, `.${id}.tmp`);
+    await fs.writeFile(temporary, JSON.stringify(job), { flag: "wx", mode: 0o660 });
+    await fs.rename(temporary, path.join(queue, `${id}.json`));
+    queued = true;
+    await options.onQueued?.(id);
+    const deadline = Date.now() + (options.timeoutMs ?? DISCUSSION_WAIT_MS);
+    while (Date.now() < deadline) {
+      if (options.signal?.aborted) return fail("Подготовка вопросов отменена.", "cancelled");
+      let result;
+      try {
+        const file = path.join(root, "results", `${id}.json`);
+        const stat = await fs.lstat(file);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 100_000) throw new Error("Invalid discussion result");
+        result = JSON.parse(await fs.readFile(file, "utf8"));
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      if (result) {
+        if (result.version !== 1 || result.id !== id) throw new Error("Mismatched discussion result");
+        settled = true;
+        if (result.ok !== true) {
+          const stage: DiscussionStage = typeof result.stage === "string" && /^(?:candidate|review|repair-[12]|review-after-repair-[12])$/.test(result.stage) ? result.stage : "unknown";
+          const errorCode = result.error === "discussion_timeout" ? "discussion_timeout" : "discussion_unavailable";
+          return fail(errorCode === "discussion_timeout" ? "Подготовка вопросов заняла слишком много времени." : "Исполнитель не смог подготовить вопросы.", errorCode, stage);
+        }
+        const discussion = parseMeetingDiscussion(result.discussion, topic);
+        if (!discussion) throw new Error("Invalid twenty-question discussion");
+        return { ok: true, discussion, jobId: id };
+      }
+      await new Promise(resolve => setTimeout(resolve, options.pollMs ?? 1500));
+    }
+    return fail("Не удалось дождаться вопросов от исполнителя по подписке.", "caller_timeout");
+  } catch {
+    return fail("Не удалось получить корректные 20 вопросов по теме встречи.", "invalid_result");
+  } finally {
+    if (queued && !settled) await fs.writeFile(path.join(root, "queue", `${id}.cancel`), "cancelled", { mode: 0o660 }).catch(() => {});
+  }
+}
+
+export function formatMeetingDiscussion(discussion: MeetingDiscussion): string[] {
+  const parsed = parseMeetingDiscussion(discussion, discussion.topic);
+  if (!parsed || discussion.topic.length > 500) throw new Error("Invalid bilingual discussion");
+  const parts: string[] = [];
+  let current = `🗣 20 вопросов для трёхчасовой дискуссии (русский / հայերեն)\nТема: ${discussion.topic}`;
+  for (const [index, pair] of parsed.questions.entries()) {
+    const block = `${index + 1}. ${pair.ru}\n${pair.hy}`;
+    if (current.length + 2 + block.length > 4096) { parts.push(current); current = block; }
+    else current += `\n\n${block}`;
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
+/** Exclusive durable claim: duplicate callbacks cannot send the same packet twice. */
+export async function startMeetingDiscussionAfterPublish(
+  telegram: Telegram,
+  adminUserId: number,
+  preflightMessageId: number,
+  topic: string,
+  caption: string,
+  publication: { ok: boolean; sent?: number },
+  options: DiscussionOptions = {},
+): Promise<{ started: true; done: Promise<DiscussionDeliveryResult> } | { started: false; reason: "duplicate" | "invalid" | "publication_failed" }> {
+  if (publication?.ok !== true || !Number.isSafeInteger(publication.sent) || (publication.sent ?? 0) <= 0) {
+    return { started: false, reason: "publication_failed" };
+  }
+  if (!Number.isSafeInteger(adminUserId) || adminUserId <= 0 || !Number.isSafeInteger(preflightMessageId) || preflightMessageId <= 0 || !topic.trim() || topic.length > 500) {
+    return { started: false, reason: "invalid" };
+  }
+  const directory = path.resolve(options.stateDir ?? path.join(DATA_DIR, "meeting-discussions"));
+  await fs.mkdir(directory, { recursive: true, mode: 0o750 });
+  const key = createHash("sha256").update(`${adminUserId}:${preflightMessageId}`).digest("hex");
+  const file = path.join(directory, `${key}.json`);
+  const state: Record<string, unknown> = { version: 1, publicationKey: key, topic, status: "pending", createdAt: Date.now(), deliveredParts: 0 };
+  try { await fs.writeFile(file, JSON.stringify(state), { flag: "wx", mode: 0o640 }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return { started: false, reason: "duplicate" }; throw error; }
+  const save = async () => {
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    await fs.writeFile(temporary, JSON.stringify({ ...state, updatedAt: Date.now() }), { flag: "wx", mode: 0o640 });
+    await fs.rename(temporary, file);
+  };
+  const done = (async (): Promise<DiscussionDeliveryResult> => {
+    let deliveredParts = 0;
+    try {
+      // Always the approving admin's private chat, never any publication target.
+      await telegram.sendMessage(adminUserId, "🗣 Анонс опубликован. Готовлю 20 коротких вопросов с армянским переводом и отдельно проверяю, чтобы ответы на них не повторялись…");
+      const generated = await generateMeetingDiscussion(topic, caption.slice(0, 8000), options);
+      if (!generated.ok) throw new Error(generated.error);
+      state.status = "sending"; state.questionJobId = generated.jobId; state.discussion = generated.discussion;
+      await save();
+      for (const part of formatMeetingDiscussion(generated.discussion)) {
+        await telegram.sendMessage(adminUserId, part);
+        deliveredParts++;
+        state.deliveredParts = deliveredParts;
+        await save();
+      }
+      state.status = "sent";
+      await save();
+      return { ok: true, deliveredParts };
+    } catch {
+      state.status = "failed"; state.deliveredParts = deliveredParts;
+      await save().catch(() => {});
+      await telegram.sendMessage(adminUserId,
+        deliveredParts > 0
+          ? "⚠️ Анонс уже опубликован, но не все вопросы удалось доставить в личку. Результат сохранён; повторной публикации и автоматической повторной рассылки не будет."
+          : "⚠️ Анонс уже опубликован, но 20 вопросов сейчас подготовить или отправить не удалось. Сам анонс повторно не отправляю.").catch(() => {});
+      return { ok: false, deliveredParts };
+    }
+  })();
+  return { started: true, done };
+}

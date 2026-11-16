@@ -1,0 +1,28 @@
+[Unit]
+Description=Encrypted Vernatun participant backup to dedicated GitHub repository
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/usr/bin/python3 /opt/vernatun-participants-backup/backup.py --config /etc/vernatun-backup/config.json
+TimeoutStartSec=20min
+KillMode=control-group
+StateDirectory=vernatun-participants-backup
+StateDirectoryMode=0700
+RuntimeDirectory=vernatun-participants-backup
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/vernatun-participants-backup /run/vernatun-participants-backup
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

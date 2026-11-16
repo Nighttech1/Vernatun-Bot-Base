@@ -1,0 +1,519 @@
+import { Markup, type Context, type Telegraf } from "telegraf";
+import { Input } from "telegraf";
+import type { PrismaClient } from "@prisma/client";
+import type { EnvShape } from "../../env.js";
+import type { AiEnvKeys } from "../../llm/keys.js";
+import { requirePrivateCartelMember, resolveBotCreatorTelegramUserId } from "../../admin/cartelAuth.js";
+import {
+  formatPublishDestinationsHint,
+  resolveAnnouncePublishDestinations,
+} from "../shared/publishTargets.js";
+import { getChatRoutingSnapshot } from "../../runtimeTracked.js";
+import {
+  extractBackgroundNumberFromBrief,
+  generateAnnounceFromBrief,
+  looksLikeAnnounceBrief,
+  resolveAnnounceGenerationSystemPrompt,
+} from "./generateAnnounce.js";
+import { clearAwaitingAnnouncePromptReplace } from "./announcePromptAwait.js";
+import { publishAnnounceApproved } from "./publishApproved.js";
+import { renderAnnouncePoster } from "./renderAnnouncePoster.js";
+import { generateSubscriptionAnnouncePhoto, usesSubscriptionAnnouncePhoto } from "./subscriptionPhoto.js";
+import { renderAiAnnouncePhoto } from "./renderAiAnnouncePhoto.js";
+import { canApproveAnnounceDraft, type AnnounceDraftState } from "./types.js";
+import { reviewSubscriptionAnnouncePoster } from "./announcementDirector.js";
+import { escapeHtml } from "../../telegram/format.js";
+import { pickMod1BackgroundForAnnounce } from "../vocabRenderer/backgroundsCsv.js";
+import { chunkTelegramText, planPhotoWithText } from "../shared/telegramLongCaption.js";
+import {
+  fetchAnnouncementFromSheet,
+  formatSheetEventPreviewPlain,
+} from "./fetchAnnouncementSheet.js";
+
+const CB_APPROVE = "pf_ann_ok";
+const CB_REGEN = "pf_ann_regen";
+const CB_CANCEL = "pf_ann_cancel";
+
+const draftsByAdmin = new Map<number, AnnounceDraftState>();
+const awaitingBrief = new Map<number, NodeJS.Timeout>();
+const backgroundAnnounceRuns = new Map<number, AbortController>();
+const publishingByAdmin = new Set<number>();
+const pendingMessageIds = new Map<number, number>();
+const previewDestinations = new Map<number, { messageId: number; signature: string }>();
+
+function isOwnPrivatePreview(ctx: Context, uid: number, messageId: number | undefined): boolean {
+  const query = ctx.callbackQuery;
+  return ctx.chat?.type === "private" && ctx.chat.id === uid && ctx.from?.id === uid &&
+    Number.isSafeInteger(messageId) && !!query && "message" in query &&
+    query.message?.chat.id === uid && query.message.message_id === messageId;
+}
+
+function destinationSignature(dest: ReturnType<typeof resolveAnnouncePublishDestinations>): string {
+  return JSON.stringify({ channel: dest.channelId, chats: dest.chats.map(chat => chat.chatId).sort() });
+}
+
+function announceDraftStartedMessage(pending?: boolean): string {
+  return pending
+    ? "✍️ Сценарист готовит текст анонса. Затем создам AI-афишу по теме встречи, добавлю логотип и передам Арт-директору. Это может занять несколько минут."
+    : "✅ Превью анонса отправлено выше — проверьте картинку и кнопки.";
+}
+
+const ANNOUNCE_BRIEF_WAIT_MS = 30 * 60 * 1000;
+
+export function isAwaitingAnnounceBrief(uid: number): boolean {
+  return awaitingBrief.has(uid);
+}
+
+export function clearAwaitingAnnounceBrief(uid: number): void {
+  const t = awaitingBrief.get(uid);
+  if (t) clearTimeout(t);
+  awaitingBrief.delete(uid);
+}
+
+export function armAwaitingAnnounceBrief(uid: number): void {
+  clearAwaitingAnnouncePromptReplace(uid);
+  if (awaitingBrief.has(uid)) clearTimeout(awaitingBrief.get(uid)!);
+  const t = setTimeout(() => awaitingBrief.delete(uid), ANNOUNCE_BRIEF_WAIT_MS);
+  awaitingBrief.set(uid, t);
+}
+
+export function announceBriefPromptHtml(): string {
+  return (
+    "📊 Данные подтягиваются из Google Таблицы.\n\n" +
+    "Нажмите «📋 Анонс» ещё раз или введите /draft_post — бот загрузит активную встречу и сгенерирует превью.\n\n" +
+    "Вручную (если нужно): <code>суббота 13 июня 16:00, SunVolley ул. Радио 23/9, играем в волейбол, фон 9</code>"
+  );
+}
+
+function sheetFetchErrorMessage(detail?: string): string {
+  const base = detail?.trim() ?? "неизвестная ошибка";
+  return `Не удалось загрузить данные из Google Таблицы: ${base}`;
+}
+
+/** Кнопка «📋 Анонс» и /draft_post без текста — brief из Google Таблицы → префлайт. */
+export async function triggerAnnounceFromGoogleSheet(
+  bot: Telegraf,
+  prisma: PrismaClient,
+  env: EnvShape,
+  aiKeys: AiEnvKeys,
+  uid: number,
+  replyFn: (text: string, html?: boolean) => Promise<unknown>,
+): Promise<void> {
+  clearAwaitingAnnouncePromptReplace(uid);
+  await replyFn("📊 Загружаю данные из Google Таблицы…");
+  const fetched = await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl);
+  if (!fetched.ok) {
+    if (fetched.reason === "not_found") {
+      await replyFn("Нет активных встреч с заполненным статусом в таблице.");
+      return;
+    }
+    await replyFn(sheetFetchErrorMessage(fetched.detail), true);
+    return;
+  }
+
+  await replyFn(
+    `📋 Из таблицы:\n\n${formatSheetEventPreviewPlain(fetched.event)}\n\nГенерирую анонс…`,
+  );
+  const r = await runAnnounceDraftPipeline(bot, prisma, uid, aiKeys, env, fetched.brief, {
+    sourceBrief: fetched.brief,
+  });
+  if (!r.ok) await replyFn(`Не получилось: ${escapeHtml(r.error)}`, true);
+  else if (!r.pending) await replyFn(announceDraftStartedMessage()).catch(() => {});
+}
+
+type BriefCaptureBlockers = {
+  announcePrompt?: (uid: number) => boolean;
+  inviteDraft?: (uid: number) => boolean;
+  vocabText?: (uid: number) => boolean;
+  postPrompt?: (uid: number) => boolean;
+  meetingReport?: (uid: number) => boolean;
+};
+
+let briefCaptureBlockers: BriefCaptureBlockers = {};
+
+/** Подключить проверки «другой режим ввода» (из index.ts после регистрации модулей). */
+export function setAnnounceBriefCaptureBlockers(blockers: BriefCaptureBlockers): void {
+  briefCaptureBlockers = blockers;
+}
+
+function isBlockedByOtherCapture(uid: number): boolean {
+  if (briefCaptureBlockers.announcePrompt?.(uid)) return true;
+  if (briefCaptureBlockers.inviteDraft?.(uid)) return true;
+  if (briefCaptureBlockers.vocabText?.(uid)) return true;
+  if (briefCaptureBlockers.postPrompt?.(uid)) return true;
+  if (briefCaptureBlockers.meetingReport?.(uid)) return true;
+  return false;
+}
+
+async function processAnnounceBriefMessage(
+  bot: Telegraf,
+  prisma: PrismaClient,
+  env: EnvShape,
+  aiKeys: AiEnvKeys,
+  uid: number,
+  brief: string,
+  replyFn: (text: string) => Promise<unknown>,
+): Promise<void> {
+  await replyFn("Генерирую анонс…");
+  const r = await runAnnounceDraftPipeline(bot, prisma, uid, aiKeys, env, brief.trim());
+  if (!r.ok) await replyFn(`Не получилось: ${escapeHtml(r.error)}`);
+  else if (!r.pending) await replyFn(announceDraftStartedMessage()).catch(() => {});
+}
+
+function preflightKeyboard(allowApprove = true) {
+  const rows = [
+    [Markup.button.callback("🔄 Перегенерировать", CB_REGEN)],
+    [Markup.button.callback("❌ Отменить", CB_CANCEL)],
+  ];
+  if (allowApprove) rows.unshift([Markup.button.callback("✅ Одобрить и отправить", CB_APPROVE)]);
+  return Markup.inlineKeyboard(rows);
+}
+
+export async function runAnnounceDraftPipeline(
+  bot: Telegraf,
+  prisma: PrismaClient,
+  adminUserId: number,
+  aiKeys: AiEnvKeys,
+  env: EnvShape,
+  brief: string,
+  options?: { presetBgFilename?: string; bgNumber?: number | null; sourceBrief?: string },
+): Promise<{ ok: true; pending?: boolean } | { ok: false; error: string }> {
+  if (publishingByAdmin.has(adminUserId)) return { ok: false, error: "Публикация уже выполняется. Дождитесь результата." };
+  if (backgroundAnnounceRuns.has(adminUserId)) return { ok: false, error: "Ваш анонс уже создаётся. Дождитесь превью или отмените текущую генерацию." };
+  draftsByAdmin.delete(adminUserId);
+  previewDestinations.delete(adminUserId);
+  if (!usesSubscriptionAnnouncePhoto()) {
+    return buildAndSendAnnounceDraft(bot, prisma, adminUserId, aiKeys, env, brief, options);
+  }
+  // Image generation can exceed Telegraf's 90s handler timeout. Release polling now;
+  // the bounded queue task sends the ordinary preflight when it actually finishes.
+  const controller = new AbortController();
+  backgroundAnnounceRuns.set(adminUserId, controller);
+  let pendingMessageId: number;
+  try {
+    const pending = await bot.telegram.sendMessage(adminUserId, announceDraftStartedMessage(true),
+      Markup.inlineKeyboard([[Markup.button.callback("❌ Отменить генерацию", CB_CANCEL)]]));
+    pendingMessageId = pending.message_id;
+    pendingMessageIds.set(adminUserId, pendingMessageId);
+  } catch {
+    backgroundAnnounceRuns.delete(adminUserId);
+    return { ok: false, error: "Не удалось подтвердить запуск генерации в Telegram." };
+  }
+  const onStage = async (text: string) => {
+    if (!controller.signal.aborted) await bot.telegram.editMessageText(adminUserId, pendingMessageId, undefined, text,
+      Markup.inlineKeyboard([[Markup.button.callback("❌ Отменить генерацию", CB_CANCEL)]]));
+  };
+  void buildAndSendAnnounceDraft(bot, prisma, adminUserId, aiKeys, env, brief, options, controller.signal, onStage)
+    .then(async result => {
+      if (!controller.signal.aborted) await bot.telegram.editMessageText(adminUserId, pendingMessageId, undefined,
+        result.ok
+          ? result.reviewApproved === false ? "🎨 Афиша готова, но проверка Арт-директора не пройдена. Замечания — в превью, публикация закрыта." : "✅ Афиша и текст готовы — проверьте отдельное превью анонса."
+          : `Не получилось: ${result.error}`,
+        { reply_markup: { inline_keyboard: [] } }).catch(() => {});
+    })
+    .catch(async () => {
+      if (!controller.signal.aborted) await bot.telegram.editMessageText(adminUserId, pendingMessageId, undefined,
+        "Не удалось создать AI-анонс. Платный API не использовался.", { reply_markup: { inline_keyboard: [] } }).catch(() => {});
+    })
+    .finally(async () => {
+      if (controller.signal.aborted) await bot.telegram.editMessageText(adminUserId, pendingMessageId, undefined,
+        "❌ Генерация анонса отменена.", { reply_markup: { inline_keyboard: [] } }).catch(() => {});
+      if (backgroundAnnounceRuns.get(adminUserId) === controller) {
+        backgroundAnnounceRuns.delete(adminUserId);
+        pendingMessageIds.delete(adminUserId);
+      }
+    });
+  return { ok: true, pending: true };
+}
+
+async function buildAndSendAnnounceDraft(
+  bot: Telegraf,
+  prisma: PrismaClient,
+  adminUserId: number,
+  aiKeys: AiEnvKeys,
+  env: EnvShape,
+  brief: string,
+  options?: { presetBgFilename?: string; bgNumber?: number | null; sourceBrief?: string },
+  signal?: AbortSignal,
+  onStage?: (text: string) => Promise<void>,
+): Promise<{ ok: true; reviewApproved?: boolean } | { ok: false; error: string }> {
+  const subscriptionMode = usesSubscriptionAnnouncePhoto();
+  const systemPrompt = await resolveAnnounceGenerationSystemPrompt(prisma);
+  let gen;
+  let img;
+  let bgNumber: number | null = null;
+  let bgFilename: string | undefined;
+  let directorReview: AnnounceDraftState["artDirectorReview"];
+  if (subscriptionMode) {
+    console.log("[preflightPoster] Новая AI-афиша и подпись через изолированный Codex worker…");
+    const generated = await generateSubscriptionAnnouncePhoto(adminUserId, brief, systemPrompt, { signal });
+    if (!generated.ok) return generated;
+    gen = generated;
+    img = await renderAiAnnouncePhoto(generated.photo);
+    if (!img.ok) return img;
+    console.log("[preflightPoster] HTML-слой оригинального логотипа, job", generated.jobId);
+    await onStage?.("🎨 Афиша с логотипом готова. Арт-директор проверяет текст, композицию и читаемость…").catch(() => {});
+    const reviewed = await reviewSubscriptionAnnouncePoster(generated.jobId, img.png, gen.data, img.logo, { signal });
+    directorReview = reviewed.ok ? reviewed.review : { verdict: "unavailable", remarks: [reviewed.error] };
+  } else {
+    console.log("[preflightPoster] Генерация текста (LLM)…");
+    gen = await generateAnnounceFromBrief(aiKeys, brief, systemPrompt);
+    if (!gen.ok) return gen;
+    bgNumber = options?.bgNumber ?? extractBackgroundNumberFromBrief(options?.sourceBrief ?? brief);
+    const bgPick = await pickMod1BackgroundForAnnounce({
+      backgroundNumber: bgNumber,
+      presetFilename: bgNumber == null ? options?.presetBgFilename : undefined,
+    });
+    if (!bgPick.ok) return bgPick;
+    bgFilename = bgPick.filename;
+    img = await renderAnnouncePoster(gen.data, bgFilename);
+  }
+  if (!img.ok) return img;
+  const allowApprove = canApproveAnnounceDraft({ generationProvider: subscriptionMode ? "codex-subscription" : undefined, artDirectorReview: directorReview });
+  const reviewPlain = directorReview == null ? "" : directorReview.verdict === "approve"
+    ? "🎨 Арт-директор: проверка пройдена. Публикация — только после вашего одобрения."
+    : `${directorReview.verdict === "remarks" ? "🎨 Замечания Арт-директора" : "🎨 Проверка Арт-директора недоступна"}:\n${directorReview.remarks.map(remark => `• ${remark}`).join("\n")}\n\nПубликация закрыта. Перегенерация — только по вашей кнопке.`;
+
+  const previewDestination = resolveAnnouncePublishDestinations(env, (await getChatRoutingSnapshot(prisma)).listenMode);
+  const destHint = formatPublishDestinationsHint(previewDestination);
+  const fullCaption =
+    `<b>📋 Префлайт анонса</b>\n\n${escapeHtml(gen.data.post_text)}\n\n` +
+    `<i>Куда уйдёт после «Одобрить»:</i> ${escapeHtml(destHint)}` + (reviewPlain ? `\n\n${escapeHtml(reviewPlain)}` : "");
+  const followUpPlain =
+    `${gen.data.post_text}\n\nКуда уйдёт после «Одобрить»: ${destHint}` + (reviewPlain ? `\n\n${reviewPlain}` : "");
+  const plan = planPhotoWithText(fullCaption, {
+    overflowPhotoCaption:
+      "<b>📋 Префлайт анонса</b>\n<i>Полный текст — в следующем сообщении (лимит подписи к фото Telegram — 1024 символа).</i>",
+  });
+
+  try {
+    if (signal?.aborted) return { ok: false, error: "Генерация анонса отменена." };
+    const sent = await bot.telegram.sendPhoto(
+      adminUserId,
+      Input.fromBuffer(img.png, subscriptionMode ? "announce-draft.png" : "announce-draft.jpg"),
+      {
+        caption: plan.mode === "caption" ? plan.caption : plan.photoCaption,
+        parse_mode: "HTML",
+        ...preflightKeyboard(allowApprove),
+      },
+    );
+    if (signal?.aborted) {
+      await bot.telegram.editMessageReplyMarkup(adminUserId, sent.message_id, undefined, { inline_keyboard: [] }).catch(() => {});
+      return { ok: false, error: "Генерация анонса отменена." };
+    }
+    if (plan.mode === "split") {
+      for (const part of chunkTelegramText(followUpPlain)) {
+        if (signal?.aborted) break;
+        await bot.telegram.sendMessage(adminUserId, part);
+      }
+    }
+    if (signal?.aborted) {
+      await bot.telegram.editMessageReplyMarkup(adminUserId, sent.message_id, undefined, { inline_keyboard: [] }).catch(() => {});
+      return { ok: false, error: "Генерация анонса отменена." };
+    }
+    draftsByAdmin.set(adminUserId, {
+      kind: "announce",
+      adminUserId,
+      preflightMessageId: sent.message_id,
+      postText: gen.data.post_text,
+      imagePng: img.png,
+      fields: gen.data,
+      sourceBrief: options?.sourceBrief ?? brief,
+      bgNumber,
+      bgFilename,
+      generationProvider: subscriptionMode ? "codex-subscription" : undefined,
+      artDirectorReview: directorReview,
+    });
+    previewDestinations.set(adminUserId, { messageId: sent.message_id, signature: destinationSignature(previewDestination) });
+    console.log("[preflightPoster] Префлайт отправлен админу", adminUserId);
+    return { ok: true, reviewApproved: subscriptionMode ? allowApprove : undefined };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return { ok: false, error: `Не удалось отправить префлайт: ${msg}` };
+  }
+}
+
+/** A casual creator conversation must not spend an image-generation request. */
+export function hasExplicitCreatorAnnounceIntent(text: string): boolean {
+  const source = text.trim();
+  const normalized = source.replace(/[,—–]/g, " ").replace(/\s+/g, " ");
+  if (/^(?:пожалуйста\s+)?(?:не\s|без\s|как\s|когда\s|где\s|почему\s|что\s|зачем\s|сколько\s|подскажи\s|скажи\s|объясни\s)/iu.test(normalized)) return false;
+  if (/(?:^|\n)\s*(?:Тема|Анонс|Афиша|Постер)\s*:/iu.test(source)) return true;
+  return /^(?:пожалуйста\s+)?(?:сделай|создай|подготовь|сгенерируй|напиши|собери|нужен|нужна|нужно|нужны)\s+(?:(?:мне|нам|пожалуйста|новый|новую|красивый|красивую|этот|эту|наш|нашу|свежий|свежую|короткий|короткую)\s+){0,4}(?:анонс(?:а|ы)?|афиш(?:а|у|ы)?|постер(?:а|ы)?)(?=$|[\s:;.!?])/iu.test(normalized);
+}
+
+/** Перехват текста анонса (после кнопки «Анонс» или похожее описание без команды). */
+export function registerAwaitingAnnounceBriefCapture(
+  bot: Telegraf,
+  prisma: PrismaClient,
+  env: EnvShape,
+  aiKeys: AiEnvKeys,
+): void {
+  bot.use(async (ctx, next) => {
+    const uid = ctx.from?.id;
+    const msg = ctx.message;
+    if (!uid || !msg || !("text" in msg) || ctx.chat?.type !== "private") return next();
+
+    const text = msg.text.trim();
+    if (text.startsWith("/")) {
+      if (awaitingBrief.has(uid)) clearAwaitingAnnounceBrief(uid);
+      return next();
+    }
+
+    const armed = awaitingBrief.has(uid);
+    const looksLike = looksLikeAnnounceBrief(text);
+    const blocked = isBlockedByOtherCapture(uid);
+    const creatorIntent = uid !== resolveBotCreatorTelegramUserId(env) || hasExplicitCreatorAnnounceIntent(text);
+    const heuristic = !armed && looksLike && !blocked && creatorIntent;
+
+    if (!armed && !heuristic) return next();
+
+    if (!armed && isBlockedByOtherCapture(uid)) return next();
+
+    if (armed) clearAwaitingAnnounceBrief(uid);
+
+    const ok = await requirePrivateCartelMember(ctx, prisma, env);
+    if (!ok) return;
+
+    await processAnnounceBriefMessage(bot, prisma, env, aiKeys, uid, text, async (line) => {
+      if (line.startsWith("Не получилось:")) {
+        await ctx.reply(line, { parse_mode: "HTML" });
+      } else {
+        await ctx.reply(line);
+      }
+    });
+  });
+}
+
+export function registerPreflightPoster(
+  bot: Telegraf,
+  prisma: PrismaClient,
+  env: EnvShape,
+  aiKeys: AiEnvKeys,
+): void {
+  bot.command("draft_post", async (ctx) => {
+    if (!(await requirePrivateCartelMember(ctx, prisma, env))) return;
+    const uid = ctx.from!.id;
+    const msg = ctx.message;
+    let brief = "";
+    if (msg && "text" in msg) {
+      // Keep structured field line breaks: the writer locks the exact Тема: line.
+      brief = msg.text.replace(/^\/draft_post(?:@[A-Za-z0-9_]+)?(?=\s|$)/i, "").trim();
+    }
+    if (brief.length < 10) {
+      await triggerAnnounceFromGoogleSheet(bot, prisma, env, aiKeys, uid, async (line, html) => {
+        if (html) await ctx.reply(line, { parse_mode: "HTML" });
+        else await ctx.reply(line);
+      });
+      return;
+    }
+    await ctx.reply("Генерирую анонс (нейросеть + картинка)…");
+    const r = await runAnnounceDraftPipeline(bot, prisma, uid, aiKeys, env, brief);
+    if (!r.ok) await ctx.reply(`Не получилось: ${escapeHtml(r.error)}`, { parse_mode: "HTML" });
+    else if (!r.pending) await ctx.reply(announceDraftStartedMessage()).catch(() => {});
+  });
+
+  bot.action(CB_APPROVE, async (ctx) => {
+    const uid = ctx.from?.id;
+    if (!uid) return;
+    if (publishingByAdmin.has(uid)) {
+      await ctx.answerCbQuery("Публикация уже выполняется").catch(() => {});
+      return;
+    }
+    const d = draftsByAdmin.get(uid);
+    if (!d || !isOwnPrivatePreview(ctx, uid, d.preflightMessageId)) {
+      await ctx.answerCbQuery("Черновик устарел — снова /draft_post").catch(() => {});
+      return;
+    }
+    if (!canApproveAnnounceDraft(d)) {
+      await ctx.answerCbQuery("Афиша не прошла проверку Арт-директора").catch(() => {});
+      await ctx.reply("Публикация этой афиши закрыта: сначала устраните замечания или дождитесь успешной проверки Арт-директора.");
+      return;
+    }
+    publishingByAdmin.add(uid);
+    try {
+    if (!(await requirePrivateCartelMember(ctx, prisma, env))) return;
+    if (draftsByAdmin.get(uid) !== d) return;
+    backgroundAnnounceRuns.get(uid)?.abort();
+    await ctx.answerCbQuery("Публикую…").catch(() => {});
+    const routing = await getChatRoutingSnapshot(prisma);
+    const scope = previewDestinations.get(uid);
+    if (!scope || scope.messageId !== d.preflightMessageId || scope.signature !== destinationSignature(resolveAnnouncePublishDestinations(env, routing.listenMode))) {
+      await ctx.reply("Получатели изменились после превью. Создайте новое превью и проверьте, куда уйдёт анонс — ничего не опубликовано.");
+      return;
+    }
+    const pub = await publishAnnounceApproved(
+      ctx.telegram,
+      env,
+      routing.listenMode,
+      d.postText,
+      d.imagePng,
+    );
+    if (draftsByAdmin.get(uid) === d) { draftsByAdmin.delete(uid); previewDestinations.delete(uid); }
+    if (!pub.ok) {
+      await ctx.reply(`Ошибка публикации: ${pub.error}\n\nПолная публикация не подтверждена: часть сообщений могла отправиться. Автоматически повторно пост не отправляю.`);
+      return;
+    }
+    const okNote =
+      pub.warnings != null && pub.warnings.length > 0
+        ? `✅ Опубликовано в ${pub.sent} из целей.\n\n⚠️ ${pub.warnings}`
+        : "✅ Пост успешно опубликован.";
+    try {
+      await ctx.editMessageCaption(okNote).catch(() => {});
+    } catch {
+      await ctx.reply(okNote);
+    }
+    // Questions are a separate explicit private action, never a publication side effect.
+    } finally {
+      publishingByAdmin.delete(uid);
+    }
+  });
+
+  bot.action(CB_REGEN, async (ctx) => {
+    const uid = ctx.from?.id;
+    if (!uid) return;
+    const d = draftsByAdmin.get(uid);
+    if (publishingByAdmin.has(uid) || !d || !isOwnPrivatePreview(ctx, uid, d.preflightMessageId)) {
+      await ctx.answerCbQuery("Превью устарело или публикация уже выполняется").catch(() => {});
+      return;
+    }
+    if (!(await requirePrivateCartelMember(ctx, prisma, env))) return;
+    if (draftsByAdmin.get(uid) !== d) return;
+    await ctx.answerCbQuery("Перегенерация…").catch(() => {});
+    const brief = d?.sourceBrief?.trim()
+      ? d.sourceBrief
+      : d
+        ? `Тема: ${d.fields.title}\nДата: ${d.fields.date}\nВремя: ${d.fields.time}\nМесто: ${d.fields.location}\n${d.fields.subtitle}\nПодпись внизу постера: ${d.fields.footer}`
+        : "";
+    const r = await runAnnounceDraftPipeline(bot, prisma, uid, aiKeys, env, brief, {
+      sourceBrief: d?.sourceBrief ?? brief,
+      bgNumber: d?.bgNumber ?? extractBackgroundNumberFromBrief(brief),
+    });
+    if (!r.ok) await ctx.reply(`Перегенерация не удалась: ${r.error}`);
+  });
+
+  bot.action(CB_CANCEL, async (ctx) => {
+    const uid = ctx.from?.id;
+    if (!uid) return;
+    const draft = draftsByAdmin.get(uid);
+    const pendingId = pendingMessageIds.get(uid);
+    if (publishingByAdmin.has(uid) || (!isOwnPrivatePreview(ctx, uid, draft?.preflightMessageId) && !isOwnPrivatePreview(ctx, uid, pendingId))) {
+      await ctx.answerCbQuery("Превью устарело или публикация уже выполняется").catch(() => {});
+      return;
+    }
+    if (!(await requirePrivateCartelMember(ctx, prisma, env))) return;
+    const sameDraft = draft != null && draftsByAdmin.get(uid) === draft && isOwnPrivatePreview(ctx, uid, draft.preflightMessageId);
+    const samePending = pendingId != null && pendingMessageIds.get(uid) === pendingId && isOwnPrivatePreview(ctx, uid, pendingId);
+    if (publishingByAdmin.has(uid) || (!sameDraft && !samePending)) return;
+    backgroundAnnounceRuns.get(uid)?.abort();
+    draftsByAdmin.delete(uid);
+    previewDestinations.delete(uid);
+    await ctx.answerCbQuery("Отменено").catch(() => {});
+    try {
+      await ctx.editMessageCaption("❌ Черновик отменён.");
+    } catch {
+      await ctx.editMessageText("❌ Генерация анонса отменена.")
+        .catch(() => ctx.reply("❌ Черновик отменён."));
+    }
+  });
+}

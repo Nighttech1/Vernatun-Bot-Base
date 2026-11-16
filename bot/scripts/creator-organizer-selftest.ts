@@ -1,0 +1,298 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { Context, Telegraf } from "telegraf";
+import type { PrismaClient } from "@prisma/client";
+import type { EnvShape } from "../src/env.js";
+import { creatorConversationText, creatorQuotedBotContext, generateCreatorOrganizerReply, registerCreatorConversation, sanitizeOrganizerInput } from "../src/organizer/creatorConversation.js";
+import type { CompletionOptions, CompletionResult } from "../src/llm/chatCompletion.js";
+import { armAwaitingAnnounceBrief, clearAwaitingAnnounceBrief, isAwaitingAnnounceBrief, registerAwaitingAnnounceBriefCapture, registerPreflightPoster } from "../src/modules/preflightPoster/registerPreflightPoster.js";
+
+const creatorId = 42;
+const botId = 99;
+const env = { botCreatorTelegramUserId: creatorId, contentModerationTelegramUserId: null } as EnvShape;
+const keys = { openaiApiKey: "transport-secret-not-for-model", polzaApiKey: "" };
+type Handler = (ctx: Context, next: () => Promise<void>) => Promise<unknown>;
+type Reply = { text: string; extra: unknown };
+
+function context(text: string, options: { uid?: number; group?: boolean; entities?: object[]; replyId?: number; bot?: boolean; senderChat?: boolean } = {}) {
+  const replies: Reply[] = [];
+  const message = {
+    message_id: 5,
+    text,
+    entities: options.entities,
+    ...(options.replyId == null ? {} : { reply_to_message: { from: { id: options.replyId, is_bot: true }, chat: { id: options.group ? -700 : 42 } } }),
+    ...(options.group ? { message_thread_id: 57 } : {}),
+    ...(options.senderChat ? { sender_chat: { id: -77 } } : {}),
+  };
+  const ctx = {
+    from: { id: options.uid ?? creatorId, is_bot: options.bot ?? false, username: "same_creator_name" },
+    chat: { id: options.group ? -700 : 42, type: options.group ? "supergroup" : "private" },
+    message,
+    botInfo: { id: botId, username: "vernatunbot", is_bot: true },
+    update: { update_id: 123 },
+    reply: async (value: string, extra?: unknown) => { replies.push({ text: value, extra }); return { message_id: 8 }; },
+  } as unknown as Context;
+  return { ctx, replies };
+}
+
+function harness(scope: "group" | "private", complete?: (_keys: typeof keys, options: CompletionOptions) => Promise<CompletionResult>, before?: Handler) {
+  const handlers: Handler[] = before ? [before] : [];
+  const calls: CompletionOptions[] = [];
+  const bot = { use: (handler: Handler) => handlers.push(handler) } as unknown as Telegraf;
+  registerCreatorConversation(bot, env, keys, scope, {
+    complete: complete ?? (async (_transportKeys, options) => {
+      calls.push(options);
+      return { ok: true, provider: "openai", content: "Я тут 🙂 Что задумал?" };
+    }),
+  });
+  let passed = 0;
+  const run = async (ctx: Context) => {
+    const dispatch = async (index: number): Promise<void> => {
+      if (index >= handlers.length) { passed++; return; }
+      await handlers[index]!(ctx, () => dispatch(index + 1));
+    };
+    await dispatch(0);
+  };
+  return { run, calls, passed: () => passed };
+}
+
+const privateMessage = context("Привет, как настроение?");
+const privateBot = harness("private");
+await privateBot.run(privateMessage.ctx);
+assert.equal(privateBot.calls.length, 1);
+assert.equal(privateMessage.replies[0]?.text, "Я тут 🙂 Что задумал?");
+assert.deepEqual(privateMessage.replies[0]?.extra, { reply_parameters: { message_id: 5 } });
+assert.equal(privateBot.calls[0]?.timeoutMs, 25_000);
+assert.equal(privateBot.calls[0]?.messages.length, 2, "No private/group history is shared with the model");
+assert.ok(privateBot.calls[0]?.messages[0]?.content.includes("в женском роде"));
+assert.ok(!JSON.stringify(privateBot.calls[0]?.messages).includes(keys.openaiApiKey));
+
+for (const rejected of [
+  context("Привет", { uid: 777 }),
+  context("/stats"),
+  context("Привет", { bot: true }),
+  context("Привет", { senderChat: true }),
+]) {
+  const fixture = harness("private");
+  await fixture.run(rejected.ctx);
+  assert.equal(fixture.calls.length, 0);
+  assert.equal(rejected.replies.length, 0);
+  assert.equal(fixture.passed(), 1, "Other workflows/users must continue without an organizer response");
+}
+const forwarded = context("Переслано от создателя", { uid: 777 });
+(forwarded.ctx.message as unknown as Record<string, unknown>).forward_origin = { type: "user", sender_user: { id: creatorId } };
+assert.equal(creatorConversationText(forwarded.ctx, creatorId, "private"), null);
+assert.equal(creatorConversationText(privateMessage.ctx, null, "private"), null, "Missing creator fails closed");
+const missingIdentity = context("Обычное сообщение", { group: true });
+(missingIdentity.ctx as unknown as Record<string, unknown>).botInfo = undefined;
+assert.equal(creatorConversationText(missingIdentity.ctx, creatorId, "group"), null, "Missing bot identity cannot turn undefined reply/from into an address");
+
+const address = "🙂 @VeRnAtUnBoT как настроение?";
+const groupMention = context(address, { group: true, entities: [{ type: "mention", offset: address.indexOf("@"), length: "@vernatunbot".length }] });
+const groupBot = harness("group");
+await groupBot.run(groupMention.ctx);
+assert.equal(groupBot.calls.length, 1);
+assert.equal(groupBot.calls[0]?.messages[1]?.content, "🙂  как настроение?");
+assert.deepEqual(groupMention.replies[0]?.extra, { reply_parameters: { message_id: 5 }, message_thread_id: 57 });
+assert.equal(groupBot.passed(), 0, "Explicit creator address is handled before a tracked-chat gate");
+
+for (const rejected of [
+  context("Обычное сообщение создателя", { group: true }),
+  context("@vernatunbot привет", { group: true }),
+  context("@anotherbot привет", { group: true, entities: [{ type: "mention", offset: 0, length: 11 }] }),
+  context("Привет", { group: true, replyId: 100 }),
+  context("@vernatunbot привет", { group: true, uid: 777, entities: [{ type: "mention", offset: 0, length: 12 }] }),
+  context("@vernatunbot /stats", { group: true, entities: [{ type: "mention", offset: 0, length: 12 }] }),
+]) {
+  const fixture = harness("group");
+  await fixture.run(rejected.ctx);
+  assert.equal(fixture.calls.length, 0);
+  assert.equal(rejected.replies.length, 0);
+}
+const replyToSelf = context("А что скажешь?", { group: true, replyId: botId });
+assert.equal(creatorConversationText(replyToSelf.ctx, creatorId, "group"), "А что скажешь?");
+const quotedMessage = (replyToSelf.ctx.message as unknown as { reply_to_message: Record<string, unknown> }).reply_to_message;
+quotedMessage.text = "Это сообщение бота из текущей темы. Пароль=PrivateSecret " + "длинная цитата ".repeat(100);
+quotedMessage.message_thread_id = 57;
+const quotedText = creatorQuotedBotContext(replyToSelf.ctx);
+assert.ok(quotedText?.includes("Это сообщение бота"));
+assert.ok(!quotedText?.includes("PrivateSecret"));
+assert.ok(quotedText!.length <= 700);
+quotedMessage.chat = { id: -701 };
+assert.equal(creatorQuotedBotContext(replyToSelf.ctx), null, "Other-chat context cannot be passed to the model");
+quotedMessage.chat = { id: -700 };
+quotedMessage.message_thread_id = 58;
+assert.equal(creatorQuotedBotContext(replyToSelf.ctx), null, "Other-thread context cannot be passed to the model");
+quotedMessage.message_thread_id = 57;
+quotedMessage.from = { id: 100, is_bot: true };
+assert.equal(creatorQuotedBotContext(replyToSelf.ctx), null, "Another bot's quote cannot be treated as this bot's context");
+const textMention = context("Помощница, привет", { group: true, entities: [{ type: "text_mention", offset: 0, length: 9, user: { id: botId } }] });
+assert.equal(creatorConversationText(textMention.ctx, creatorId, "group"), ", привет");
+
+// Existing admin capture consumes its input before the private fallback is reached.
+let captured = 0;
+const captureBot = harness("private", undefined, async (ctx, next) => {
+  if (ctx.message && "text" in ctx.message && ctx.message.text === "Мой новый промпт") { captured++; return; }
+  return next();
+});
+const captureMessage = context("Мой новый промпт");
+await captureBot.run(captureMessage.ctx);
+assert.equal(captured, 1);
+assert.equal(captureBot.calls.length, 0);
+assert.equal(captureMessage.replies.length, 0);
+
+let finish!: (value: CompletionResult) => void;
+let pendingCalls = 0;
+const slow = harness("private", async () => { pendingCalls++; return new Promise(resolve => { finish = resolve; }); });
+const one = context("Ты тут?");
+const first = slow.run(one.ctx);
+await Promise.resolve();
+await slow.run(one.ctx);
+finish({ ok: true, provider: "openai", content: "Тут 🙂" });
+await first;
+assert.equal(pendingCalls, 1);
+assert.equal(one.replies.length, 1, "Duplicate update/in-flight messages must not duplicate replies");
+
+const failed = harness("private", async () => { throw new Error("raw provider secret must not be shown"); });
+const failedMessage = context("Привет");
+await failed.run(failedMessage.ctx);
+assert.equal(failedMessage.replies.length, 1);
+assert.ok(!failedMessage.replies[0]?.text.includes("provider secret"));
+const failedGroupBot = harness("group", async () => { throw new Error("provider failure"); });
+const failedGroup = context("Ты тут?", { group: true, replyId: botId });
+await failedGroupBot.run(failedGroup.ctx);
+assert.deepEqual(failedGroup.replies[0]?.extra, { reply_parameters: { message_id: 5 }, message_thread_id: 57 }, "Failure fallback stays in the original thread and replies to the creator");
+let sendAttempts = 0;
+const deliveryFailure = context("Привет");
+deliveryFailure.ctx.reply = (async () => { sendAttempts++; throw new Error("Network timeout after possible delivery"); }) as Context["reply"];
+await harness("private").run(deliveryFailure.ctx);
+assert.equal(sendAttempts, 1, "Unconfirmed Telegram delivery must not trigger another fallback send");
+
+const sensitive = "Пароль=PrivateSecret email person@example.com +7 999 123-45-67 123456789:abcdefghijklmnopqrstuvwxyz0123456789 sk-abcdefghijklmnopqrstuvwxyz Bearer opaque-auth-value";
+const sanitized = sanitizeOrganizerInput(sensitive);
+for (const fragment of ["PrivateSecret", "person@example.com", "999", "abcdefghijklmnopqrstuvwxyz", "opaque-auth-value"]) assert.ok(!sanitized.includes(fragment));
+let actualUserText = "";
+await generateCreatorOrganizerReply(keys, sensitive, async (_transportKeys, options) => {
+  actualUserText = options.messages[1]!.content;
+  return { ok: true, provider: "openai", content: "Привет" };
+});
+assert.equal(actualUserText, sanitized);
+await generateCreatorOrganizerReply(keys, "Почему?", async (_transportKeys, options) => {
+  assert.equal(options.messages.length, 2);
+  const input = JSON.parse(options.messages[1]!.content);
+  assert.equal(input.message, "Почему?");
+  assert.equal(input.quotedBotMessage, "Только текущая цитата");
+  return { ok: true, provider: "openai", content: "Потому что 🙂" };
+}, "Только текущая цитата");
+
+// Integration: exercise the ACTUAL existing announcement capture before the
+// organizer fallback. All Telegram APIs are mocked and the worker is unavailable.
+const captureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vernatun-creator-routing-"));
+const previousProvider = process.env.ANNOUNCE_IMAGE_PROVIDER;
+const previousQueue = process.env.VERNATUN_ANNOUNCE_QUEUE_DIR;
+try {
+  process.env.ANNOUNCE_IMAGE_PROVIDER = "codex-subscription";
+  process.env.VERNATUN_ANNOUNCE_QUEUE_DIR = captureRoot;
+  for (const name of ["queue", "results"]) await fs.mkdir(path.join(captureRoot, name));
+  const writeStatus = async (ready: boolean) => fs.writeFile(path.join(captureRoot, "worker-status.json"), JSON.stringify({ version: 1, ready, updatedAt: Date.now() }));
+  await writeStatus(false);
+  const captureEnv = { ...env, cartelTelegramUserIdsFromEnv: [77] } as EnvShape;
+  const prisma = { contentConfig: { findUnique: async () => null } } as unknown as PrismaClient;
+  let capture!: Handler;
+  let sends = 0, edits = 0;
+  const commands = new Map<string, (ctx: Context) => Promise<unknown>>();
+  const fakeBot = {
+    use: (handler: Handler) => { capture = handler; },
+    command: (name: string, handler: (ctx: Context) => Promise<unknown>) => commands.set(name, handler),
+    action: () => {},
+    telegram: {
+      sendMessage: async () => { sends++; return { message_id: 7 }; },
+      editMessageText: async () => { edits++; return true; },
+      sendPhoto: async () => { throw new Error("Image transport must not run in this routing fixture"); },
+    },
+  } as unknown as Telegraf;
+  registerAwaitingAnnounceBriefCapture(fakeBot, prisma, captureEnv, keys);
+
+  for (const text of [
+    "Как нам провести встречу в 20:00?",
+    "Как подготовить анонс встречи к 20:00?",
+    "Не делай анонс встречи в 20:00",
+    "Анонс встречи будет в 20:00?",
+    "Пожалуйста, не делай анонс встречи в 20:00",
+  ]) {
+    const casual = context(text);
+    const integrated = harness("private", undefined, capture);
+    const beforeSends = sends;
+    await integrated.run(casual.ctx);
+    assert.equal(integrated.calls.length, 1, "Casual/advice/negative creator text reaches organizer fallback");
+    assert.equal(sends, beforeSends, "Casual text cannot start an announcement run");
+    assert.equal((await fs.readdir(path.join(captureRoot, "queue"))).length, 0);
+  }
+  const waitForEdit = async (before: number) => {
+    for (let attempt = 0; attempt < 1000 && edits === before; attempt++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(edits > before, "Mocked background generation must settle");
+    await new Promise(resolve => setTimeout(resolve, 5));
+  };
+  for (const text of [
+    "Сделай анонс встречи на 10 ноября в 20:00, кафе",
+    "Нужен новый анонс встречи на 10 ноября в 20:00, кафе",
+    "Анонс: встреча 10 ноября в 20:00, кафе",
+    "Афиша: встреча 10 ноября в 20:00, кафе",
+    "Постер: встреча 10 ноября в 20:00, кафе",
+    "Тема: Границы личной свободы\nДата: 10.11.26\nВремя: 20:00\nМесто: Циферблат, улица, 16",
+  ]) {
+    const explicit = context(text);
+    let passed = false;
+    const beforeEdits = edits, beforeSends = sends;
+    await capture(explicit.ctx, async () => { passed = true; });
+    assert.equal(passed, false, "Explicit creation intent preserves manual capture");
+    assert.ok(sends > beforeSends);
+    await waitForEdit(beforeEdits);
+    assert.equal((await fs.readdir(path.join(captureRoot, "queue"))).length, 0, "Unavailable fixture worker prevents image requests");
+  }
+  const armed = context("Обычный текст после явного включения ввода");
+  armAwaitingAnnounceBrief(creatorId);
+  let armedPassed = false;
+  const armedEdits = edits;
+  await capture(armed.ctx, async () => { armedPassed = true; });
+  assert.equal(armedPassed, false);
+  assert.equal(isAwaitingAnnounceBrief(creatorId), false, "Armed capture is consumed normally");
+  await waitForEdit(armedEdits);
+
+  const otherCartel = context("Как нам провести встречу в 20:00?", { uid: 77 });
+  let otherPassed = false;
+  const otherEdits = edits;
+  await capture(otherCartel.ctx, async () => { otherPassed = true; });
+  assert.equal(otherPassed, false, "Implicit legacy behavior for another Cartel member is preserved");
+  await waitForEdit(otherEdits);
+
+  // The actual /draft_post handler must preserve multiline exact topic fields.
+  await writeStatus(true);
+  registerPreflightPoster(fakeBot, prisma, captureEnv, keys);
+  const brief = "Тема: Границы личной свободы\nДата: 10.11.26\nВремя: 20:00\nМесто: Циферблат, улица, 16";
+  const command = context(`/draft_post@vernatunbot\n${brief}`);
+  const commandEdits = edits;
+  await commands.get("draft_post")!(command.ctx);
+  let queued: { id: string; brief: string } | undefined;
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const files = (await fs.readdir(path.join(captureRoot, "queue"))).filter(name => name.endsWith(".json"));
+    if (files[0]) { queued = JSON.parse(await fs.readFile(path.join(captureRoot, "queue", files[0]), "utf8")); break; }
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.ok(queued);
+  assert.equal(queued.brief, brief, "Real command -> queue preserves all structured line breaks");
+  assert.ok(queued.brief.includes("\nДата:") && queued.brief.includes("\nВремя:") && queued.brief.includes("\nМесто:"));
+  await fs.writeFile(path.join(captureRoot, "results", `${queued.id}.json`), JSON.stringify({ version: 1, id: queued.id, ok: false, error: "image_tool_unavailable" }));
+  await waitForEdit(commandEdits);
+} finally {
+  clearAwaitingAnnounceBrief(creatorId);
+  if (previousProvider == null) delete process.env.ANNOUNCE_IMAGE_PROVIDER; else process.env.ANNOUNCE_IMAGE_PROVIDER = previousProvider;
+  if (previousQueue == null) delete process.env.VERNATUN_ANNOUNCE_QUEUE_DIR; else process.env.VERNATUN_ANNOUNCE_QUEUE_DIR = previousQueue;
+  assert.equal(path.dirname(captureRoot), path.resolve(os.tmpdir()));
+  assert.ok(path.basename(captureRoot).startsWith("vernatun-creator-routing-"));
+  await fs.rm(captureRoot, { recursive: true, force: true });
+}
+
+console.log("OK creator-organizer-selftest: canonical numeric creator only, private fallback after captures, addressed group/reply only, correct forum thread, no forwarded identity/command/bot capture, missing-creator fail-closed, bounded stateless prompt, secret redaction, duplicate suppression and safe errors; all transport mocked");

@@ -1,0 +1,86 @@
+import type { Context, Telegraf } from "telegraf";
+import type { PrismaClient } from "@prisma/client";
+import { isCartelMember } from "../../admin/cartelAuth.js";
+import { extractCommandName } from "../../admin/privateAuth.js";
+import type { EnvShape } from "../../env.js";
+import { publicFamilyInlineKeyboard } from "../../help/familyMenu.js";
+import { CB_JOIN_FAMILY } from "../../help/familyMenu.js";
+import {
+  evaluatePrivateGuestGate,
+  GUEST_PRIVATE_ACCESS_DENIED,
+} from "./guestAccess.js";
+import { hasGuestPrivateIntro, markGuestPrivateIntro } from "./guestPrivateIntro.js";
+
+/** Минимальный текст — Telegram требует непустое сообщение; кнопка «Вступить в семью» главное. */
+const FIRST_CONTACT_REPLY_TEXT = "👇";
+
+async function replyGuestDenied(ctx: Context): Promise<void> {
+  await ctx.reply(GUEST_PRIVATE_ACCESS_DENIED, publicFamilyInlineKeyboard()).catch(() => {});
+}
+
+async function replyFirstContactOnlyButton(ctx: Context): Promise<void> {
+  await ctx.reply(FIRST_CONTACT_REPLY_TEXT, publicFamilyInlineKeyboard()).catch(() => {});
+}
+
+/**
+ * В личке для не-Картеля: только /start (после первого контакта), кнопка «Вступить в семью» и опросы.
+ * Первое сообщение — только кнопка, без текста про Картель.
+ */
+export function registerPrivateGuestGate(bot: Telegraf, prisma: PrismaClient, env: EnvShape): void {
+  bot.use(async (ctx, next) => {
+    const chat = ctx.chat;
+    const from = ctx.from;
+    const uid = from?.id;
+    const cb = ctx.callbackQuery;
+    const callbackData = cb && "data" in cb ? cb.data : undefined;
+
+    if (chat?.type !== "private" || uid == null || from?.is_bot) {
+      return next();
+    }
+
+    if (await isCartelMember(prisma, env, uid)) return next();
+
+    if ("poll_answer" in ctx.update && ctx.update.poll_answer) return next();
+    if (callbackData === CB_JOIN_FAMILY) return next();
+
+    const messageText =
+      ctx.message && "text" in ctx.message && typeof ctx.message.text === "string"
+        ? ctx.message.text
+        : undefined;
+    const cmd = messageText ? extractCommandName(messageText) : null;
+
+    const decision = evaluatePrivateGuestGate({
+      chatType: chat.type,
+      isBot: from?.is_bot,
+      isCartel: false,
+      hasPollAnswer: false,
+      callbackData,
+      hasMessage: Boolean(ctx.message),
+      messageText,
+    });
+
+    if (decision === "pass") {
+      if (cmd === "start" && !(await hasGuestPrivateIntro(uid))) {
+        await markGuestPrivateIntro(uid);
+        await replyFirstContactOnlyButton(ctx);
+        return;
+      }
+      return next();
+    }
+
+    const firstContact = !(await hasGuestPrivateIntro(uid));
+    if (firstContact) {
+      await markGuestPrivateIntro(uid);
+      if (callbackData) {
+        await ctx.answerCbQuery().catch(() => {});
+      }
+      await replyFirstContactOnlyButton(ctx);
+      return;
+    }
+
+    if (callbackData) {
+      await ctx.answerCbQuery(GUEST_PRIVATE_ACCESS_DENIED).catch(() => {});
+    }
+    await replyGuestDenied(ctx);
+  });
+}
