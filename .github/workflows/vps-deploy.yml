@@ -56,3 +56,5 @@ jobs:
           retention-days: 7
 
 # Retry after inspecting the sole CRLF/LF migration difference.
+
+# Verify queue access using the same Node runtime as the deployed bot.
