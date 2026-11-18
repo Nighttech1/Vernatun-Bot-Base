@@ -1,0 +1,73 @@
+name: VPS deployment inventory
+on:
+  push:
+    branches: [bot-code]
+    paths: [.github/workflows/vps-inventory.yml]
+permissions:
+  contents: read
+concurrency:
+  group: vernatun-vps-inventory
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify SSH and existing bot prerequisites without deploying
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
+          SSH_USER: ${{ vars.VERNATUN_SSH_USER || secrets.VERNATUN_SSH_USER }}
+          SSH_KNOWN_HOSTS: ${{ vars.VERNATUN_SSH_KNOWN_HOSTS || secrets.VERNATUN_SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.VERNATUN_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for setting in SSH_HOST SSH_USER SSH_KNOWN_HOSTS SSH_PRIVATE_KEY; do
+            test -n "${!setting}" || { echo "::error::Missing $setting"; exit 1; }
+          done
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || { echo "::error::Invalid SSH host"; exit 1; }
+          [[ "$SSH_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || { echo "::error::Invalid SSH user"; exit 1; }
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+          ssh -T -p 22 -i "$ssh_dir/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
+            "$SSH_USER@$SSH_HOST" \
+            'echo SSH_AUTH_OK; if [ "$(id -u)" -eq 0 ]; then exec bash -s; elif sudo -n true >/dev/null 2>&1; then exec sudo -n bash -s; else echo PASSWORDLESS_SUDO=FAIL; exec bash -s; fi' <<'REMOTE'
+          set -euo pipefail
+          fail=0
+          if [ "$(id -u)" -eq 0 ]; then echo ROOT_EXECUTION=OK; else echo ROOT_EXECUTION=FAIL; fail=1; fi
+          check() {
+            local label="$1"
+            shift
+            if "$@" >/dev/null 2>&1; then echo "$label=OK"; else echo "$label=FAIL"; fail=1; fi
+          }
+          echo '=== BOT SERVICE ==='
+          systemctl show vernatun-bot.service -p User -p Group -p WorkingDirectory -p MainPID
+          systemctl show vernatun-announce.service -p User -p Group -p WorkingDirectory -p MainPID
+          node --version
+          cd /opt/vernatun-bot/bot
+          node --input-type=module <<'NODE'
+          import { config } from 'dotenv'; import fs from 'node:fs'; import path from 'node:path'; import { spawnSync } from 'node:child_process';
+          config({path:'../.env'});
+          console.log('PLAYWRIGHT_BROWSERS_PATH',process.env.PLAYWRIGHT_BROWSERS_PATH || '(default)');
+          const root=process.env.VERNATUN_ANNOUNCE_QUEUE_DIR?.trim()||'/var/lib/vernatun-announce';
+          console.log('QUEUE_ROOT',root);
+          for(const p of ['queue','results','worker-status.json']) { try { const s=fs.statSync(path.join(root,p)); console.log(p,{mode:(s.mode&511).toString(8),uid:s.uid,gid:s.gid}); } catch { console.log(p,'MISSING'); } }
+          try { const s=JSON.parse(fs.readFileSync(path.join(root,'worker-status.json'),'utf8')); console.log('WORKER_STATUS',{ready:s.ready,busy:s.busy,ageMs:Date.now()-s.updatedAt}); } catch {console.log('WORKER_STATUS_UNREADABLE');}
+          try {console.log('QUEUE_COUNTS',fs.readdirSync(path.join(root,'queue')).reduce((o,n)=>{const e=path.extname(n);o[e]=(o[e]||0)+1;return o},{}));}catch{}
+          for(const p of ['bot/src/modules/vocabRenderer/registerVocabRenderer.ts','bot/resources/fonts/GolosText.ttf','bot/resources/fonts/NotoSansArmenian.ttf']) console.log('FILE',p,fs.existsSync(path.join('..',p.replace(/^bot\//,'')))||fs.existsSync(path.join('/opt/vernatun-bot',p)));
+          const pw=await import('playwright'); console.log('BROWSER_PATH',pw.chromium.executablePath()); console.log('BROWSER_EXISTS',fs.existsSync(pw.chromium.executablePath()));
+          const u=spawnSync('runuser',['-u','vernatun-bot','--','test','-w',path.join(root,'queue')]);console.log('BOT_QUEUE_WRITABLE',u.status===0);
+          NODE
+          if test -f /opt/vernatun-announce/worker.mjs; then
+            grep -q 'vocab-generation' /opt/vernatun-announce/worker.mjs && echo WORKER_VOCAB_SUPPORTED || echo WORKER_VOCAB_MISSING
+            sha256sum /opt/vernatun-announce/worker.mjs
+          fi
+          find prisma/migrations -name migration.sql -type f -exec sha256sum {} \;
+          REMOTE
