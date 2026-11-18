@@ -1,0 +1,63 @@
+name: Independent VPS acceptance
+on:
+  push:
+    branches: [bot-code]
+    paths: [.github/workflows/vps-acceptance.yml]
+permissions:
+  contents: read
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: cad6709b5c1c784ec4eea9ef273960c3796e51fa
+          persist-credentials: false
+      - name: Independently verify deployed sources and running services
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
+          SSH_USER: ${{ vars.VERNATUN_SSH_USER || secrets.VERNATUN_SSH_USER }}
+          SSH_KNOWN_HOSTS: ${{ vars.VERNATUN_SSH_KNOWN_HOSTS || secrets.VERNATUN_SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.VERNATUN_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ ]]
+          [[ "$SSH_USER" == Infinity ]]
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+          worker_hash="$(sha256sum bot/scripts/announce-subscription-worker.mjs | cut -d' ' -f1)"
+          feature_hash="$(sha256sum bot/src/modules/vocabRenderer/registerVocabRenderer.ts | cut -d' ' -f1)"
+          renderer_hash="$(sha256sum bot/src/modules/vocabRenderer/renderSubscriptionVocabCard.ts | cut -d' ' -f1)"
+          ssh -T -p 22 -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 "$SSH_USER@$SSH_HOST" "sudo -n bash -s -- '$worker_hash' '$feature_hash' '$renderer_hash'" <<'REMOTE'
+          set -euo pipefail
+          cd /opt/vernatun-bot/bot
+          test "$(cat .deployed-revision)" = cad6709b5c1c784ec4eea9ef273960c3796e51fa
+          printf '%s  %s\n' "$1" /opt/vernatun-announce/worker.mjs "$2" src/modules/vocabRenderer/registerVocabRenderer.ts "$3" src/modules/vocabRenderer/renderSubscriptionVocabCard.ts | sha256sum --check
+          test -s resources/fonts/GolosText.ttf
+          test -s resources/fonts/NotoSansArmenian.ttf
+          test -s dist/modules/vocabRenderer/registerVocabRenderer.js
+          bot_pid="$(systemctl show -p MainPID --value vernatun-bot.service)"
+          worker_pid="$(systemctl show -p MainPID --value vernatun-announce.service)"
+          bot_restarts="$(systemctl show -p NRestarts --value vernatun-bot.service)"
+          worker_restarts="$(systemctl show -p NRestarts --value vernatun-announce.service)"
+          systemctl is-active --quiet vernatun-bot.service
+          systemctl is-active --quiet vernatun-announce.service
+          announce_gid="$(getent group vernatun-announce | cut -d: -f3)"
+          grep '^Groups:' "/proc/$bot_pid/status" | grep -qw "$announce_gid"
+          runuser -u vernatun-bot -g vernatun-bot -G vernatun-announce -- /usr/bin/node -e 'const fs=require("node:fs");fs.accessSync("/var/lib/vernatun-announce/queue",fs.constants.W_OK|fs.constants.X_OK);fs.accessSync("/var/lib/vernatun-announce/results",fs.constants.R_OK|fs.constants.X_OK);const s=JSON.parse(fs.readFileSync("/var/lib/vernatun-announce/worker-status.json","utf8"));if(s.ready!==true||Date.now()-s.updatedAt>45000)process.exit(1);console.log("BOT_IDENTITY_QUEUE_AND_WORKER_READY")'
+          sleep 15
+          systemctl is-active --quiet vernatun-bot.service
+          systemctl is-active --quiet vernatun-announce.service
+          test "$(systemctl show -p MainPID --value vernatun-bot.service)" = "$bot_pid"
+          test "$(systemctl show -p MainPID --value vernatun-announce.service)" = "$worker_pid"
+          test "$(systemctl show -p NRestarts --value vernatun-bot.service)" = "$bot_restarts"
+          test "$(systemctl show -p NRestarts --value vernatun-announce.service)" = "$worker_restarts"
+          echo INDEPENDENT_ACCEPTANCE_OK
+          echo DEPLOYED_REVISION=cad6709b5c1c784ec4eea9ef273960c3796e51fa
+          REMOTE
