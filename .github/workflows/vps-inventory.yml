@@ -68,4 +68,8 @@ jobs:
               line=re.sub(r'(postgres(?:ql)?://)[^\s]+',r'\1[REDACTED]',line)
               print('ERROR_CLASS',line[:500])
           PY
+          namei -l /var/lib/vernatun-announce/queue
+          namei -l /var/lib/vernatun-announce/results
+          runuser -u vernatun-bot -g vernatun-bot -G vernatun-announce -- id
+          stat -c '%a %U %G %n' /var/lib/vernatun-announce /var/lib/vernatun-announce/worker-status.json
           REMOTE
