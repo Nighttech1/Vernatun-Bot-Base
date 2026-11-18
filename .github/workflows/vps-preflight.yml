@@ -1,0 +1,76 @@
+name: VPS connection preflight
+on:
+  push:
+    branches: [bot-code]
+    paths: [.github/workflows/vps-preflight.yml]
+permissions:
+  contents: read
+concurrency:
+  group: vernatun-vps-preflight
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify SSH and existing bot prerequisites without deploying
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
+          SSH_USER: ${{ vars.VERNATUN_SSH_USER || secrets.VERNATUN_SSH_USER }}
+          SSH_KNOWN_HOSTS: ${{ vars.VERNATUN_SSH_KNOWN_HOSTS || secrets.VERNATUN_SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.VERNATUN_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for setting in SSH_HOST SSH_USER SSH_KNOWN_HOSTS SSH_PRIVATE_KEY; do
+            test -n "${!setting}" || { echo "::error::Missing $setting"; exit 1; }
+          done
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || { echo "::error::Invalid SSH host"; exit 1; }
+          [[ "$SSH_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || { echo "::error::Invalid SSH user"; exit 1; }
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+          ssh -T -p 22 -i "$ssh_dir/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
+            "$SSH_USER@$SSH_HOST" \
+            'echo SSH_AUTH_OK; if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' <<'REMOTE'
+          set -euo pipefail
+          echo ROOT_EXECUTION_OK
+          fail=0
+          check() {
+            local label="$1"
+            shift
+            if "$@" >/dev/null 2>&1; then echo "$label=OK"; else echo "$label=FAIL"; fail=1; fi
+          }
+          check BOT_DIRECTORY test -d /opt/vernatun-bot/bot
+          check BOT_DIRECTORY_WRITABLE test -w /opt/vernatun-bot/bot
+          check SERVER_ENV_EXISTS test -s /opt/vernatun-bot/.env
+          check SERVER_ENV_READABLE test -r /opt/vernatun-bot/.env
+          check INSTALLED_DEPENDENCIES test -d /opt/vernatun-bot/bot/node_modules/dotenv
+          check CURRENT_BUILD test -s /opt/vernatun-bot/bot/dist/index.js
+          check DEPLOY_SCRIPT test -f /opt/vernatun-bot/bot/scripts/vps-deploy-remote.sh
+          check BOT_SERVICE_ACTIVE systemctl is-active --quiet vernatun-bot.service
+          check BACKUP_PARENT_WRITABLE test -w /var/backups
+          check LOCK_DIRECTORY_WRITABLE test -w /var/lock
+          for executable in node npm python3 pg_dump tar flock systemctl; do
+            check "TOOL_$executable" command -v "$executable"
+          done
+          if test -r /opt/vernatun-bot/.env; then
+            for key in BOT_TOKEN DATABASE_URL TEST_CHAT_ID; do
+              check "ENV_$key" grep -Eq "^[[:space:]]*$key[[:space:]]*=[[:space:]]*[^[:space:]]+" /opt/vernatun-bot/.env
+            done
+            if grep -Eq '^[[:space:]]*(POLZA_API_KEY|OPENAI_API_KEY)[[:space:]]*=[[:space:]]*[^[:space:]]+' /opt/vernatun-bot/.env; then
+              echo ENV_AI_KEY=OK
+            else
+              echo ENV_AI_KEY=FAIL
+              fail=1
+            fi
+          fi
+          if [ "$fail" -eq 0 ]; then echo VPS_UPDATE_PREREQUISITES_OK; fi
+          exit "$fail"
+          REMOTE
