@@ -72,4 +72,6 @@ jobs:
           namei -l /var/lib/vernatun-announce/results
           runuser -u vernatun-bot -g vernatun-bot -G vernatun-announce -- id
           stat -c '%a %U %G %n' /var/lib/vernatun-announce /var/lib/vernatun-announce/worker-status.json
+          if command -v getfacl >/dev/null; then getfacl -p /var/lib/vernatun-announce /var/lib/vernatun-announce/queue /var/lib/vernatun-announce/results /var/lib/vernatun-announce/worker-status.json; fi
+          runuser -u vernatun-bot -g vernatun-bot -G vernatun-announce -- sh -c 'test -x /var/lib/vernatun-announce && echo ROOT_TRAVERSE_OK; test -w /var/lib/vernatun-announce/queue && echo QUEUE_WRITE_OK; test -r /var/lib/vernatun-announce/results && echo RESULTS_READ_OK; test -r /var/lib/vernatun-announce/worker-status.json && echo STATUS_READ_OK; true'
           REMOTE
