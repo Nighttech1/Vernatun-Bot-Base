@@ -74,6 +74,10 @@ Mini App развёртывается отдельно.
 - Установленная ревизия: `cad6709b5c1c784ec4eea9ef273960c3796e51fa`.
 - [Успешный запуск выкладки](https://github.com/Nighttech1/Vernatun-Bot-Base/actions/runs/44318230856):
   журнал содержит `DEPLOYMENT_OK`, стабильный PID бота и `NRestarts=0`.
+- [Независимая приёмка Клиента](https://github.com/Nighttech1/Vernatun-Bot-Base/actions/runs/44318616229):
+  совпали SHA256 feature/worker/fonts с установленной ревизией, права очереди,
+  свежий heartbeat и стабильность PID/счётчиков рестартов обеих служб в течение
+  дополнительного 15-секундного наблюдения; `INDEPENDENT_ACCEPTANCE_OK`.
 - Серверная резервная копия:
   `/var/backups/vernatun-bot/actions-cad6709b5c1c784ec4eea9ef273960c3796e51fa`.
 - Добавлены отсутствовавшие на VPS шрифты Golos/Noto Armenian и обновлён
