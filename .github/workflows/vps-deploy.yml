@@ -52,3 +52,5 @@ jobs:
           path: evidence/
           if-no-files-found: ignore
           retention-days: 7
+
+# Retry after inspecting the sole CRLF/LF migration difference.
