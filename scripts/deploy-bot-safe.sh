@@ -31,7 +31,7 @@ const url=new URL(process.env.DATABASE_URL);
 const env={...process.env,PGHOST:url.hostname,PGPORT:url.port||'5432',PGUSER:decodeURIComponent(url.username),PGPASSWORD:decodeURIComponent(url.password),PGDATABASE:decodeURIComponent(url.pathname.slice(1))};
 const r=spawnSync('pg_dump',['--format=custom','--file='+path.join(process.env.BACKUP_DIR,'database.dump')],{env,stdio:['ignore','ignore','pipe']});
 if(r.error||r.status!==0) throw Error('Database backup failed; no deployment performed');
-function migrations(root){const p=path.join(root,'prisma/migrations');return fs.readdirSync(p).filter(n=>fs.existsSync(path.join(p,n,'migration.sql'))).sort().map(n=>[n,fs.readFileSync(path.join(p,n,'migration.sql'),'utf8')]);}
+function migrations(root){const p=path.join(root,'prisma/migrations');return fs.readdirSync(p).filter(n=>fs.existsSync(path.join(p,n,'migration.sql'))).sort().map(n=>[n,fs.readFileSync(path.join(p,n,'migration.sql'),'utf8').replace(/\r\n/g,'\n')]);}
 if(JSON.stringify(migrations(process.env.STAGE_BOT))!==JSON.stringify(migrations(process.env.LIVE_BOT))) throw Error('Migration source delta requires inspection; no database or service changes made');
 console.log('DATABASE_BACKUP_OK; MIGRATION_FILES_IDENTICAL');
 NODE
