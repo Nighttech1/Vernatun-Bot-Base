@@ -38,10 +38,10 @@ jobs:
             -o UserKnownHostsFile="$ssh_dir/known_hosts" \
             -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
             "$SSH_USER@$SSH_HOST" \
-            'echo SSH_AUTH_OK; if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' <<'REMOTE'
+            'echo SSH_AUTH_OK; if [ "$(id -u)" -eq 0 ]; then exec bash -s; elif sudo -n true >/dev/null 2>&1; then exec sudo -n bash -s; else echo PASSWORDLESS_SUDO=FAIL; exec bash -s; fi' <<'REMOTE'
           set -euo pipefail
-          echo ROOT_EXECUTION_OK
           fail=0
+          if [ "$(id -u)" -eq 0 ]; then echo ROOT_EXECUTION=OK; else echo ROOT_EXECUTION=FAIL; fail=1; fi
           check() {
             local label="$1"
             shift
@@ -60,6 +60,9 @@ jobs:
           for executable in node npm python3 pg_dump tar flock systemctl; do
             check "TOOL_$executable" command -v "$executable"
           done
+          check NODE_VERSION_SUPPORTED node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)'
+          node --version || true
+          pg_dump --version || true
           if test -r /opt/vernatun-bot/.env; then
             for key in BOT_TOKEN DATABASE_URL TEST_CHAT_ID; do
               check "ENV_$key" grep -Eq "^[[:space:]]*$key[[:space:]]*=[[:space:]]*[^[:space:]]+" /opt/vernatun-bot/.env
