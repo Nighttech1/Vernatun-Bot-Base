@@ -79,6 +79,9 @@ rollback() {
   result=$?
   trap - ERR
   set +e
+  echo "FAILURE_LINE=$failed_line EXIT=$result"
+  systemctl show vernatun-bot.service -p ActiveState -p SubState -p MainPID -p NRestarts -p ExecMainStatus
+  systemctl show vernatun-announce.service -p ActiveState -p SubState -p MainPID -p NRestarts -p ExecMainStatus
   if ((swapped)); then
     systemctl stop vernatun-bot.service || true
     for p in "${paths[@]}"; do
@@ -94,7 +97,7 @@ rollback() {
   echo "DEPLOYMENT_FAILED_ROLLBACK_ATTEMPTED backup=$backup"
   exit "$result"
 }
-trap rollback ERR
+trap 'failed_line=$LINENO; rollback' ERR
 systemctl stop vernatun-bot.service
 swapped=1
 # With callers stopped, recheck the worker to avoid interrupting a request that arrived during staging.
@@ -130,17 +133,22 @@ systemctl restart vernatun-announce.service
 systemctl start vernatun-bot.service
 pid="$(systemctl show -p MainPID --value vernatun-bot.service)"
 restart_count="$(systemctl show -p NRestarts --value vernatun-bot.service)"
+echo "STARTED_BOT pid=$pid restarts=$restart_count"
 printf '%s\n' "$revision" > "$live/.deployed-revision"
 chown vernatun-bot:vernatun-bot "$live/.deployed-revision"
 sleep 12
+echo VERIFY_SERVICE_STABILITY
 systemctl is-active --quiet vernatun-bot.service
+systemctl show vernatun-bot.service -p MainPID -p NRestarts -p ActiveState -p ExecMainStatus
 test "$(systemctl show -p MainPID --value vernatun-bot.service)" = "$pid"
 test "$(systemctl show -p NRestarts --value vernatun-bot.service)" = "$restart_count"
 systemctl is-active --quiet vernatun-announce.service
+echo VERIFY_EFFECTIVE_QUEUE_GROUP
 pid="$(systemctl show -p MainPID --value vernatun-bot.service)"
 test "$pid" -gt 0
 announce_gid="$(getent group vernatun-announce | cut -d: -f3)"
 grep '^Groups:' "/proc/$pid/status" | grep -qw "$announce_gid"
+echo EFFECTIVE_QUEUE_GROUP_OK
 runuser -u vernatun-bot -g vernatun-bot -G vernatun-announce -- test -w /var/lib/vernatun-announce/queue
 runuser -u vernatun-bot -g vernatun-bot -G vernatun-announce -- test -r /var/lib/vernatun-announce/results
 probe="/var/lib/vernatun-announce/queue/.deployment-group-probe-$revision"
