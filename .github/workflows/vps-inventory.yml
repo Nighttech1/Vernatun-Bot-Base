@@ -47,27 +47,14 @@ jobs:
             shift
             if "$@" >/dev/null 2>&1; then echo "$label=OK"; else echo "$label=FAIL"; fail=1; fi
           }
-          echo '=== BOT SERVICE ==='
-          systemctl show vernatun-bot.service -p User -p Group -p WorkingDirectory -p MainPID
-          systemctl show vernatun-announce.service -p User -p Group -p WorkingDirectory -p MainPID
-          node --version
-          cd /opt/vernatun-bot/bot
-          node --input-type=module <<'NODE'
-          import { config } from 'dotenv'; import fs from 'node:fs'; import path from 'node:path'; import { spawnSync } from 'node:child_process';
-          config({path:'../.env'});
-          console.log('PLAYWRIGHT_BROWSERS_PATH',process.env.PLAYWRIGHT_BROWSERS_PATH || '(default)');
-          const root=process.env.VERNATUN_ANNOUNCE_QUEUE_DIR?.trim()||'/var/lib/vernatun-announce';
-          console.log('QUEUE_ROOT',root);
-          for(const p of ['queue','results','worker-status.json']) { try { const s=fs.statSync(path.join(root,p)); console.log(p,{mode:(s.mode&511).toString(8),uid:s.uid,gid:s.gid}); } catch { console.log(p,'MISSING'); } }
-          try { const s=JSON.parse(fs.readFileSync(path.join(root,'worker-status.json'),'utf8')); console.log('WORKER_STATUS',{ready:s.ready,busy:s.busy,ageMs:Date.now()-s.updatedAt}); } catch {console.log('WORKER_STATUS_UNREADABLE');}
-          try {console.log('QUEUE_COUNTS',fs.readdirSync(path.join(root,'queue')).reduce((o,n)=>{const e=path.extname(n);o[e]=(o[e]||0)+1;return o},{}));}catch{}
-          for(const p of ['bot/src/modules/vocabRenderer/registerVocabRenderer.ts','bot/resources/fonts/GolosText.ttf','bot/resources/fonts/NotoSansArmenian.ttf']) console.log('FILE',p,fs.existsSync(path.join('..',p.replace(/^bot\//,'')))||fs.existsSync(path.join('/opt/vernatun-bot',p)));
-          const pw=await import('playwright'); console.log('BROWSER_PATH',pw.chromium.executablePath()); console.log('BROWSER_EXISTS',fs.existsSync(pw.chromium.executablePath()));
-          const u=spawnSync('runuser',['-u','vernatun-bot','--','test','-w',path.join(root,'queue')]);console.log('BOT_QUEUE_WRITABLE',u.status===0);
-          NODE
-          if test -f /opt/vernatun-announce/worker.mjs; then
-            grep -q 'vocab-generation' /opt/vernatun-announce/worker.mjs && echo WORKER_VOCAB_SUPPORTED || echo WORKER_VOCAB_MISSING
-            sha256sum /opt/vernatun-announce/worker.mjs
-          fi
-          find prisma/migrations -name migration.sql -type f -exec sha256sum {} \;
+          python3 <<'PY'
+          import pathlib,hashlib
+          live=pathlib.Path('/opt/vernatun-bot/bot/prisma/migrations')
+          stage=pathlib.Path('/opt/vernatun-bot/.deploy-c11aedfe9efe4fa7e854fcaf8772ed8e620b4c95/bot/prisma/migrations')
+          a={p.parent.name:p.read_bytes() for p in live.glob('*/migration.sql')}
+          b={p.parent.name:p.read_bytes() for p in stage.glob('*/migration.sql')}
+          for name in sorted(a.keys()|b.keys()):
+            x,y=a.get(name),b.get(name)
+            if x!=y: print(name, 'live-only' if y is None else 'stage-only' if x is None else 'EOL-only' if x.replace(b'\r\n',b'\n')==y.replace(b'\r\n',b'\n') else 'CONTENT-DIFF',len(x or b''),len(y or b''))
+          PY
           REMOTE
