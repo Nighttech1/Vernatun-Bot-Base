@@ -58,4 +58,14 @@ jobs:
           print('LIVE_FONTS',pathlib.Path('/opt/vernatun-bot/bot/resources/fonts/NotoSansArmenian.ttf').exists())
           print('RETAINED_OLD', [p.name for p in pathlib.Path('/opt/vernatun-bot/.rollback-994fa8a85b2b105ef860586874076d15de7c83b5').iterdir()])
           PY
+          python3 <<'PY'
+          import pathlib,re
+          p=pathlib.Path('/opt/vernatun-bot/bot/logs/bot-run.log')
+          lines=p.read_text(errors='replace').splitlines()[-250:] if p.exists() else []
+          for line in lines:
+            if any(k in line for k in ['Error:', 'ERR_', 'ENOENT', 'EACCES', 'MODULE_NOT_FOUND', 'Cannot find', 'SyntaxError', 'FATAL']):
+              line=re.sub(r'\b\d{6,}:[A-Za-z0-9_-]{20,}', '[REDACTED_TOKEN]', line)
+              line=re.sub(r'(postgres(?:ql)?://)[^\s]+',r'\1[REDACTED]',line)
+              print('ERROR_CLASS',line[:500])
+          PY
           REMOTE
