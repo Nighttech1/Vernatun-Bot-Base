@@ -41,9 +41,11 @@ jobs:
           remote_script="/home/Infinity/vernatun-deploy-$GITHUB_SHA.sh"
           scp -P 22 "${options[@]}" release.tgz "$SSH_USER@$SSH_HOST:$remote_archive"
           scp -P 22 "${options[@]}" scripts/deploy-bot-safe.sh "$SSH_USER@$SSH_HOST:$remote_script"
-          ssh -T -p 22 "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash '$remote_script' '$remote_archive' '$GITHUB_SHA'"
+          result=0
+          ssh -T -p 22 "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash '$remote_script' '$remote_archive' '$GITHUB_SHA'" || result=$?
           mkdir -p evidence
-          scp -P 22 "${options[@]}" "$SSH_USER@$SSH_HOST:/home/Infinity/vernatun-deploy-evidence/*" evidence/
+          scp -P 22 "${options[@]}" "$SSH_USER@$SSH_HOST:/home/Infinity/vernatun-deploy-evidence/*" evidence/ || true
+          exit "$result"
       - name: Preserve synthetic renderer evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
