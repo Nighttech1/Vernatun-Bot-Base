@@ -76,7 +76,8 @@ queue_permissions_changed=0
 queue_mode="$(stat -c %a /var/lib/vernatun-announce/queue)"
 results_mode="$(stat -c %a /var/lib/vernatun-announce/results)"
 rollback() {
-  result=$?
+  local result="$1"
+  local failed_line="$2"
   trap - ERR
   set +e
   echo "FAILURE_LINE=$failed_line EXIT=$result"
@@ -97,7 +98,7 @@ rollback() {
   echo "DEPLOYMENT_FAILED_ROLLBACK_ATTEMPTED backup=$backup"
   exit "$result"
 }
-trap 'failed_line=$LINENO; rollback' ERR
+trap 'rollback "$?" "$LINENO"' ERR
 systemctl stop vernatun-bot.service
 swapped=1
 # With callers stopped, recheck the worker to avoid interrupting a request that arrived during staging.
@@ -149,13 +150,12 @@ test "$pid" -gt 0
 announce_gid="$(getent group vernatun-announce | cut -d: -f3)"
 grep '^Groups:' "/proc/$pid/status" | grep -qw "$announce_gid"
 echo EFFECTIVE_QUEUE_GROUP_OK
-runuser -u vernatun-bot -g vernatun-bot -G vernatun-announce -- test -w /var/lib/vernatun-announce/queue
-runuser -u vernatun-bot -g vernatun-bot -G vernatun-announce -- test -r /var/lib/vernatun-announce/results
+runuser -u vernatun-bot -g vernatun-bot -G vernatun-announce -- /usr/bin/node -e 'const fs=require("node:fs");fs.accessSync("/var/lib/vernatun-announce/queue",fs.constants.W_OK|fs.constants.X_OK);fs.accessSync("/var/lib/vernatun-announce/results",fs.constants.R_OK|fs.constants.X_OK);fs.accessSync("/var/lib/vernatun-announce/worker-status.json",fs.constants.R_OK);console.log("NODE_QUEUE_ACCESS_OK",process.getuid(),process.getgroups())'
 probe="/var/lib/vernatun-announce/queue/.deployment-group-probe-$revision"
 runuser -u vernatun-bot -g vernatun-bot -G vernatun-announce -- touch "$probe"
 runuser -u vernatun-bot -g vernatun-bot -G vernatun-announce -- chmod 660 "$probe"
 test "$(stat -c %g "$probe")" = "$announce_gid"
-runuser -u vernatun-announce -- test -r "$probe"
+runuser -u vernatun-announce -- /usr/bin/node -e 'require("node:fs").accessSync(process.argv[1],require("node:fs").constants.R_OK)' "$probe"
 rm "$probe"
 cd "$live"
 node --input-type=module <<'NODE'
