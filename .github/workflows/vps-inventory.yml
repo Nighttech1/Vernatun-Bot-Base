@@ -47,14 +47,15 @@ jobs:
             shift
             if "$@" >/dev/null 2>&1; then echo "$label=OK"; else echo "$label=FAIL"; fail=1; fi
           }
+          systemctl show vernatun-bot.service -p ActiveState -p SubState -p MainPID -p NRestarts -p ExecMainStatus -p User -p SupplementaryGroups
+          systemctl show vernatun-announce.service -p ActiveState -p SubState -p MainPID -p NRestarts -p ExecMainStatus
+          test ! -f /opt/vernatun-bot/bot/.deployed-revision || cat /opt/vernatun-bot/bot/.deployed-revision
+          stat -c '%a %U %G %n' /var/lib/vernatun-announce/queue /var/lib/vernatun-announce/results
           python3 <<'PY'
-          import pathlib,hashlib
-          live=pathlib.Path('/opt/vernatun-bot/bot/prisma/migrations')
-          stage=pathlib.Path('/opt/vernatun-bot/.deploy-c11aedfe9efe4fa7e854fcaf8772ed8e620b4c95/bot/prisma/migrations')
-          a={p.parent.name:p.read_bytes() for p in live.glob('*/migration.sql')}
-          b={p.parent.name:p.read_bytes() for p in stage.glob('*/migration.sql')}
-          for name in sorted(a.keys()|b.keys()):
-            x,y=a.get(name),b.get(name)
-            if x!=y: print(name, 'live-only' if y is None else 'stage-only' if x is None else 'EOL-only' if x.replace(b'\r\n',b'\n')==y.replace(b'\r\n',b'\n') else 'CONTENT-DIFF',len(x or b''),len(y or b''))
+          import json,pathlib
+          p=pathlib.Path('/var/lib/vernatun-announce/worker-status.json')
+          s=json.loads(p.read_text());print('WORKER_STATUS', {k:s.get(k) for k in ['ready','busy','updatedAt']})
+          print('LIVE_FONTS',pathlib.Path('/opt/vernatun-bot/bot/resources/fonts/NotoSansArmenian.ttf').exists())
+          print('RETAINED_OLD', [p.name for p in pathlib.Path('/opt/vernatun-bot/.rollback-994fa8a85b2b105ef860586874076d15de7c83b5').iterdir()])
           PY
           REMOTE
