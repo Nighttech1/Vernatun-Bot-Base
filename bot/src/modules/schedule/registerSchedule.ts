@@ -10,6 +10,7 @@ import { transcribeScheduleVoice, type ScheduleVoice } from "./voice.js";
 import { formatScheduleDiff, type ScheduleSnapshot, type ScheduleOperation } from "./types.js";
 
 type Draft = { id: string; expiresAt: number; snapshot: ScheduleSnapshot; operations: ScheduleOperation[]; envelope: ScheduleEnvelope };
+type Clarification = { original: string; receivedAt: number; turns: Array<{ question: string; answer: string }>; pendingQuestion: string };
 export type ScheduleDependencies = {
   read: typeof readSchedule; plan: typeof planScheduleChange; prepare: typeof prepareScheduleApply; apply: typeof applyScheduleChange;
   transcribe: typeof transcribeScheduleVoice; now: () => number;
@@ -20,11 +21,12 @@ export function isAwaitingScheduleInput(uid: number): boolean { const end = awai
 
 export function createScheduleFlow(bot: Telegraf, env: EnvShape, keys: AiEnvKeys, deps: ScheduleDependencies = defaults) {
   const drafts = new Map<number, Draft>(), busy = new Set<number>(), seenUpdates = new Set<number>(), sessions = new Map<number, string>();
+  const clarification = new Map<number, Clarification>();
   const validAwaiting = (uid: number) => { const end = awaiting.get(uid); if (end && end > deps.now()) return true; awaiting.delete(uid); return false; };
   async function start(uid: number): Promise<void> {
     if (busy.has(uid)) { await bot.telegram.sendMessage(uid, "Изменение расписания ещё обрабатывается. Дождитесь результата."); return; }
     const session = randomUUID(); sessions.set(uid, session);
-    drafts.delete(uid); awaiting.set(uid, deps.now() + 15 * 60000); busy.add(uid);
+    drafts.delete(uid); clarification.delete(uid); awaiting.set(uid, deps.now() + 15 * 60000); busy.add(uid);
     try {
       const snapshot = await deps.read();
       if (sessions.get(uid) !== session || !validAwaiting(uid)) return;
@@ -46,9 +48,20 @@ export function createScheduleFlow(bot: Telegraf, env: EnvShape, keys: AiEnvKeys
       if (typeof input !== "string") await bot.telegram.sendMessage(uid, `🎙 Распознано: ${instruction}\n\nПроверьте расшифровку: запись возможна только после одобрения точного превью.`);
       const snapshot = await deps.read();
       if (cancelled()) return true;
-      const proposal = await deps.plan(keys, instruction, snapshot, receivedAt);
+      const previous = clarification.get(uid);
+      if (previous && previous.turns.length >= 3) { clarification.delete(uid); await bot.telegram.sendMessage(uid, "Не удалось уточнить запрос за три ответа. Напишите его заново целиком: событие, дата, время и нужное изменение."); return true; }
+      const turns = previous ? [...previous.turns, { question: previous.pendingQuestion, answer: instruction }] : [];
+      const planningInstruction = previous ? `Первоначальный запрос администратора:\n${previous.original}\n\n${turns.map((turn, index) => `Уточнение ${index + 1}: ${turn.question}\nОтвет администратора: ${turn.answer}`).join("\n\n")}` : instruction;
+      if (planningInstruction.length > 3000) { clarification.delete(uid); await bot.telegram.sendMessage(uid, "Уточнения стали слишком длинными. Напишите итоговый запрос заново одним сообщением до 3000 символов; таблица не менялась."); return true; }
+      const originalReceivedAt = previous?.receivedAt ?? receivedAt;
+      const proposal = await deps.plan(keys, planningInstruction, snapshot, originalReceivedAt);
       if (cancelled()) return true;
-      if (!proposal.ok) { await bot.telegram.sendMessage(uid, `${proposal.clarification}\n\nПришлите уточнение; таблица не менялась.`); return true; }
+      if (!proposal.ok) {
+        if (turns.length >= 3) { clarification.delete(uid); await bot.telegram.sendMessage(uid, `${proposal.clarification}\n\nЛимит уточнений достигнут. Напишите новый полный запрос; таблица не менялась.`); return true; }
+        clarification.set(uid, { original: previous?.original ?? instruction, receivedAt: originalReceivedAt, turns, pendingQuestion: proposal.clarification });
+        await bot.telegram.sendMessage(uid, `${proposal.clarification}\n\nПришлите уточнение; исходный запрос сохранён, таблица не менялась.`); return true;
+      }
+      clarification.delete(uid);
       const prepared = deps.prepare(snapshot, proposal.operations);
       const id = randomUUID();
       const diff = `Москва, Europe/Moscow\n\n${formatScheduleDiff(snapshot, proposal.operations)}\n\nПрименить именно эти изменения? Превью действует 5 минут.`;
@@ -62,17 +75,17 @@ export function createScheduleFlow(bot: Telegraf, env: EnvShape, keys: AiEnvKeys
   async function approve(uid: number, id: string): Promise<boolean> {
     const draft = drafts.get(uid);
     if (!draft || draft.id !== id || draft.expiresAt <= deps.now() || busy.has(uid)) return false;
-    drafts.delete(uid); awaiting.delete(uid); busy.add(uid);
+    drafts.delete(uid); clarification.delete(uid); awaiting.delete(uid); busy.add(uid);
     try {
       await deps.apply(draft.snapshot, draft.operations, draft.envelope);
-      await bot.telegram.sendMessage(uid, "✅ Изменения записаны в расписание и проверены. Сайт обновит опубликованные события автоматически, обычно в течение минуты.");
+      await bot.telegram.sendMessage(uid, "✅ Изменения записаны в расписание и проверены. Сайт обновит опубликованные события автоматически, обычно за 1–2 минуты.");
     } catch (error) { await bot.telegram.sendMessage(uid, `${error instanceof Error ? error.message : "Не удалось подтвердить запись."}\nНе отправляю повторную запись автоматически. Откройте «Расписание» и проверьте результат.`); }
     finally { busy.delete(uid); }
     return true;
   }
   function cancel(uid: number, id?: string): boolean {
     const draft = drafts.get(uid); if (id && draft?.id !== id) return false;
-    drafts.delete(uid); awaiting.delete(uid); sessions.delete(uid); return true;
+    drafts.delete(uid); clarification.delete(uid); awaiting.delete(uid); sessions.delete(uid); return true;
   }
   return { start, input, approve, cancel, isAwaiting: validAwaiting };
 }

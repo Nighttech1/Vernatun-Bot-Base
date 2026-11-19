@@ -7,14 +7,14 @@ const headers=['Дата','Время','Тип мероприятия','Опис
 const id='event-existing';
 let values=[['Служебная строка'],headers,['2026-12-01','20:00–22:00','Разговорный клуб','Исходное описание','Встреча друзей','Москва','','Опубликовано','',id,'Не менять']];
 let formulas=values.map(row=>Array(Math.max(11,row.length)).fill(''));
-let failure=null,writes=0;
+let failure=null,afterWriteFailure=null,writes=0;
 const clone=x=>JSON.parse(JSON.stringify(x));
 const range=(row,column,height=1,width=1)=>({
   getValues:()=>Array.from({length:height},(_,r)=>Array.from({length:width},(_,c)=>values[row-1+r]?.[column-1+c]??'')),
   getDisplayValues:()=>Array.from({length:height},(_,r)=>Array.from({length:width},(_,c)=>String(values[row-1+r]?.[column-1+c]??''))),
   getFormulas:()=>Array.from({length:height},(_,r)=>Array.from({length:width},(_,c)=>formulas[row-1+r]?.[column-1+c]??'')),
   getValue:()=>values[row-1]?.[column-1]??'',
-  setValue:value=>{ writes++; if(failure?.(row,column,writes))throw Error('injected'); values[row-1]??=[];values[row-1][column-1]=value;return null; },
+  setValue:value=>{ writes++; if(failure?.(row,column,writes))throw Error('injected'); values[row-1]??=[];values[row-1][column-1]=value;if(afterWriteFailure?.(row,column,writes))throw Error('injected after commit');return null; },
 });
 let requestedTabs=[];
 const sheet={getName:()=> 'Расписание',getSheetId:()=>711315998,getLastRow:()=>values.length,getLastColumn:()=>11,getRange:range,getMaxRows:()=>2000,insertRowsAfter:()=>{throw Error('fixture overflow');}};
@@ -29,8 +29,15 @@ const context=vm.createContext({ console,Date,JSON,Math,Number,Object,Array,Stri
   CacheService:{getScriptCache:()=>({get:key=>cache.get(key),put:(key,value)=>cache.set(key,value)})},
   ContentService:{MimeType:{JSON:'json'},createTextOutput:body=>({body,setMimeType(){return this;}})},
 });
-vm.runInContext(fs.readFileSync(new URL('./events-writer.gs',import.meta.url),'utf8'),context);
-vm.runInContext(fs.readFileSync(new URL('./topics-writer.gs',import.meta.url),'utf8'),context);
+if (process.env.VERNATUN_APPS_SCRIPT_BUNDLE === '1') {
+  const bundle=fs.readFileSync(new URL('./Code.gs',import.meta.url),'utf8');
+  assert.equal((bundle.match(/function doGet\(/g)||[]).length,1);
+  assert.equal((bundle.match(/function doPost\(/g)||[]).length,1);
+  vm.runInContext(bundle,context);
+} else {
+  vm.runInContext(fs.readFileSync(new URL('./events-writer.gs',import.meta.url),'utf8'),context);
+  vm.runInContext(fs.readFileSync(new URL('./topics-writer.gs',import.meta.url),'utf8'),context);
+}
 const call=request=>context.veventsRoute_(request);
 const read=()=>call({action:'events_read'});
 const apply=operations=>({action:'events_apply',operationId:randomUUID(),baseRevision:read().revision,operations});
@@ -63,6 +70,9 @@ assert.throws(()=>context.veventsValidateEvent_({...read().events[0],url:'https:
 let injected=false;failure=(_row,column)=>{if(column===5&&!injected){injected=true;return true;}return false;};
 assert.throws(()=>call(apply([{action:'update',id,changes:{description:'Временное',title:'Сбой записи'}}])),/write_failed_restored/);failure=null;
 assert.deepEqual(values,state,'partial write restored exact previous cells');
+let committedThenThrew=false;afterWriteFailure=(_row,column)=>{if(column===5&&!committedThenThrew){committedThenThrew=true;return true;}return false;};
+assert.throws(()=>call(apply([{action:'update',id,changes:{description:'Успевшая записаться правка',title:'Коммит с сетевой ошибкой'}}])),/write_failed_restored/);afterWriteFailure=null;
+assert.deepEqual(values,state,'a cell committed before throwing is included in rollback and fully restored');
 const add={id:randomUUID(),date:'2026-12-03',startTime:'18:00',kind:'tablegames',title:'Настольные игры',description:'Играем вместе',location:'Москва',url:'https://example.org/event',image:'',status:'Черновик',timezone:'Europe/Moscow'};
 call(apply([{action:'add',event:add}]));assert.equal(read().events.length,2);assert.equal(read().events[1].id,add.id);
 call(apply([{action:'cancel',id:add.id}]));assert.equal(read().events[1].status,'Отменено');assert.equal(read().events.length,2,'cancel does not delete rows');

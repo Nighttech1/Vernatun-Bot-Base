@@ -1,4 +1,4 @@
-// Canonical complete bound Apps Script release: preserve existing Script Properties and Web App deployment URL.
+// Canonical complete bound Apps Script release. Preserve Script Properties and the existing Web App deployment URL.
 
 function doGet(e) {
   const sheet = SpreadsheetApp.openById('1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls').getSheetByName('Темы встреч');
@@ -331,8 +331,8 @@ function veventsRoute_(request) {
   try {
     changes.forEach(function(change) {
       if (change.row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), change.row - sheet.getMaxRows());
-      sheet.getRange(change.row, change.column).setValue(change.value);
       applied.push(change);
+      sheet.getRange(change.row, change.column).setValue(change.value);
     });
     SpreadsheetApp.flush();
     var after = veventsSnapshot_(sheet);

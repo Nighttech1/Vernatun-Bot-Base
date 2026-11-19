@@ -148,8 +148,8 @@ function veventsRoute_(request) {
   try {
     changes.forEach(function(change) {
       if (change.row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), change.row - sheet.getMaxRows());
-      sheet.getRange(change.row, change.column).setValue(change.value);
       applied.push(change);
+      sheet.getRange(change.row, change.column).setValue(change.value);
     });
     SpreadsheetApp.flush();
     var after = veventsSnapshot_(sheet);

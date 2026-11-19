@@ -46,6 +46,7 @@ npm run build
 ./node_modules/.bin/dotenv -e "$base/.env" -- ./node_modules/.bin/prisma migrate status
 ./node_modules/.bin/tsx scripts/schedule-selftest.ts
 node scripts/google-sheets/events-writer-selftest.mjs
+VERNATUN_APPS_SCRIPT_BUNDLE=1 node scripts/google-sheets/events-writer-selftest.mjs
 node scripts/google-sheets/topics-writer-selftest.mjs
 ./node_modules/.bin/tsx scripts/vocab-topic-selftest.ts
 for task in vocab-subscription:selftest vocab-subscription-flow:selftest vocab-subscription-independent:selftest vocab-subscription-renderer:selftest organizer-recovery:selftest; do npm run "$task"; done
