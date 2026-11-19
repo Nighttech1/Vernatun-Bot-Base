@@ -41,27 +41,28 @@ jobs:
             'echo SSH_AUTH_OK; if [ "$(id -u)" -eq 0 ]; then exec bash -s; elif sudo -n true >/dev/null 2>&1; then exec sudo -n bash -s; else echo PASSWORDLESS_SUDO=FAIL; exec bash -s; fi' <<'REMOTE'
           set -euo pipefail
           /usr/bin/python3 - <<'PY'
-          import json,re,pathlib
-          base=pathlib.Path('/var/lib/vernatun-announce-private')
-          target=json.loads(pathlib.Path('/opt/vernatun-bot/bot/data/last_meeting_announce.json').read_text()).get('announceText','').strip()
-          found=False
-          files=sorted((base/'jobs').glob('*/locked-copywriter.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:60]
-          for p in files:
+          import json,re,pathlib,hashlib
+          meta=pathlib.Path('/opt/vernatun-bot/bot/data/last_meeting_announce.json')
+          data=json.loads(meta.read_text())
+          target=data.get('announceText','').strip()
+          normalize=lambda s:re.sub(r'\s+',' ',s).strip()
+          norm=normalize(target)
+          roots=[pathlib.Path('/var/lib/vernatun-announce/results'),pathlib.Path('/var/lib/vernatun-announce-private/jobs')]
+          paths=list(roots[0].glob('*.json'))+list(roots[1].glob('*/*.json'))
+          paths=sorted(paths,key=lambda p:p.stat().st_mtime,reverse=True)[:300]
+          matches=[]
+          for p in paths:
               try:
-                  data=json.loads(p.read_text())
-                  fields=data.get('fields',{})
-                  post=fields.get('post_text','').strip()
-                  if post and (target.startswith(post) or post.startswith(target) or post[:150]==target[:150]):
-                      print('MATCHED_PUBLISHED_POSTER_TITLE',fields.get('title','')[:500])
-                      j=base/'completed'/(p.parent.name+'.json')
-                      if j.exists():
-                          brief=json.loads(j.read_text()).get('brief','')
-                          m=re.search(r'(?:^|\n)[^\w\n]*Тема(?: встречи)?\s*:\s*([^\n]+)',brief,re.I)
-                          print('MATCHED_ORIGINAL_BRIEF_TOPIC',m.group(1)[:500] if m else '(no explicit label)')
-                      found=True
-                      break
-              except Exception as e:
-                  print('AUDIT_ENTRY_SKIPPED',type(e).__name__)
-          print('MATCH_FOUND',found)
+                  if p.stat().st_size>100000:continue
+                  d=json.loads(p.read_text())
+                  f=d.get('fields',{})
+                  post=normalize(f.get('post_text',''))
+                  if post and (norm.startswith(post) or post.startswith(norm) or post[:100]==norm[:100]):
+                      record={'title':f.get('title',''),'sourceFile':str(p),'postExact':post==norm}
+                      if record not in matches:matches.append(record)
+              except Exception:pass
+          print('MATCHED_RESULT_TITLES',json.dumps(matches[:8],ensure_ascii=False))
+          print('CURRENT_ANNOUNCEMENT_SHA256',hashlib.sha256(target.encode()).hexdigest())
+          print('CURRENT_PUBLISHED_AT',data.get('publishedAt',''))
           PY
           REMOTE
