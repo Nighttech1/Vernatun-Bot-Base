@@ -1,0 +1,59 @@
+name: Vocabulary announcement title audit
+on:
+  push:
+    branches: [bot-code]
+    paths: [.github/workflows/vocab-title-audit.yml]
+permissions:
+  contents: read
+concurrency:
+  group: vernatun-vps-preflight
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify SSH and existing bot prerequisites without deploying
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
+          SSH_USER: ${{ vars.VERNATUN_SSH_USER || secrets.VERNATUN_SSH_USER }}
+          SSH_KNOWN_HOSTS: ${{ vars.VERNATUN_SSH_KNOWN_HOSTS || secrets.VERNATUN_SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.VERNATUN_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for setting in SSH_HOST SSH_USER SSH_KNOWN_HOSTS SSH_PRIVATE_KEY; do
+            test -n "${!setting}" || { echo "::error::Missing $setting"; exit 1; }
+          done
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || { echo "::error::Invalid SSH host"; exit 1; }
+          [[ "$SSH_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || { echo "::error::Invalid SSH user"; exit 1; }
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+          ssh -T -p 22 -i "$ssh_dir/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
+            "$SSH_USER@$SSH_HOST" \
+            'echo SSH_AUTH_OK; if [ "$(id -u)" -eq 0 ]; then exec bash -s; elif sudo -n true >/dev/null 2>&1; then exec sudo -n bash -s; else echo PASSWORDLESS_SUDO=FAIL; exec bash -s; fi' <<'REMOTE'
+          set -euo pipefail
+          /usr/bin/python3 - <<'PY'
+          import json,re,pathlib
+          p=pathlib.Path('/opt/vernatun-bot/bot/data/last_meeting_announce.json')
+          d=json.loads(p.read_text())
+          text=d.get('announceText','')
+          print('META_FIELDS',sorted(d.keys()))
+          print('ANNOUNCEMENT_HEADER_ONLY')
+          count=0
+          for line in text.splitlines():
+              s=line.strip()
+              if not s: continue
+              if re.search(r'https?://|t.me/|[+]?\d[\d ()-]{7,}|адрес|стоимость|регистрац|цена|дата|время|место:',s,re.I): continue
+              print(s[:240])
+              count+=1
+              if count>=5: break
+          PY
+          REMOTE
