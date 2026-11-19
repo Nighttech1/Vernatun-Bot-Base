@@ -34,6 +34,7 @@ export async function publishAnnounceApproved(
   listenMode: BotListenMode,
   postText: string,
   imagePng: Buffer,
+  topicTitle?: string | null,
 ): Promise<{ ok: true; sent: number; warnings?: string } | { ok: false; error: string }> {
   const dest = resolveAnnouncePublishDestinations(env, listenMode);
   if (!announceDestinationsConfigured(dest)) {
@@ -70,7 +71,7 @@ export async function publishAnnounceApproved(
   if (sent === 0) {
     return { ok: false, error: warnings.join("; ") || "Не удалось отправить ни в одну цель." };
   }
-  await saveLastMeetingAnnounceFromPublish({ text: postText, pngBuffer: imagePng }).catch((e) => {
+  await saveLastMeetingAnnounceFromPublish({ text: postText, topicTitle, pngBuffer: imagePng }).catch((e) => {
     console.warn("[publishApproved] saveLastMeetingAnnounce:", e);
   });
 
@@ -79,3 +80,4 @@ export async function publishAnnounceApproved(
   }
   return { ok: true, sent };
 }
+

@@ -17,6 +17,7 @@ import {
 } from "./generateAnnounce.js";
 import { clearAwaitingAnnouncePromptReplace } from "./announcePromptAwait.js";
 import { publishAnnounceApproved } from "./publishApproved.js";
+import { extractAnnouncementTopic } from "../broadcaster/announcementTopic.js";
 import { renderAnnouncePoster } from "./renderAnnouncePoster.js";
 import { generateSubscriptionAnnouncePhoto, usesSubscriptionAnnouncePhoto } from "./subscriptionPhoto.js";
 import { renderAiAnnouncePhoto } from "./renderAiAnnouncePhoto.js";
@@ -448,6 +449,7 @@ export function registerPreflightPoster(
       routing.listenMode,
       d.postText,
       d.imagePng,
+      extractAnnouncementTopic(d.sourceBrief),
     );
     if (draftsByAdmin.get(uid) === d) { draftsByAdmin.delete(uid); previewDestinations.delete(uid); }
     if (!pub.ok) {
@@ -517,3 +519,4 @@ export function registerPreflightPoster(
     }
   });
 }
+

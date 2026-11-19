@@ -21,6 +21,7 @@ function chunkUtf16(s: string, max: number): string[] {
 
 export type LessonAnnounceBroadcastPayload = {
   text: string;
+  topicTitle?: string | null;
   fileId: string | null;
   pollQuestion: string;
   pollOptions: readonly string[];
@@ -100,6 +101,7 @@ export async function publishLessonAnnounceBroadcast(
   if (payload.fileId) {
     await saveLastMeetingAnnounceFromPublish({
       text: body,
+      topicTitle: payload.topicTitle,
       photoFileId: payload.fileId,
     }).catch((e) => {
       console.warn("[lessonAnnounceBroadcast] saveLastMeetingAnnounce:", e);
@@ -112,3 +114,4 @@ export async function publishLessonAnnounceBroadcast(
   }
   return { ok: true, hint };
 }
+

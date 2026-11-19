@@ -44,6 +44,7 @@ cd "$stage"
 npm ci --no-audit --no-fund
 npm run build
 ./node_modules/.bin/dotenv -e "$base/.env" -- ./node_modules/.bin/prisma migrate status
+./node_modules/.bin/tsx scripts/vocab-topic-selftest.ts
 for task in vocab-subscription:selftest vocab-subscription-flow:selftest vocab-subscription-independent:selftest vocab-subscription-renderer:selftest organizer-recovery:selftest; do npm run "$task"; done
 node --check scripts/announce-subscription-worker.mjs
 grep -q 'vocab-generation' scripts/announce-subscription-worker.mjs
@@ -51,6 +52,10 @@ grep -q 'vocab-generation' scripts/announce-subscription-worker.mjs
 mkdir -p /home/Infinity/vernatun-deploy-evidence
 cp "$work/evidence/"* /home/Infinity/vernatun-deploy-evidence/
 chown -R Infinity:Infinity /home/Infinity/vernatun-deploy-evidence
+if [[ "${VERNATUN_DEPLOY_STAGE_ONLY:-0}" == "1" ]]; then
+  echo "STAGED_RELEASE_VALIDATED revision=$revision production_unchanged=true"
+  exit 0
+fi
 cd "$live"
 node --input-type=module <<'NODE'
 import {config} from 'dotenv'; import fs from 'node:fs';import path from 'node:path';
@@ -94,6 +99,14 @@ rollback() {
   if ((worker_stopped && !worker_changed)); then systemctl start vernatun-announce.service || true; fi
   if ((dropin_changed)); then if test -e "$backup/vocab-queue.conf"; then cp -a "$backup/vocab-queue.conf" "$dropin"; else rm -f "$dropin"; fi; systemctl daemon-reload; fi
   if ((queue_permissions_changed)); then chmod "$queue_mode" /var/lib/vernatun-announce/queue; chmod "$results_mode" /var/lib/vernatun-announce/results; fi
+  if test -f "$backup/announcement-topic-backfill-state.json"; then
+    /usr/bin/node --input-type=module <<'NODE'
+import fs from 'node:fs'; import path from 'node:path';
+const b=process.env.BACKUP_DIR, state=JSON.parse(fs.readFileSync(path.join(b,'announcement-topic-backfill-state.json'),'utf8'));
+const temp=state.path+'.rollback-topic.tmp'; fs.copyFileSync(path.join(b,'last-announcement-before-topic.json'),temp); fs.chmodSync(temp,state.mode); fs.chownSync(temp,state.uid,state.gid); fs.renameSync(temp,state.path);
+console.log('HISTORICAL_TOPIC_BACKFILL_ROLLED_BACK');
+NODE
+  fi
   if ((swapped)); then systemctl start vernatun-bot.service || true; fi
   echo "DEPLOYMENT_FAILED_ROLLBACK_ATTEMPTED backup=$backup"
   exit "$result"
@@ -115,6 +128,26 @@ node --input-type=module <<'NODE'
 import fs from 'node:fs';
 const root='/var/lib/vernatun-announce';
 for(const sub of ['queue','running'])if(fs.existsSync(root+'/'+sub)&&fs.readdirSync(root+'/'+sub).some(n=>n.endsWith('.json')))throw Error('Worker job detected after stop; leave existing worker code intact');
+NODE
+# Recover this historical published title only from its retained, matching published result.
+# Future publications carry their authoritative title in metadata directly.
+node --input-type=module <<'NODE'
+import {config} from 'dotenv'; import fs from 'node:fs'; import path from 'node:path'; import {createHash} from 'node:crypto';
+config({path:'../.env'});
+const metaPath=process.env.BROADCASTER_LAST_ANNOUNCE_META?.trim()||path.join(process.env.LIVE_BOT,'data/last_meeting_announce.json');
+const meta=JSON.parse(fs.readFileSync(metaPath,'utf8'));
+const digest=createHash('sha256').update(String(meta.announceText||'').trim()).digest('hex');
+if(!meta.topicTitle && digest==='4031f5e3a4552fa7c95f28d0ab6a105a666547701426540b520e62f9ffeef4da' && meta.publishedAt==='2026-11-15T14:41:53.824Z'){
+  const retained=JSON.parse(fs.readFileSync('/var/lib/vernatun-announce/results/58a5f6d6-681d-42f8-9ac3-16b56947d483.json','utf8'));
+  const title=retained.fields?.title, original=String(retained.fields?.post_text||'').trim(), stored=String(meta.announceText).trim();
+  const norm=s=>s.replace(/\s+/g,' ').trim();
+  if(title!=='Честность против вежливости'||original.length<100||norm(original).slice(0,100)!==norm(stored).slice(0,100)) throw Error('Retained historical title does not match published source');
+  const stat=fs.statSync(metaPath), b=process.env.BACKUP_DIR;
+  fs.copyFileSync(metaPath,path.join(b,'last-announcement-before-topic.json'));
+  fs.writeFileSync(path.join(b,'announcement-topic-backfill-state.json'),JSON.stringify({path:metaPath,mode:stat.mode&0o777,uid:stat.uid,gid:stat.gid}));
+  const temp=metaPath+'.topic-backfill.tmp'; fs.writeFileSync(temp,JSON.stringify({...meta,topicTitle:title},null,2),{mode:stat.mode&0o777}); fs.chmodSync(temp,stat.mode&0o777); fs.chownSync(temp,stat.uid,stat.gid); fs.renameSync(temp,metaPath);
+  console.log('HISTORICAL_TOPIC_BACKFILLED',title);
+}else console.log('HISTORICAL_TOPIC_BACKFILL_NOT_NEEDED_OR_SOURCE_CHANGED');
 NODE
 for p in "${paths[@]}"; do
   if test -e "$live/$p"; then mv "$live/$p" "$old/$p"; else touch "$old/.absent-$p"; fi
@@ -173,3 +206,4 @@ test "$(cat "$live/.deployed-revision")" = "$revision"
 grep -q 'vocab-generation' /opt/vernatun-announce/worker.mjs
 trap - ERR
 echo "DEPLOYMENT_OK revision=$revision bot_pid=$pid backup=$backup"
+

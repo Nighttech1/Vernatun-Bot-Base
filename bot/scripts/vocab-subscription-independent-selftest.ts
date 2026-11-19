@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import "./vocab-topic-selftest.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +10,7 @@ import type { VocabWordEntry } from "../src/modules/vocabRenderer/vocabWord.js";
 const words: VocabWordEntry[] = [
   ["տուն", "дом"], ["սենյակ", "комната"], ["պատուհան", "окно"], ["դուռ", "дверь"],
   ["իմ տունը", "мой дом"], ["մեծ սենյակ", "большая комната"], ["բաց պատուհան", "открытое окно"], ["փակ դուռ", "закрытая дверь"],
-].map(([armenian_word, russian_translation]) => ({ armenian_word: armenian_word!, russian_translation: russian_translation!, transcription: "" }));
+].map(([armenian_word, russian_translation],i) => ({ armenian_word: armenian_word!, russian_translation: russian_translation!, transcription: ["тун","сеняк","патухан","дур","им тунэ","мец сеняк","бац патухан","пак дур"][i]! }));
 const cloneWords = () => words.map(word => ({ ...word }));
 const pause = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms));
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "vernatun-independent-vocab-"));
@@ -17,6 +18,7 @@ let assertions = 0;
 const checked = (value: unknown, message: string) => { assert.ok(value, message); assertions++; };
 try {
   checked(validSubscriptionWords(words), "the valid fixture must be accepted");
+  checked(!validSubscriptionWords(words.map((w,i)=>i===0?{...w,transcription:""}:w)), "missing Cyrillic pronunciation must fail");
   const mutations: Array<(value: VocabWordEntry[]) => void> = [
     value => { value.pop(); },
     value => { value[0]!.armenian_word = "house"; },
@@ -28,7 +30,7 @@ try {
     value => { value[0]!.transcription = "tun"; },
     value => { value[0]!.armenian_word = "իմ տունը"; },
     value => { value[4]!.armenian_word = "տուն"; },
-    value => { value[4]!.russian_translation = "я".repeat(56); },
+    value => { value[4]!.russian_translation = "я".repeat(121); },
   ];
   for (const mutate of mutations) { const candidate = cloneWords(); mutate(candidate); checked(!validSubscriptionWords(candidate), "malformed vocabulary must fail closed"); }
   const image = await sharp({ create: { width: 512, height: 512, channels: 3, background: "#795432" } }).png({ compressionLevel: 0 }).toBuffer();
@@ -44,7 +46,7 @@ try {
     checked(names.length === 1, "caller writes one filesystem job");
     const job = JSON.parse(await fs.readFile(path.join(queueRoot, "queue", names[0]!), "utf8"));
     assert.equal(job.kind, "vocab-generation"); assert.equal(job.announceText, source.announceText); assert.equal(job.publishedAt, source.publishedAt);
-    assert.deepEqual(Object.keys(job).sort(), ["version", "id", "kind", "createdAt", "announceText", "publishedAt"].sort()); assertions += 4;
+    assert.deepEqual(Object.keys(job).sort(), ["version", "id", "kind", "createdAt", "announceText", "publishedAt", "topicTitle"].sort()); assertions += 4;
     if (options.cancel) controller.abort();
     else if (!options.timeout) {
       await fs.writeFile(path.join(queueRoot, "results", `${job.id}.photo.png`), image);

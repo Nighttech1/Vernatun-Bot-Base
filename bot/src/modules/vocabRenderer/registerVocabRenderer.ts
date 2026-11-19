@@ -10,6 +10,7 @@ import { formatPublishDestinationsHint, resolvePublishDestinations } from "../sh
 import { generateSubscriptionVocab } from "./subscriptionVocab.js";
 import { renderSubscriptionVocabCard } from "./renderSubscriptionVocabCard.js";
 import { publishSubscriptionVocabApproved } from "./publishVocab.js";
+import { resolveAnnouncementTopic } from "../broadcaster/announcementTopic.js";
 
 export const CB_VOCAB_CARD = "pf_vocab_start";
 type Draft = { id: string; png: Buffer; caption: string };
@@ -34,12 +35,15 @@ export function createSubscriptionVocabFlow(bot: Telegraf, env: EnvShape, deps: 
       const source = await deps.load();
       if (cancelled()) return;
       if (!source) { await bot.telegram.sendMessage(uid, "Сначала опубликуйте анонс встречи. Карточка создаётся по последнему опубликованному анонсу."); return; }
-      await bot.telegram.sendMessage(uid, "🎓 Создаю одну карточку по последнему опубликованному анонсу: 4 слова и 4 короткие фразы с переводом. Фон и лексику готовит Codex по подписке ChatGPT. Это может занять несколько минут.", Markup.inlineKeyboard([[Markup.button.callback("❌ Отменить", `pf_vocab_cancel:${current.id}`)]]));
+      const topicTitle = resolveAnnouncementTopic(source.announceText, source.topicTitle);
+      if (!topicTitle) { await bot.telegram.sendMessage(uid, "Не найдено точное название темы опубликованного анонса. Опубликуйте анонс с явной строкой «Тема: …». Придумывать или переименовывать тему карточка не будет."); return; }
+      await bot.telegram.sendMessage(uid, "🎓 Создаю одну карточку по последнему опубликованному анонсу: 4 слова и 4 короткие фразы с произношением русскими буквами и переводом. Фон и лексику готовит Codex по подписке ChatGPT. Это может занять несколько минут.", Markup.inlineKeyboard([[Markup.button.callback("❌ Отменить", `pf_vocab_cancel:${current.id}`)]]));
       if (cancelled()) return;
-      const generated = await deps.generate(source.announceText, source.publishedAt, { signal: current.controller.signal });
+      const generated = await deps.generate(source.announceText, source.publishedAt, { topicTitle, signal: current.controller.signal });
       if (cancelled()) return;
       if (!generated.ok) { await bot.telegram.sendMessage(uid, generated.error); return; }
-      const rendered = await deps.render(generated.words, generated.photo, generated.topicTitle);
+      if (generated.topicTitle !== topicTitle) { await bot.telegram.sendMessage(uid, "Генератор изменил название темы. Карточка не отправлена; попробуйте снова."); return; }
+      const rendered = await deps.render(generated.words, generated.photo, topicTitle);
       if (cancelled()) return;
       if (!rendered.ok) { await bot.telegram.sendMessage(uid, rendered.error); return; }
       const caption = `Слова и фразы по теме «${generated.topicTitle}».`;
@@ -109,3 +113,4 @@ export function registerVocabRenderer(bot: Telegraf, prisma: PrismaClient, env: 
     bot.command(command, async ctx => { if (await allowed(ctx)) await ctx.reply("Старые настройки карточек заменены. Новый фон и лексику создаёт Codex по подписке, по последнему опубликованному анонсу.", vocabCardKeyboard()); });
   }
 }
+

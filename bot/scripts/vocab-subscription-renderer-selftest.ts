@@ -12,14 +12,14 @@ import {
 import type { VocabWordEntry } from "../src/modules/vocabRenderer/vocabWord.js";
 
 const words: VocabWordEntry[] = [
-  { armenian_word: "տուն", russian_translation: "дом", transcription: "MUST_NOT_APPEAR" },
-  { armenian_word: "ընտանիք", russian_translation: "семья", transcription: "" },
-  { armenian_word: "հյուր", russian_translation: "гость", transcription: "" },
-  { armenian_word: "հարմարավետ", russian_translation: "уютный", transcription: "" },
-  { armenian_word: "Բարի գալուստ", russian_translation: "Добро пожаловать", transcription: "" },
-  { armenian_word: "Զգա քեզ ինչպես տանը", russian_translation: "Чувствуй себя как дома", transcription: "" },
-  { armenian_word: "Սուրճ կուզե՞ս", russian_translation: "Хочешь кофе?", transcription: "" },
-  { armenian_word: "Արի նստենք", russian_translation: "Давай присядем", transcription: "" },
+  { armenian_word: "տուն", russian_translation: "дом", transcription: "тун" },
+  { armenian_word: "ընտանիք", russian_translation: "семья", transcription: "ынтаник" },
+  { armenian_word: "հյուր", russian_translation: "гость", transcription: "хюр" },
+  { armenian_word: "հարմարավետ", russian_translation: "уютный", transcription: "хармаравет" },
+  { armenian_word: "Բարի գալուստ", russian_translation: "Добро пожаловать", transcription: "бари галуст" },
+  { armenian_word: "Զգա քեզ ինչպես տանը", russian_translation: "Чувствуй себя как дома", transcription: "зга кез инчпес таны" },
+  { armenian_word: "Ո՞ւր ենք գնում", russian_translation: "Куда мы идём?", transcription: "ур энк гнум" },
+  { armenian_word: "Արի նստենք", russian_translation: "Давай присядем", transcription: "ари нстенк" },
 ];
 
 /** Parse Unicode cmap, checking real glyph coverage rather than accepting a loaded .notdef font. */
@@ -58,6 +58,7 @@ const fonts = await loadSubscriptionVocabFonts();
 for (const word of words) {
   for (const char of word.armenian_word) assert(hasGlyph(fonts.armenian, char.codePointAt(0)!), `Armenian font missing ${char}`);
   for (const char of word.russian_translation) assert(hasGlyph(fonts.cyrillic, char.codePointAt(0)!), `Cyrillic font missing ${char}`);
+  for (const char of word.transcription) assert(hasGlyph(fonts.cyrillic, char.codePointAt(0)!), `Pronunciation font missing ${char}`);
 }
 
 // A deliberately synthetic local background. This test never calls Codex, a paid API or Telegram.
@@ -66,7 +67,7 @@ const rendered = await renderSubscriptionVocabCard(words, bg, "Дом и уют"
 assert(rendered.ok, rendered.ok ? undefined : rendered.error);
 const meta = await sharp(rendered.png).metadata();
 assert.equal(meta.width, 1080); assert.equal(meta.height, 1350); assert.equal(meta.format, "png");
-assert(!rendered.html.includes("MUST_NOT_APPEAR"));
+assert(rendered.html.includes("(тун)"));
 assert(rendered.html.includes("rgba(0,0,0,0.55)"));
 
 const logo = await loadClubLogoPng();
@@ -89,19 +90,22 @@ try {
   evidence = await page.evaluate(`(() => {
     const box = element => { const r=element.getBoundingClientRect(); return {left:r.left,top:r.top,width:r.width,height:r.height,right:r.right,bottom:r.bottom}; };
     return { fonts:[...document.fonts].map(f=>({family:f.family,status:f.status})),
-      panel:{...box(document.querySelector('.panel')),background:getComputedStyle(document.querySelector('.panel')).backgroundColor},
+      panel:{...box(document.querySelector('.panel')),background:getComputedStyle(document.querySelector('.panel')).backgroundColor,scrollHeight:document.querySelector('.panel').scrollHeight,clientHeight:document.querySelector('.panel').clientHeight},
+      title:{...box(document.querySelector('.topic')),text:document.querySelector('.topic').textContent},
       logo:box(document.querySelector('.logo')),
       rows:[...document.querySelectorAll('.vocab-row')].map(row => {
         const r=document.createRange(); r.selectNodeContents(row);
         return {text:row.textContent,...box(row),textWidth:r.getBoundingClientRect().width,scrollWidth:row.scrollWidth,clientWidth:row.clientWidth,
-          fontSize:parseFloat(getComputedStyle(row).fontSize),whiteSpace:getComputedStyle(row).whiteSpace,
+          pronunciation:row.querySelector('.pronunciation').textContent,
+          fontSize:parseFloat(getComputedStyle(row).fontSize),lineHeight:parseFloat(getComputedStyle(row).lineHeight),whiteSpace:getComputedStyle(row).whiteSpace,
           glyphTops:[...r.getClientRects()].map(rect=>rect.top)};
       })};
   })()`) as {
     fonts: { family: string; status: string }[];
-    panel: { left: number; top: number; width: number; height: number; background: string };
+    panel: { left: number; top: number; right:number; bottom:number; width: number; height: number; background: string; scrollHeight:number;clientHeight:number };
+    title:{text:string;bottom:number};
     logo: { left: number; top: number; width: number; bottom: number };
-    rows: { text: string; textWidth: number; clientWidth: number; scrollWidth: number; fontSize: number; whiteSpace: string; glyphTops: number[] }[];
+    rows: { text: string; pronunciation:string; top:number;bottom:number;height:number;left:number;right:number;textWidth: number; clientWidth: number; scrollWidth: number; fontSize: number;lineHeight:number; whiteSpace: string; glyphTops: number[] }[];
   };
   assert.equal(externalRequests, 0, "No browser network requests");
   assert(evidence.fonts.some(f => f.family === "VocabArmenian" && f.status === "loaded"));
@@ -110,26 +114,49 @@ try {
   assert.equal(evidence.logo.left, 840); assert.equal(evidence.logo.top, 36); assert.equal(evidence.logo.width, 200);
   assert(evidence.logo.bottom + 16 < evidence.panel.top);
   assert.equal(evidence.panel.background, "rgba(0, 0, 0, 0.55)");
+  assert.equal(evidence.title.text,"Дом и уют", "The authoritative title is rendered verbatim");
+  assert(evidence.panel.bottom<=1290 && evidence.panel.scrollHeight<=evidence.panel.clientHeight);
   assert.equal(new Set(evidence.rows.map(row => row.fontSize)).size, 1, "All rows have a common legible size");
-  for (const row of evidence.rows) {
+  let previousBottom=evidence.title.bottom;
+  for (const [index,row] of evidence.rows.entries()) {
     assert(row.textWidth <= row.clientWidth); assert(row.scrollWidth <= row.clientWidth);
-    assert(row.fontSize >= SUBSCRIPTION_VOCAB_LAYOUT.minimumFontSize); assert.equal(row.whiteSpace, "nowrap");
-    // Armenian and Cyrillic have different native ascenders, but every span stays on the same baseline.
-    assert(Math.max(...row.glyphTops) - Math.min(...row.glyphTops) < 18, "No wrapped second line");
+    assert(row.fontSize >= SUBSCRIPTION_VOCAB_LAYOUT.minimumFontSize); assert.equal(row.whiteSpace, "normal");
+    assert.equal(row.pronunciation,`(${words[index]!.transcription})`);
+    assert(row.text.indexOf(row.pronunciation)<row.text.indexOf("—"),"Pronunciation precedes the dash");
+    assert(row.top>=previousBottom+8,"Every entry starts its own nonoverlapping block");
+    assert(row.left>=evidence.panel.left+39 && row.right<=evidence.panel.right-39 && row.bottom<=evidence.panel.bottom-32);
+    previousBottom=row.bottom;
   }
+  assert(evidence.rows.some(row=>row.height>row.lineHeight*1.5),"A long phrase wraps within its own entry instead of shrinking onto one line");
 } finally { await browser.close(); }
 
 const invalid = await renderSubscriptionVocabCard(words.slice(0, 7), bg, "Дом");
 assert(!invalid.ok);
-const overflow = await renderSubscriptionVocabCard(words.map(w => ({ ...w, armenian_word: "ա".repeat(55), russian_translation: "ш".repeat(55) })), bg, "Дом");
-assert(!overflow.ok && overflow.error.includes("не помещаются"), "Long rows must fail instead of clipping or wrapping");
+const overflow = await renderSubscriptionVocabCard(words.map(w => ({ ...w, armenian_word: "ա".repeat(160),transcription:"ш".repeat(160), russian_translation: "ш".repeat(160) })), bg, "Дом");
+assert(!overflow.ok && overflow.error.includes("не помещаются"), "Excessive total height must fail instead of clipping or illegible shrinking");
 const multiline = await renderSubscriptionVocabCard(words, bg, "Дом\nи уют"); assert(!multiline.ok);
-const injection = subscriptionVocabCardHtml(words, bg, logo, '<script>alert("x")</script>', fonts);
+for(const bad of ["", "tun", "տուն", "тун\nновая строка", "<b>тун</b>","(тун)"]) {
+  assert(!(await renderSubscriptionVocabCard(words.map((w,i)=>i===0?{...w,transcription:bad}:w),bg,"Дом")).ok,"Malformed pronunciation fails before browser rendering");
+}
+const longTitle="Дом и уют: как мы принимаем гостей и создаём пространство для близких, друзей и новых тёплых встреч";
+const wrappedTitle=await renderSubscriptionVocabCard(words,bg,longTitle);
+assert(wrappedTitle.ok,wrappedTitle.ok?undefined:wrappedTitle.error);
+assert(wrappedTitle.html.includes(longTitle),"Long exact title is retained rather than rephrased or truncated");
+const maximumTitle=("Дом, близкие и гости — ".repeat(8)).slice(0,160);
+const maximumTitleCard=await renderSubscriptionVocabCard(words,bg,maximumTitle);
+assert(maximumTitleCard.ok,maximumTitleCard.ok?undefined:maximumTitleCard.error);
+assert(maximumTitleCard.html.includes(maximumTitle));
+const injectionWords=words.map((w,i)=>i===0?{...w,transcription:'тун <img src=x onerror="alert(1)">'}:w);
+const injection = subscriptionVocabCardHtml(injectionWords, bg, logo, '<script>alert("x")</script>', fonts);
 assert(!injection.includes("<script>")); assert(injection.includes("&lt;script&gt;"));
+assert(!injection.includes('<img src=x'));assert(injection.includes('&lt;img src=x'));
 
 const output = path.resolve(process.env.VERNATUN_VOCAB_TEST_OUTPUT || path.join(BOT_ROOT_DIR, "..", "memory", "waves", "W-2026-11-16-subscription-vocab", "fixtures"));
 await fs.mkdir(output, { recursive: true });
 await fs.writeFile(path.join(output, "vocab-card-fixture.png"), rendered.png);
 await fs.writeFile(path.join(output, "vocab-card-fixture.html"), rendered.html);
+await fs.writeFile(path.join(output, "vocab-card-long-title.png"), wrappedTitle.png);
+await fs.writeFile(path.join(output, "vocab-card-maximum-title.png"), maximumTitleCard.png);
 await fs.writeFile(path.join(output, "vocab-card-layout.json"), JSON.stringify({ syntheticBackground: true, glyphCoverage: true, ...evidence }, null, 2));
-console.log("PASS subscription vocabulary HTML renderer: real glyph coverage, eight single-line pairs, offline fonts, colored emblem, .55 panel, overflow rejection", { pngBytes: rendered.png.length, output });
+console.log("PASS subscription vocabulary HTML renderer: real glyph coverage, eight separate wrapping blocks, Cyrillic pronunciation before dash, exact wrapped title, offline fonts, colored emblem, readable geometry and overflow rejection", { pngBytes: rendered.png.length, output });
+

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveAnnouncementTopic } from "./announcementTopic.js";
 
 const botRootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const defaultMetaPath = path.join(botRootDir, "data", "last_meeting_announce.json");
@@ -18,6 +19,7 @@ function resolveImagePath(): string {
 
 export type LastMeetingAnnounce = {
   announceText: string;
+  topicTitle?: string | null;
   photoFileId: string | null;
   localImagePath: string | null;
   publishedAt: string;
@@ -25,6 +27,7 @@ export type LastMeetingAnnounce = {
 
 type MetaFile = {
   announceText: string;
+  topicTitle?: string | null;
   photoFileId?: string | null;
   hasLocalImage?: boolean;
   publishedAt: string;
@@ -32,6 +35,7 @@ type MetaFile = {
 
 export async function saveLastMeetingAnnounceFromPublish(opts: {
   text: string;
+  topicTitle?: string | null;
   photoFileId?: string | null;
   pngBuffer?: Buffer;
 }): Promise<void> {
@@ -50,6 +54,7 @@ export async function saveLastMeetingAnnounceFromPublish(opts: {
 
   const meta: MetaFile = {
     announceText: text,
+    topicTitle: resolveAnnouncementTopic(text, opts.topicTitle),
     photoFileId: opts.photoFileId?.trim() || null,
     hasLocalImage,
     publishedAt: new Date().toISOString(),
@@ -76,6 +81,7 @@ async function readMetaFile(): Promise<MetaFile | null> {
 export async function loadLastMeetingAnnounceText(): Promise<{
   announceText: string;
   publishedAt: string;
+  topicTitle?: string | null;
 } | null> {
   const parsed = await readMetaFile();
   if (!parsed) return null;
@@ -83,6 +89,7 @@ export async function loadLastMeetingAnnounceText(): Promise<{
   if (!announceText.trim()) return null;
   return {
     announceText,
+    topicTitle: resolveAnnouncementTopic(announceText, parsed.topicTitle),
     publishedAt: parsed.publishedAt ?? "",
   };
 }
@@ -111,7 +118,9 @@ export async function loadLastMeetingAnnounce(): Promise<LastMeetingAnnounce | n
   return {
     announceText,
     photoFileId,
+    topicTitle: resolveAnnouncementTopic(announceText, parsed.topicTitle),
     localImagePath,
     publishedAt: parsed.publishedAt ?? "",
   };
 }
+

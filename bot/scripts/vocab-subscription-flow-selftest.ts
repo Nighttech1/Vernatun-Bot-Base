@@ -9,18 +9,18 @@ import { createSubscriptionVocabFlow } from "../src/modules/vocabRenderer/regist
 import { generateSubscriptionVocab, validSubscriptionWords } from "../src/modules/vocabRenderer/subscriptionVocab.js";
 import sharp from "sharp";
 
-const words = [ ["տուն","дом"], ["սենյակ","комната"], ["դուռ","дверь"], ["պատուհան","окно"], ["Իմ տունը","Мой дом"], ["Բարի գալուստ","Добро пожаловать"], ["Ես տանն եմ","Я дома"], ["Արի ներս","Заходи"] ].map(([armenian_word,russian_translation]) => ({armenian_word:armenian_word!,russian_translation:russian_translation!,transcription:""}));
+const words = [ ["տուն","дом"], ["սենյակ","комната"], ["դուռ","дверь"], ["պատուհան","окно"], ["Իմ տունը","Мой дом"], ["Բարի գալուստ","Добро пожаловать"], ["Ես տանն եմ","Я дома"], ["Արի ներս","Заходи"] ].map(([armenian_word,russian_translation],i) => ({armenian_word:armenian_word!,russian_translation:russian_translation!,transcription:["тун","сеняк","дур","патухан","им тунэ","бари галуст","ес танн эм","ари нерс"][i]!}));
 assert.ok(validSubscriptionWords(words));
 const photos: any[] = [], messages: any[] = [];
 const bot={telegram:{sendPhoto:async (...args:any[])=>{photos.push(args);return {};},sendMessage:async (...args:any[])=>{messages.push(args);return {};}}} as unknown as Telegraf;
 const env={testChatId:"-1001",mainChatId:"-1002",telegramChannelId:"-1003"} as EnvShape;
-const source={announceText:"Опубликованный анонс: Дом",publishedAt:new Date().toISOString()};
+const source={announceText:"Тема: Дом",publishedAt:new Date().toISOString()};
 let published=0, generated=0, renderFail=false;
 let hold: Promise<void>|undefined, release: (()=>void)|undefined;
 const deps={
   load:async()=>source,
-  generate:async (text:string)=>{generated++;assert.equal(text,source.announceText);if(hold) await hold;return {ok:true as const,jobId:randomUUID(),words,topicTitle:"Дом",photo:Buffer.from("background")};},
-  render:async()=>renderFail?{ok:false as const,error:"overflow"}:{ok:true as const,png:Buffer.from("finished-card"),html:""},
+  generate:async (text:string,_date:string,options:any)=>{generated++;assert.equal(text,source.announceText);assert.equal(options.topicTitle,"Дом");if(hold) await hold;return {ok:true as const,jobId:randomUUID(),words,topicTitle:"Дом",photo:Buffer.from("background")};},
+  render:async(_words:any,_photo:any,topicTitle:string)=>{assert.equal(topicTitle,"Дом");return renderFail?{ok:false as const,error:"overflow"}:{ok:true as const,png:Buffer.from("finished-card"),html:""};},
   publish:async()=>{published++;return {ok:true as const,sent:1};},
 };
 const flow=createSubscriptionVocabFlow(bot,env,deps);
@@ -47,7 +47,7 @@ try {
   let file:string|undefined;
   for(let i=0;i<100&&!file;i++){file=(await fs.readdir(path.join(dir,"queue"))).find(f=>f.endsWith(".json"));if(!file)await new Promise(r=>setTimeout(r,2));}
   assert.ok(file);const job=JSON.parse(await fs.readFile(path.join(dir,"queue",file!),"utf8"));
-  assert.equal(job.kind,"vocab-generation"); assert.equal(job.announceText,source.announceText); assert.equal("apiKey" in job,false);
+  assert.equal(job.kind,"vocab-generation"); assert.equal(job.announceText,source.announceText); assert.equal(job.topicTitle,"Дом"); assert.equal("apiKey" in job,false);
   const photo=await sharp({create:{width:600,height:800,channels:3,background:{r:30,g:60,b:90}}}).png().toBuffer();
   await fs.writeFile(path.join(dir,"results",`${job.id}.photo.png`),photo);
   await fs.writeFile(path.join(dir,"results",file!),JSON.stringify({version:1,id:job.id,kind:"vocab-generation",ok:true,builtInImageGeneration:true,photoFile:`${job.id}.photo.png`,words,topicTitle:"Дом"}));
@@ -58,3 +58,4 @@ try {
   controller.abort();const cancelResult=await cancelPending;assert.equal(cancelResult.ok,false);assert.ok((await fs.readdir(path.join(dir,"queue"))).some(f=>f.endsWith(".cancel")));
 }finally{await fs.rm(dir,{recursive:true,force:true});}
 console.log("PASS vocabulary flow: single private preview, published source, stale/duplicate approval, invalidation, repeat tap, cancellation, no-source, IPC roundtrip and cancellation marker");
+
