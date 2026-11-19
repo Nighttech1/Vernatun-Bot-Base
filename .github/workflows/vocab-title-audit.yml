@@ -42,18 +42,26 @@ jobs:
           set -euo pipefail
           /usr/bin/python3 - <<'PY'
           import json,re,pathlib
-          p=pathlib.Path('/opt/vernatun-bot/bot/data/last_meeting_announce.json')
-          d=json.loads(p.read_text())
-          text=d.get('announceText','')
-          print('META_FIELDS',sorted(d.keys()))
-          print('ANNOUNCEMENT_HEADER_ONLY')
-          count=0
-          for line in text.splitlines():
-              s=line.strip()
-              if not s: continue
-              if re.search(r'https?://|t.me/|[+]?\d[\d ()-]{7,}|адрес|стоимость|регистрац|цена|дата|время|место:',s,re.I): continue
-              print(s[:240])
-              count+=1
-              if count>=5: break
+          base=pathlib.Path('/var/lib/vernatun-announce-private')
+          target=json.loads(pathlib.Path('/opt/vernatun-bot/bot/data/last_meeting_announce.json').read_text()).get('announceText','').strip()
+          found=False
+          files=sorted((base/'jobs').glob('*/locked-copywriter.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:60]
+          for p in files:
+              try:
+                  data=json.loads(p.read_text())
+                  fields=data.get('fields',{})
+                  post=fields.get('post_text','').strip()
+                  if post and (target.startswith(post) or post.startswith(target) or post[:150]==target[:150]):
+                      print('MATCHED_PUBLISHED_POSTER_TITLE',fields.get('title','')[:500])
+                      j=base/'completed'/(p.parent.name+'.json')
+                      if j.exists():
+                          brief=json.loads(j.read_text()).get('brief','')
+                          m=re.search(r'(?:^|\n)[^\w\n]*Тема(?: встречи)?\s*:\s*([^\n]+)',brief,re.I)
+                          print('MATCHED_ORIGINAL_BRIEF_TOPIC',m.group(1)[:500] if m else '(no explicit label)')
+                      found=True
+                      break
+              except Exception as e:
+                  print('AUDIT_ENTRY_SKIPPED',type(e).__name__)
+          print('MATCH_FOUND',found)
           PY
           REMOTE
