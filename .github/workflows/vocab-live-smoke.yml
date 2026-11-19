@@ -1,0 +1,57 @@
+name: Live subscription vocabulary image smoke
+on:
+  push:
+    branches: [bot-code]
+    paths: [.github/workflows/vocab-live-smoke.yml]
+permissions:
+  contents: read
+concurrency:
+  group: vernatun-vocabulary-live-smoke
+  cancel-in-progress: false
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Generate one controlled private sample without Telegram publication
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
+          SSH_USER: ${{ vars.VERNATUN_SSH_USER || secrets.VERNATUN_SSH_USER }}
+          SSH_KNOWN_HOSTS: ${{ vars.VERNATUN_SSH_KNOWN_HOSTS || secrets.VERNATUN_SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.VERNATUN_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ ]]
+          [[ "$SSH_USER" == Infinity ]]
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+          options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
+          ssh -T -p 22 "${options[@]}" "$SSH_USER@$SSH_HOST" 'sudo -n bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd /opt/vernatun-bot/bot
+          test -s .deployed-revision
+          revision="$(cat .deployed-revision)"
+          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+          browser_path="$(node --input-type=module -e "import {config} from 'dotenv';config({path:'../.env'});process.stdout.write(process.env.PLAYWRIGHT_BROWSERS_PATH||'')")"
+          output="/tmp/vernatun-vocab-live-$revision"
+          runuser -u vernatun-bot -g vernatun-bot -G vernatun-announce -- env PLAYWRIGHT_BROWSERS_PATH="$browser_path" /usr/bin/node scripts/vocab-live-smoke.mjs "$output"
+          mkdir -p /home/Infinity/vernatun-live-vocab-evidence
+          cp "$output/"* /home/Infinity/vernatun-live-vocab-evidence/
+          chown -R Infinity:Infinity /home/Infinity/vernatun-live-vocab-evidence
+          systemctl is-active --quiet vernatun-bot.service
+          systemctl is-active --quiet vernatun-announce.service
+          REMOTE
+          mkdir -p evidence
+          scp -P 22 "${options[@]}" "$SSH_USER@$SSH_HOST:/home/Infinity/vernatun-live-vocab-evidence/*" evidence/
+      - name: Preserve actual native background and rendered card
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vocabulary-live-native-image
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
