@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: cad6709b5c1c784ec4eea9ef273960c3796e51fa
+          ref: 1ad3ff4d83494d95678387e26575de1c8f61ee4a
           persist-credentials: false
       - name: Independently verify deployed sources and running services
         shell: bash
@@ -37,7 +37,7 @@ jobs:
           ssh -T -p 22 -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 "$SSH_USER@$SSH_HOST" "sudo -n bash -s -- '$worker_hash' '$feature_hash' '$renderer_hash'" <<'REMOTE'
           set -euo pipefail
           cd /opt/vernatun-bot/bot
-          test "$(cat .deployed-revision)" = cad6709b5c1c784ec4eea9ef273960c3796e51fa
+          test "$(cat .deployed-revision)" = 1ad3ff4d83494d95678387e26575de1c8f61ee4a
           printf '%s  %s\n' "$1" /opt/vernatun-announce/worker.mjs "$2" src/modules/vocabRenderer/registerVocabRenderer.ts "$3" src/modules/vocabRenderer/renderSubscriptionVocabCard.ts | sha256sum --check
           test -s resources/fonts/GolosText.ttf
           test -s resources/fonts/NotoSansArmenian.ttf
@@ -58,6 +58,7 @@ jobs:
           test "$(systemctl show -p MainPID --value vernatun-announce.service)" = "$worker_pid"
           test "$(systemctl show -p NRestarts --value vernatun-bot.service)" = "$bot_restarts"
           test "$(systemctl show -p NRestarts --value vernatun-announce.service)" = "$worker_restarts"
+          /usr/bin/node -e 'const fs=require("node:fs");const d=JSON.parse(fs.readFileSync("data/last_meeting_announce.json","utf8"));if(d.topicTitle!=="Честность против вежливости")process.exit(1);console.log("EXACT_CURRENT_PUBLISHED_TOPIC_OK",d.topicTitle)'
           echo INDEPENDENT_ACCEPTANCE_OK
-          echo DEPLOYED_REVISION=cad6709b5c1c784ec4eea9ef273960c3796e51fa
+          echo DEPLOYED_REVISION=1ad3ff4d83494d95678387e26575de1c8f61ee4a
           REMOTE
