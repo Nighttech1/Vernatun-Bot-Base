@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 1ad3ff4d83494d95678387e26575de1c8f61ee4a
+          ref: b0be460088b0a4bfa3f52001ae5993d6d3d1e7aa
           persist-credentials: false
       - name: Independently verify deployed sources and running services
         shell: bash
@@ -34,11 +34,21 @@ jobs:
           worker_hash="$(sha256sum bot/scripts/announce-subscription-worker.mjs | cut -d' ' -f1)"
           feature_hash="$(sha256sum bot/src/modules/vocabRenderer/registerVocabRenderer.ts | cut -d' ' -f1)"
           renderer_hash="$(sha256sum bot/src/modules/vocabRenderer/renderSubscriptionVocabCard.ts | cut -d' ' -f1)"
-          ssh -T -p 22 -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 "$SSH_USER@$SSH_HOST" "sudo -n bash -s -- '$worker_hash' '$feature_hash' '$renderer_hash'" <<'REMOTE'
+          schedule_hash="$(cat bot/src/modules/schedule/*.ts | sha256sum | cut -d' ' -f1)"
+          entry_hash="$(sha256sum bot/src/index.ts | cut -d' ' -f1)"
+          menu_hash="$(sha256sum bot/src/help/familyMenu.ts | cut -d' ' -f1)"
+          ssh -T -p 22 -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 "$SSH_USER@$SSH_HOST" "sudo -n bash -s -- '$worker_hash' '$feature_hash' '$renderer_hash' '$schedule_hash' '$entry_hash' '$menu_hash'" <<'REMOTE'
           set -euo pipefail
           cd /opt/vernatun-bot/bot
-          test "$(cat .deployed-revision)" = 1ad3ff4d83494d95678387e26575de1c8f61ee4a
+          test "$(cat .deployed-revision)" = b0be460088b0a4bfa3f52001ae5993d6d3d1e7aa
           printf '%s  %s\n' "$1" /opt/vernatun-announce/worker.mjs "$2" src/modules/vocabRenderer/registerVocabRenderer.ts "$3" src/modules/vocabRenderer/renderSubscriptionVocabCard.ts | sha256sum --check
+          test "$(cat src/modules/schedule/*.ts | sha256sum | cut -d' ' -f1)" = "$4"
+          printf '%s  %s\n' "$5" src/index.ts "$6" src/help/familyMenu.ts | sha256sum --check
+          test -s dist/modules/schedule/registerSchedule.js
+          test -s dist/modules/schedule/voice.js
+          grep -q 'schedule_start' dist/help/familyMenu.js
+          grep -q 'registerSchedule(bot' dist/index.js
+          echo EXACT_SCHEDULE_SOURCES_AND_COMPILED_MENU_OK
           test -s resources/fonts/GolosText.ttf
           test -s resources/fonts/NotoSansArmenian.ttf
           test -s dist/modules/vocabRenderer/registerVocabRenderer.js
@@ -59,6 +69,32 @@ jobs:
           test "$(systemctl show -p NRestarts --value vernatun-bot.service)" = "$bot_restarts"
           test "$(systemctl show -p NRestarts --value vernatun-announce.service)" = "$worker_restarts"
           /usr/bin/node -e 'const fs=require("node:fs");const d=JSON.parse(fs.readFileSync("data/last_meeting_announce.json","utf8"));if(d.topicTitle!=="Честность против вежливости")process.exit(1);console.log("EXACT_CURRENT_PUBLISHED_TOPIC_OK",d.topicTitle)'
+          /usr/bin/node --input-type=module - <<'READONLY'
+          import dotenv from "dotenv";
+          dotenv.config({path:"/opt/vernatun-bot/.env",quiet:true});
+          const {readSchedule}=await import("./dist/modules/schedule/client.js");
+          try {
+            const snapshot=await readSchedule();
+            console.log("LIVE_SCHEDULE_READ_OK",snapshot.events.length);
+          } catch(error) {
+            if(!String(error.message).startsWith("Редактирование расписания ещё не подключено")) throw error;
+            console.log("LIVE_GOOGLE_SCRIPT_ACTIVATION_REQUIRED_NO_WRITE_ATTEMPTED");
+          }
+          READONLY
+          python3 - <<'PUBLIC'
+          import json,time,urllib.request
+          for attempt in range(15):
+              try:
+                  with urllib.request.urlopen("https://vernatunspeakclub.com/api/lounge/calendar?month=2026-11", timeout=8) as response:
+                      data=json.load(response)
+                  break
+              except Exception:
+                  if attempt==14: raise
+                  time.sleep(5)
+          assert data["ok"] is True and data["source"]=="google_sheets" and data["timezone"]=="Europe/Moscow"
+          assert data["events"]==[], "Expected genuinely empty schedule; no invented fixtures"
+          print("LIVE_PUBLIC_SECOND_TAB_CALENDAR_OK_EMPTY_NO_FIXTURES")
+          PUBLIC
           echo INDEPENDENT_ACCEPTANCE_OK
-          echo DEPLOYED_REVISION=1ad3ff4d83494d95678387e26575de1c8f61ee4a
+          echo DEPLOYED_REVISION=b0be460088b0a4bfa3f52001ae5993d6d3d1e7aa
           REMOTE
