@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Telegram-бот клуба «Вернатун»",
   "scripts": {
+    "schedule:selftest": "tsx scripts/schedule-selftest.ts",
     "dev": "tsx watch src/index.ts",
     "build": "prisma generate && tsc",
     "start": "node dist/index.js",
@@ -114,3 +115,4 @@
     "typescript-eslint": "^8.26.1"
   }
 }
+

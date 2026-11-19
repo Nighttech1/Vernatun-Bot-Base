@@ -27,17 +27,21 @@ function doPost(e) {
         if (record.signature !== envelope.signature) throw new Error('conflict');
         return vtopicJson_(record.result);
       }
+      var request = JSON.parse(envelope.payload);
+      if (request && (request.action === 'events_read' || request.action === 'events_apply')) {
+        return vtopicJson_(veventsRoute_(request));
+      }
       var sheet = SpreadsheetApp.openById(VTOPIC_SPREADSHEET_ID).getSheetByName(VTOPIC_TAB);
       if (!sheet) throw new Error('schema_mismatch');
       var headers = sheet.getRange(2, 1, 1, 6).getDisplayValues()[0];
       if (headers.join('|') !== 'Дата|Время|Место|Тема|Примечание|Статус') throw new Error('schema_mismatch');
-      var result = vtopicWrite_(JSON.parse(envelope.payload), sheet);
+      var result = vtopicWrite_(request, sheet);
       SpreadsheetApp.flush();
       if (result.action !== 'read_context') cache.put(cacheKey, JSON.stringify({ signature: envelope.signature, result: result }), 600);
       return vtopicJson_(result);
     } finally { lock.releaseLock(); }
   } catch (error) {
-    var known = ['invalid_request', 'unauthorized', 'busy', 'conflict', 'schema_mismatch'];
+    var known = ['invalid_request', 'unauthorized', 'busy', 'conflict', 'schema_mismatch', 'write_failed_restored', 'write_uncertain'];
     return vtopicJson_({ ok: false, error: known.indexOf(error.message) >= 0 ? error.message : 'internal_error' });
   }
 }
@@ -129,3 +133,4 @@ function vtopicWrite_(request, sheet) {
   });
   return { ok: true, action: request.action, written: written, skipped: skipped };
 }
+

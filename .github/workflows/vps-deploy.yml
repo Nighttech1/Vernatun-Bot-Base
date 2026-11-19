@@ -42,7 +42,7 @@ jobs:
           scp -P 22 "${options[@]}" release.tgz "$SSH_USER@$SSH_HOST:$remote_archive"
           scp -P 22 "${options[@]}" scripts/deploy-bot-safe.sh "$SSH_USER@$SSH_HOST:$remote_script"
           result=0
-          ssh -T -p 22 "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n env VERNATUN_DEPLOY_STAGE_ONLY=0 bash '$remote_script' '$remote_archive' '$GITHUB_SHA'" || result=$?
+          ssh -T -p 22 "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n env VERNATUN_DEPLOY_STAGE_ONLY=1 VERNATUN_SCHEDULE_ASR_SMOKE=1 bash '$remote_script' '$remote_archive' '$GITHUB_SHA'" || result=$?
           mkdir -p evidence
           scp -P 22 "${options[@]}" "$SSH_USER@$SSH_HOST:/home/Infinity/vernatun-deploy-evidence/*" evidence/ || true
           exit "$result"
@@ -58,4 +58,5 @@ jobs:
 # Retry after inspecting the sole CRLF/LF migration difference.
 
 # Verify queue access using the same Node runtime as the deployed bot.
+
 

@@ -101,6 +101,7 @@ import {
 } from "./telegram/forumTopicCommandsConfig.js";
 import { registerForumGateTapHandler, isForumTopicCommandGateEnabled } from "./telegram/forumGateToggle.js";
 import { registerCreatorConversation } from "./organizer/creatorConversation.js";
+import { registerSchedule } from "./modules/schedule/registerSchedule.js";
 
 const telegramProxyAgent = createTelegramProxyAgent(env.telegramProxyUrl);
 const bot = new Telegraf(env.botToken, {
@@ -125,6 +126,8 @@ if (resolveBotCreatorTelegramUserId(env) == null) {
 registerForumGateTapHandler(bot, prisma, env);
 /** Личка для не-Картеля: только /start, «Вступить в семью» и опросы — до tap_* и команд. */
 registerPrivateGuestGate(bot, prisma, env);
+/** Расписание: личный ввод Картеля и голосовые — до остальных режимов захвата. */
+registerSchedule(bot, prisma, env, buildAiKeys(env));
 /** Инлайн-кнопки tap_* — регистрируем рано, чтобы callback доходил до обработчика и всегда получал answerCbQuery (иначе у кнопки «крутится» загрузка). */
 registerCartelTapDispatcher(bot, prisma, env, buildAiKeys(env));
 /** Модуль 3: /start, семья, приглашения, poll_answer — до остальных команд. */
@@ -521,3 +524,4 @@ async function shutdown(signal: string) {
 
 process.once("SIGINT", () => void shutdown("SIGINT"));
 process.once("SIGTERM", () => void shutdown("SIGTERM"));
+

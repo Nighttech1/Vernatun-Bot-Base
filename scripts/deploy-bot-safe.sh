@@ -44,10 +44,16 @@ cd "$stage"
 npm ci --no-audit --no-fund
 npm run build
 ./node_modules/.bin/dotenv -e "$base/.env" -- ./node_modules/.bin/prisma migrate status
+./node_modules/.bin/tsx scripts/schedule-selftest.ts
+node scripts/google-sheets/events-writer-selftest.mjs
+node scripts/google-sheets/topics-writer-selftest.mjs
 ./node_modules/.bin/tsx scripts/vocab-topic-selftest.ts
 for task in vocab-subscription:selftest vocab-subscription-flow:selftest vocab-subscription-independent:selftest vocab-subscription-renderer:selftest organizer-recovery:selftest; do npm run "$task"; done
 node --check scripts/announce-subscription-worker.mjs
 grep -q 'vocab-generation' scripts/announce-subscription-worker.mjs
+if [[ "${VERNATUN_SCHEDULE_ASR_SMOKE:-0}" == "1" ]]; then
+  SCHEDULE_SMOKE_ENV="$base/.env" SCHEDULE_ASR_EVIDENCE_DIR="$work/evidence" /usr/bin/node scripts/schedule-asr-smoke.mjs
+fi
 # Retain only synthetic fixture evidence in the caller's artifact location.
 mkdir -p /home/Infinity/vernatun-deploy-evidence
 cp "$work/evidence/"* /home/Infinity/vernatun-deploy-evidence/
@@ -206,4 +212,5 @@ test "$(cat "$live/.deployed-revision")" = "$revision"
 grep -q 'vocab-generation' /opt/vernatun-announce/worker.mjs
 trap - ERR
 echo "DEPLOYMENT_OK revision=$revision bot_pid=$pid backup=$backup"
+
 
