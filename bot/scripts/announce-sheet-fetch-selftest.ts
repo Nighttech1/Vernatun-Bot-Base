@@ -1,5 +1,7 @@
 import {
   extractSheetNoteFromBrief,
+  selectFutureSheetAnnouncement,
+  evaluateSheetAnnouncementTime,
   FETCH_TIMEOUT_MS,
   fetchAnnouncementFromSheet,
   formatSheetEventPreviewPlain,
@@ -15,7 +17,7 @@ import {
   ensurePostTextMetaBlock,
   stripStandaloneSeparatorLines,
 } from "../src/modules/preflightPoster/generateAnnounce.js";
-import { env } from "../src/env.js";
+
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) {
@@ -94,28 +96,31 @@ assert(
   "HTTP 400 is not retryable",
 );
 
-console.log("--- brief for LLM ---");
-console.log(brief);
-console.log("--- preview ---");
-console.log(preview);
-
-const live = process.argv.includes("--live");
-if (live) {
-  console.log("--- live fetch ---", env.announceSheetWebAppUrl);
-  const r = await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl);
-  if (!r.ok) {
-    console.error("LIVE FAIL:", r.reason, r.detail ?? "");
-    process.exit(1);
-  }
-  console.log("LIVE event:", r.event);
-  console.log("LIVE brief:\n", r.brief);
+const fixedNow = new Date("2026-11-22T10:00:00Z");
+const future = { topic: "Успех без выгорания", date: "2026-11-24", time: "20:00", place: "Зал", note: "  дословно\n" };
+assert(evaluateSheetAnnouncementTime(future, new Date("2026-11-24T17:00:00Z")) === "stale", "exact Moscow boundary stale");
+assert(evaluateSheetAnnouncementTime(future, new Date("2026-11-24T16:59:59Z")) === "future", "before boundary future");
+const rows = [{...future, rowNumber: 8}, {...future, date: "2026-11-28", place: "", rowNumber: 9}];
+const selected = selectFutureSheetAnnouncement(rows, fixedNow);
+assert(selected.ok && selected.event.topic === future.topic && selected.event.note === future.note, "earliest future preserves actual topic and note");
+const missing = selectFutureSheetAnnouncement(rows, new Date("2026-11-24T17:00:00Z"));
+assert(!missing.ok && missing.reason === "missing_fields" && missing.missingFields?.includes("place") === true, "nearest missing place is not skipped");
+if (process.argv.includes("--live")) {
+  const {env} = await import("../src/env.js");
+  const result = await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl, {maxAttempts: 1});
+  console.log("LIVE", result.ok ? { date: result.event.date, time: result.event.time, topic: result.event.topic, placeFilled: Boolean(result.event.place) } : {reason: result.reason});
+  if (!result.ok) process.exitCode = 1;
 } else {
-  const r = await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl);
-  if (r.ok) {
-    console.log("LIVE OK (unexpected without --live flag):", r.event);
-  } else {
-    console.log("live probe (no --live):", r.reason, r.detail ?? "");
-  }
+  const original = globalThis.fetch;
+  let gets = 0, contexts = 0;
+  try {
+    globalThis.fetch = (async () => { gets++; return new Response(JSON.stringify({found:true,event:future})); }) as typeof fetch;
+    const ready = await fetchAnnouncementFromSheet("https://example.invalid/private", {maxAttempts:1,now:()=>fixedNow,readContext:async()=>{contexts++;return rows;}});
+    assert(ready.ok && gets === 1 && contexts === 0, "fresh GET uses no context request");
+    const late = await fetchAnnouncementFromSheet("https://example.invalid/private", {maxAttempts:1,now:()=>new Date("2026-11-24T17:00:00Z"),readContext:async()=>{contexts++;return rows;}});
+    assert(!late.ok && late.reason === "missing_fields" && contexts === 1, "stale GET reads real future rows once");
+    const failed = await fetchAnnouncementFromSheet("https://example.invalid/private", {maxAttempts:1,now:()=>new Date("2026-11-24T17:00:00Z"),readContext:async()=>{throw new Error("private-url");}});
+    assert(!failed.ok && failed.reason === "stale_event" && !failed.detail?.includes("private-url"), "failed fallback cannot reuse past event or leak error");
+  } finally { globalThis.fetch = original; }
 }
-
-console.log("OK announce-sheet-fetch-selftest");
+console.log("OK announce-sheet-fetch-selftest (offline unless --live)");

@@ -1,0 +1,12 @@
+[Unit]
+Description=Check Vernatun active announcement sheet every five minutes
+
+[Timer]
+OnActiveSec=5min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+RandomizedDelaySec=15s
+Unit=vernatun-announcement-sheet-health.service
+
+[Install]
+WantedBy=timers.target

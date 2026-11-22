@@ -1,0 +1,24 @@
+[Unit]
+Description=Vernatun active announcement read-only sheet check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=vernatun-bot
+Group=vernatun-bot
+WorkingDirectory=/opt/vernatun-bot/bot
+ExecStart=/usr/bin/node /opt/vernatun-bot/bot/scripts/announcement-sheet-health.mjs
+TimeoutStartSec=60
+SuccessExitStatus=2
+Restart=no
+StateDirectory=vernatun-bot-sheet-health
+StateDirectoryMode=0750
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+Nice=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=vernatun-sheet-health

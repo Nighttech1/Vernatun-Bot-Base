@@ -44,6 +44,8 @@ cd "$stage"
 npm ci --no-audit --no-fund
 npm run build
 ./node_modules/.bin/dotenv -e "$base/.env" -- ./node_modules/.bin/prisma migrate status
+./node_modules/.bin/tsx scripts/announce-sheet-fetch-selftest.ts
+node scripts/announcement-sheet-health-selftest.mjs
 ./node_modules/.bin/tsx scripts/schedule-selftest.ts
 node scripts/google-sheets/events-writer-selftest.mjs
 VERNATUN_APPS_SCRIPT_BUNDLE=1 node scripts/google-sheets/events-writer-selftest.mjs
@@ -129,6 +131,9 @@ const s=JSON.parse(fs.readFileSync(root+'/worker-status.json','utf8'));
 if(s.busy)throw Error('Worker became busy during staging; restore bot without touching worker');
 for(const sub of ['queue','running'])if(fs.existsSync(root+'/'+sub)&&fs.readdirSync(root+'/'+sub).some(n=>n.endsWith('.json')))throw Error('New generation job appeared; restore bot without touching worker');
 NODE
+worker_needs_update=0
+if ! cmp -s "$stage/scripts/announce-subscription-worker.mjs" /opt/vernatun-announce/worker.mjs; then
+worker_needs_update=1
 worker_stopped=1
 systemctl stop vernatun-announce.service
 node --input-type=module <<'NODE'
@@ -136,6 +141,7 @@ import fs from 'node:fs';
 const root='/var/lib/vernatun-announce';
 for(const sub of ['queue','running'])if(fs.existsSync(root+'/'+sub)&&fs.readdirSync(root+'/'+sub).some(n=>n.endsWith('.json')))throw Error('Worker job detected after stop; leave existing worker code intact');
 NODE
+fi
 # Recover this historical published title only from its retained, matching published result.
 # Future publications carry their authoritative title in metadata directly.
 node --input-type=module <<'NODE'
@@ -167,10 +173,12 @@ printf '[Service]\nSupplementaryGroups=vernatun-announce\n' > "$dropin"
 systemctl daemon-reload
 queue_permissions_changed=1
 chmod 2770 /var/lib/vernatun-announce/queue /var/lib/vernatun-announce/results
+if ((worker_needs_update)); then
 worker_changed=1
 install -m 644 "$live/scripts/announce-subscription-worker.mjs" /opt/vernatun-announce/worker-next.mjs
 mv /opt/vernatun-announce/worker-next.mjs /opt/vernatun-announce/worker.mjs
 systemctl restart vernatun-announce.service
+else echo "WORKER_UNCHANGED_NOT_RESTARTED"; fi
 systemctl start vernatun-bot.service
 pid="$(systemctl show -p MainPID --value vernatun-bot.service)"
 restart_count="$(systemctl show -p NRestarts --value vernatun-bot.service)"
@@ -213,5 +221,6 @@ test "$(cat "$live/.deployed-revision")" = "$revision"
 grep -q 'vocab-generation' /opt/vernatun-announce/worker.mjs
 trap - ERR
 echo "DEPLOYMENT_OK revision=$revision bot_pid=$pid backup=$backup"
+
 
 
