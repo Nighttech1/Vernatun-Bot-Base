@@ -1,0 +1,76 @@
+name: Install read-only meeting health timer
+on:
+  push:
+    branches: [bot-code]
+    paths: [.github/workflows/meeting-sheet-health-install.yml]
+permissions:
+  contents: read
+concurrency:
+  group: vernatun-production-deploy
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Install timer and verify one real GET without restarting bot
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
+          SSH_USER: ${{ vars.VERNATUN_SSH_USER || secrets.VERNATUN_SSH_USER }}
+          SSH_KNOWN_HOSTS: ${{ vars.VERNATUN_SSH_KNOWN_HOSTS || secrets.VERNATUN_SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.VERNATUN_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for setting in SSH_HOST SSH_USER SSH_KNOWN_HOSTS SSH_PRIVATE_KEY; do
+            test -n "${!setting}" || { echo "::error::Missing $setting"; exit 1; }
+          done
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || { echo "::error::Invalid SSH host"; exit 1; }
+          [[ "$SSH_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || { echo "::error::Invalid SSH user"; exit 1; }
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+          ssh -T -p 22 -i "$ssh_dir/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
+            "$SSH_USER@$SSH_HOST" \
+            'echo SSH_AUTH_OK; if [ "$(id -u)" -eq 0 ]; then exec bash -s; elif sudo -n true >/dev/null 2>&1; then exec sudo -n bash -s; else echo PASSWORDLESS_SUDO=FAIL; exec bash -s; fi' <<'REMOTE'
+          set -euo pipefail
+          cd /opt/vernatun-bot/bot
+          test "$(cat .deployed-revision)" = 297e8eec49f7ff6fdf64d8904f5ac74b9c3241b4
+          bot_pid="$(systemctl show -p MainPID --value vernatun-bot.service)"
+          worker_pid="$(systemctl show -p MainPID --value vernatun-announce.service)"
+          systemctl is-active --quiet vernatun-bot.service
+          test -f scripts/announcement-sheet-health.mjs
+          systemd-analyze verify scripts/systemd/vernatun-announcement-sheet-health.service scripts/systemd/vernatun-announcement-sheet-health.timer
+          install -o root -g root -m 644 scripts/systemd/vernatun-announcement-sheet-health.service /etc/systemd/system/
+          install -o root -g root -m 644 scripts/systemd/vernatun-announcement-sheet-health.timer /etc/systemd/system/
+          systemctl daemon-reload
+          systemctl start vernatun-announcement-sheet-health.service
+          systemctl enable --now vernatun-announcement-sheet-health.timer
+          systemctl is-enabled vernatun-announcement-sheet-health.timer
+          systemctl is-active vernatun-announcement-sheet-health.timer
+          test "$(systemctl show -p Result --value vernatun-announcement-sheet-health.service)" = success
+          test "$(systemctl show -p MainPID --value vernatun-bot.service)" = "$bot_pid"
+          test "$(systemctl show -p MainPID --value vernatun-announce.service)" = "$worker_pid"
+          systemctl show vernatun-announcement-sheet-health.timer -p NextElapseUSecMonotonic -p LastTriggerUSec -p ActiveState
+          /usr/bin/node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import {config} from 'dotenv'; config({path:'../.env'});
+          const state=JSON.parse(fs.readFileSync('/var/lib/vernatun-bot-sheet-health/status.json','utf8'));
+          console.log('HEALTH_INITIAL_RESULT',JSON.stringify(state));
+          if(!state.ok||state.event.date!=='24.11.26'||state.event.time!=='20:00'||state.event.topic!=='Успех без выгорания')throw Error('Expected current active meeting mismatch');
+          console.log('TIMER_INSTALLED_BOT_AND_WORKER_PID_UNCHANGED');
+          const {readTopicContext}=await import('./dist/modules/preflightPoster/topicPlanner.js');
+          const {selectFutureSheetAnnouncement}=await import('./dist/modules/preflightPoster/fetchAnnouncementSheet.js');
+          const rows=await readTopicContext();
+          const simulated=selectFutureSheetAnnouncement(rows,new Date('2026-11-24T17:00:00Z'));
+          if(simulated.ok||simulated.reason!=='missing_fields'||!simulated.missingFields?.includes('place'))throw Error('Actual next row must require missing venue at controlled boundary');
+          console.log('ACTUAL_CONTEXT_CONTROLLED_CLOCK_NEXT_VENUE_REQUIRED_OK');
+          NODE
+          REMOTE
+
