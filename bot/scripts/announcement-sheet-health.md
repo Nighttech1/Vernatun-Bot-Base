@@ -3,7 +3,7 @@
 Версия бота: `297e8eec49f7ff6fdf64d8904f5ac74b9c3241b4`.
 
 - Stage: https://github.com/Nighttech1/Vernatun-Bot-Base/actions/runs/45075345480 — TypeScript, offline-тесты чтения/health и регрессии; production не менялся.
-- Production: https://github.com/Nighttech1/Vernatun-Bot-Base/actions/runs/45075558651.
+- Production: https://github.com/Nighttech1/Vernatun-Bot-Base/actions/runs/45075558651 — DEPLOYMENT_OK, bot PID 3405982, NRestarts=0, worker unchanged/not restarted; резервная копия `/var/backups/vernatun-bot/actions-297e8eec49f7ff6fdf64d8904f5ac74b9c3241b4`.\n- Установка таймера: https://github.com/Nighttech1/Vernatun-Bot-Base/actions/runs/45075735451 — systemd verify PASS, enabled/active, реальная начальная GET-проверка ready в 22:05:43 UTC 22 ноября, PID бота и worker не изменились. Реальные строки signed read_context при подставных часах 24 ноября 20:00 МСК дали ожидаемую остановку из-за пустого места ближайшей встречи. На момент записи плановый запуск таймера ещё не наблюдался; начальная oneshot-проверка выполнена вручную installer-ом.
 - Реальный GET до обновления: https://github.com/Nighttech1/Vernatun-Bot-Base/actions/runs/45074365214 — 24.11.26, 20:00, «Успех без выгорания», место заполнено.
 
 `vernatun-announcement-sheet-health.timer` запускает отдельную oneshot-службу через пять минут после предыдущего завершения. Один вызов штатного GET, без повторов, генерации, публикации, записи в таблицу и перезапуска бота. Google может выполнить стандартный HTTP-редирект Apps Script. Таймер не гарантирует пересчёт NOW() в закрытой Google Таблице.
