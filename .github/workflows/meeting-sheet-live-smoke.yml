@@ -1,0 +1,63 @@
+name: Production active meeting GET smoke
+on:
+  push:
+    branches: [bot-code]
+    paths: [.github/workflows/meeting-sheet-live-smoke.yml]
+permissions:
+  contents: read
+concurrency:
+  group: vernatun-meeting-sheet-live-smoke
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify SSH and existing bot prerequisites without deploying
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
+          SSH_USER: ${{ vars.VERNATUN_SSH_USER || secrets.VERNATUN_SSH_USER }}
+          SSH_KNOWN_HOSTS: ${{ vars.VERNATUN_SSH_KNOWN_HOSTS || secrets.VERNATUN_SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.VERNATUN_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for setting in SSH_HOST SSH_USER SSH_KNOWN_HOSTS SSH_PRIVATE_KEY; do
+            test -n "${!setting}" || { echo "::error::Missing $setting"; exit 1; }
+          done
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || { echo "::error::Invalid SSH host"; exit 1; }
+          [[ "$SSH_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || { echo "::error::Invalid SSH user"; exit 1; }
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+          ssh -T -p 22 -i "$ssh_dir/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
+            "$SSH_USER@$SSH_HOST" \
+            'echo SSH_AUTH_OK; if [ "$(id -u)" -eq 0 ]; then exec bash -s; elif sudo -n true >/dev/null 2>&1; then exec sudo -n bash -s; else echo PASSWORDLESS_SUDO=FAIL; exec bash -s; fi' <<'REMOTE'
+          set -euo pipefail
+          fail=0
+          if [ "$(id -u)" -eq 0 ]; then echo ROOT_EXECUTION=OK; else echo ROOT_EXECUTION=FAIL; fail=1; fi
+          check() {
+            local label="$1"
+            shift
+            if "$@" >/dev/null 2>&1; then echo "$label=OK"; else echo "$label=FAIL"; fail=1; fi
+          }
+          cd /opt/vernatun-bot/bot
+          /usr/bin/node --input-type=module <<'NODE'
+          import {env} from './dist/env.js';
+          import {fetchAnnouncementFromSheet} from './dist/modules/preflightPoster/fetchAnnouncementSheet.js';
+          const originalFetch=globalThis.fetch;let calls=0;
+          globalThis.fetch=(...args)=>{if(++calls>1)throw Error('smoke_single_attempt_only');return originalFetch(...args);};
+          const output=console.log;console.log=()=>{};console.warn=()=>{};
+          const result=await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl);
+          console.log=output;
+          const safe=result.ok?{ok:true,date:result.event.date,time:result.event.time,topic:result.event.topic,placeFilled:!!result.event.place}:{ok:false,reason:result.reason};
+          output('PRODUCTION_FETCH_ANNOUNCEMENT_RESULT',JSON.stringify({...safe,logicalGets:Math.min(calls,1)}));
+          if(!result.ok||result.event.date.trim()!=='24.11.26'||result.event.time.trim()!=='20:00'||result.event.topic.trim()!=='Успех без выгорания') {output('ACTIVE_MEETING_EXPECTATION_MISMATCH');process.exitCode=1;}else output('ACTIVE_MEETING_EXPECTATION_OK');
+          NODE
+          REMOTE
