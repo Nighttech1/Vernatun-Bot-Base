@@ -44,7 +44,7 @@ async function handlerCase(name: string, options: ManualMeetingQuestionsOptions,
   return{sent,receipt};
 }
 
-async function queueCase(name:string,failure:Record<string,unknown>) {
+async function queueCase(name:string,failure:Record<string,unknown>, privateHostDraft=false) {
   const queueRoot=path.join(root,name);await fs.mkdir(path.join(queueRoot,"queue"),{recursive:true});await fs.mkdir(path.join(queueRoot,"results"));
   await fs.writeFile(path.join(queueRoot,"worker-status.json"),JSON.stringify({version:1,ready:true,updatedAt:Date.now()}));
   let observedJobId:string|undefined;let writing=false;
@@ -59,9 +59,9 @@ async function queueCase(name:string,failure:Record<string,unknown>) {
     }})().finally(()=>{writing=false;});
   },5);
   try{
-    const result=await discussionModule.generateMeetingDiscussion(topic,`Тема: ${topic}`,{queueRoot,timeoutMs:1500,pollMs:10});
+    const result=await discussionModule.generateMeetingDiscussion(topic,`Тема: ${topic}`,{queueRoot,timeoutMs:1500,pollMs:10,privateHostDraft});
     assert.equal(result.ok,false);
-    return{result:result as {ok:false;error:string;jobId?:string;stage?:string;errorCode?:string},observedJobId};
+    return{result:result as {ok:false;error:string;jobId?:string;stage?:string;errorCode?:string;draft?:{topic:string}},observedJobId};
   }finally{clearInterval(interval);while(writing)await new Promise(resolve=>setTimeout(resolve,5));}
 }
 
@@ -89,6 +89,18 @@ try{
   assert.ok(!/Проверьте тему в таблице|Не удалось прочитать активную тему/u.test(finalStatus),"Review failure must not contradict successful Sheet read");
   assert.ok(/провер|вопрос/iu.test(finalStatus));
   assert.ok(!finalStatus.includes(uuid)&&!finalStatus.includes("DO_NOT_LEAK"));
+  const {answerReview: _review, ...draft} = packet();
+  const failure = {error:"discussion_timeout",stage:"review",privateHostDraft:draft};
+  assert.equal((await queueCase("opted-in", failure, true)).result.draft?.topic, topic);
+  assert.equal((await queueCase("ordinary", failure)).result.draft, undefined);
+  assert.equal((await queueCase("wrong-topic", {...failure,privateHostDraft:{...draft,topic:"Другая тема"}}, true)).result.draft, undefined);
+  const draftRun = await handlerCase("private-draft", {fetchMeeting:sheet, generate:async (_topic, _caption, options) => {
+    assert.equal(options?.privateHostDraft, true);
+    return {ok:false as const, error:"review timeout", stage:"review", draft};
+  }});
+  assert.equal(draftRun.receipt.status, "sent");
+  assert.equal(draftRun.receipt.reviewPassed, false);
+  assert.match(draftRun.sent.map(x=>x.text).join("\n"), /Черновик[\s\S]*20\. /u);
   const failedSheet=await handlerCase("sheet-handler",{fetchMeeting:async()=>({ok:false as const,reason:"network_error"}),generate:async()=>{throw new Error("Model must not run before Sheet success");}});
   assert.equal(failedSheet.receipt.deliveredParts,0);
   assert.ok(/таблиц|тем/iu.test(failedSheet.sent.at(-1)!.text));

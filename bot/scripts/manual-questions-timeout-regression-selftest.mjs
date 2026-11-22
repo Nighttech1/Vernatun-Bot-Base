@@ -77,6 +77,12 @@ try {
   }
   const exceeded=await runCase(six,Array(6).fill(1),{advanceBeyondTotalAt:0});
   await assert.rejects(exceeded.promise,/discussion_timeout/);assert.equal(exceeded.calls.length,1);
+  const privateJob = {...job, privateHostDraft:true};
+  let call = 0;
+  await assert.rejects(generateReviewedDiscussion(privateJob, {bin:"test",env:{}}, root, new AbortController().signal, async () => {
+    const index = call++;
+    return {code:0,stdout:index===0?events(candidate,index):"",stderr:"",timedOut:index===1,cancelled:false,overflow:false};
+  }), e => e.discussionStage==="review" && e.privateHostDraft.topic===topic && e.privateHostDraft.questions.length===20 && !e.privateHostDraft.answerReview);
   const badHash=await runCase([candidate,{...review,questionSha256:'0'.repeat(64)}],[1,1]);
   await assert.rejects(badHash.promise,/discussion_unavailable/);
   console.log('OK manual-questions-timeout-regression: valid100s review and six bounded900s stages, timeout/cancel at each stage fail closed, stale hash rejected and190-pair provenance required; fake clock/model only');

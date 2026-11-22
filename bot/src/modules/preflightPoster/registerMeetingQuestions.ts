@@ -7,7 +7,7 @@ import { resolveBotCreatorTelegramUserId } from "../../admin/cartelAuth.js";
 import { CB_MEETING_QUESTIONS } from "../../help/familyMenu.js";
 import { DATA_DIR } from "../shared/paths.js";
 import { DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL, fetchAnnouncementFromSheet, type FetchAnnouncementSheetResult } from "./fetchAnnouncementSheet.js";
-import { formatMeetingDiscussion, generateMeetingDiscussion } from "./meetingDiscussion.js";
+import { formatMeetingDiscussion, formatPrivateDiscussionDraft, generateMeetingDiscussion } from "./meetingDiscussion.js";
 import type { SubscriptionPhotoOptions } from "./subscriptionPhoto.js";
 
 export type ManualMeetingQuestionsOptions = {
@@ -75,7 +75,7 @@ export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: 
         await bot.telegram.sendMessage(uid, `🗣 Тема из таблицы: ${topic}\nГотовлю 20 коротких вопросов с армянским переводом и проверяю, чтобы вероятные ответы не повторялись. Это может занять несколько минут.`);
         // No note, payment details or publication destinations enter this job.
         phase = "generation";
-        const result = await generate(topic, `Тема: ${topic}`, { ...options.queueOptions, onQueued: async jobId => {
+        const result = await generate(topic, `Тема: ${topic}`, { ...options.queueOptions, privateHostDraft: true, onQueued: async jobId => {
           state.jobId = jobId; state.stage = "unknown";
           await save();
         } });
@@ -83,11 +83,11 @@ export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: 
           if (/^[0-9a-f-]{36}$/i.test(result.jobId ?? "")) state.jobId = result.jobId;
           state.stage = /^(?:candidate|review|repair-[12]|review-after-repair-[12])$/.test(result.stage ?? "") ? result.stage : "unknown";
           state.errorCode = ["discussion_timeout", "discussion_unavailable", "worker_unavailable", "queue_full", "cancelled", "caller_timeout", "invalid_result"].includes(result.errorCode ?? "") ? result.errorCode : "generation_unavailable";
-          throw new Error("reviewed_questions_unavailable");
+          if (!result.draft) throw new Error("reviewed_questions_unavailable");
         }
-        if (!result.ok || result.discussion.topic !== topic) throw new Error("reviewed_questions_unavailable");
-        const parts = formatMeetingDiscussion(result.discussion);
-        state.discussion = result.discussion; state.jobId = result.jobId; state.status = "sending";
+        if (result.ok && result.discussion.topic !== topic) throw new Error("reviewed_questions_unavailable");
+        const parts = result.ok ? formatMeetingDiscussion(result.discussion) : formatPrivateDiscussionDraft(result.draft!, topic);
+        state.discussion = result.ok ? result.discussion : result.draft; state.reviewPassed = result.ok; state.jobId = result.jobId; state.status = "sending";
         await save();
         phase = "delivery";
         for (const part of parts) {
@@ -108,10 +108,10 @@ export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: 
           ? "⚠️ Не удалось прочитать активную тему из таблицы. Попробуйте ещё раз позже."
           : phase === "generation"
             ? /^(?:review|review-after-repair-[12])$/.test(String(state.stage ?? ""))
-              ? "⚠️ Не удалось завершить проверку вопросов на повторяющиеся ответы. Непроверенный список не отправляю. Попробуйте ещё раз позже."
+              ? "⚠️ Не удалось получить список вопросов по этой теме. Попробуйте ещё раз позже."
               : "⚠️ Не удалось подготовить проверенные вопросы. Попробуйте ещё раз позже."
             : Number(state.deliveredParts) > 0
-              ? "⚠️ Не все вопросы удалось доставить. Проверенный результат сохранён; автоматически повторно не отправляю."
+              ? "⚠️ Не все вопросы удалось доставить. Список сохранён; автоматически повторно не отправляю."
               : "⚠️ Не удалось отправить сообщение в личку. Попробуйте ещё раз позже.";
         await bot.telegram.sendMessage(uid, message).catch(() => {});
       }

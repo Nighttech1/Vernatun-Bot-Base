@@ -52,6 +52,8 @@ VERNATUN_APPS_SCRIPT_BUNDLE=1 node scripts/google-sheets/events-writer-selftest.
 node scripts/google-sheets/topics-writer-selftest.mjs
 ./node_modules/.bin/tsx scripts/vocab-topic-selftest.ts
 for task in vocab-subscription:selftest vocab-subscription-flow:selftest vocab-subscription-independent:selftest vocab-subscription-renderer:selftest organizer-recovery:selftest; do npm run "$task"; done
+node scripts/manual-questions-timeout-regression-selftest.mjs
+./node_modules/.bin/tsx scripts/manual-questions-stage-regression-selftest.ts
 node --check scripts/announce-subscription-worker.mjs
 grep -q 'vocab-generation' scripts/announce-subscription-worker.mjs
 if [[ "${VERNATUN_SCHEDULE_ASR_SMOKE:-0}" == "1" ]]; then

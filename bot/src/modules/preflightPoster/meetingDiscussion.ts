@@ -9,14 +9,16 @@ export const DISCUSSION_FORMAT = "ru-hy-v2-answer-reviewed" as const;
 export const DISCUSSION_WORKER_BUDGET_MS = 900_000;
 export const DISCUSSION_WAIT_MS = 960_000;
 export type DiscussionStage = "candidate" | "review" | "repair-1" | "review-after-repair-1" | "repair-2" | "review-after-repair-2" | "unknown";
-export type MeetingDiscussionOptions = SubscriptionPhotoOptions & { onQueued?: (jobId: string) => Promise<void> };
-export type MeetingDiscussionFailure = { ok: false; error: string; jobId?: string; stage?: DiscussionStage; errorCode?: string };
+export type MeetingDiscussionOptions = SubscriptionPhotoOptions & { privateHostDraft?: boolean; onQueued?: (jobId: string) => Promise<void> };
+export type MeetingDiscussionFailure = { ok: false; error: string; jobId?: string; stage?: DiscussionStage; errorCode?: string; draft?: DiscussionDraft };
 export type AnswerReview = { version: 1; status: "passed"; reviewerThreadId: string; checkedPairs: 190; questionSha256: string; repairRounds: 0 | 1 | 2 };
 export type MeetingDiscussion = { format: typeof DISCUSSION_FORMAT; topic: string; questions: { ru: string; hy: string }[]; answerReview: AnswerReview };
 export type DiscussionDeliveryResult = { ok: true; deliveredParts: number } | { ok: false; deliveredParts: number };
 type DiscussionOptions = SubscriptionPhotoOptions & { stateDir?: string };
 
-export function parseMeetingDiscussion(raw: unknown, expectedTopic: string): MeetingDiscussion | null {
+type DiscussionDraft = Omit<MeetingDiscussion, "answerReview">;
+
+function parseDraft(raw: unknown, expectedTopic: string): DiscussionDraft | null {
   if (!raw || typeof raw !== "object") return null;
   const value = raw as { format?: unknown; topic?: unknown; questions?: unknown; answerReview?: Partial<AnswerReview> };
   if (value.format !== DISCUSSION_FORMAT || value.topic !== expectedTopic || !Array.isArray(value.questions) || value.questions.length !== 20) return null;
@@ -27,7 +29,14 @@ export function parseMeetingDiscussion(raw: unknown, expectedTopic: string): Mee
   }
   const normalized = (line: string) => line.normalize("NFKC").toLowerCase().replaceAll("ё", "е").replace(/[^\p{L}\p{N}]/gu, "");
   if (["ru", "hy"].some(language => new Set(questions.map(pair => normalized(pair[language as "ru" | "hy"]))).size !== 20)) return null;
-  const review = value.answerReview;
+  return { format: DISCUSSION_FORMAT, topic: expectedTopic, questions };
+}
+
+export function parseMeetingDiscussion(raw: unknown, expectedTopic: string): MeetingDiscussion | null {
+  const draft = parseDraft(raw, expectedTopic);
+  if (!draft) return null;
+  const questions = draft.questions;
+  const review = (raw as { answerReview?: Partial<AnswerReview> }).answerReview;
   if (!review || review.version !== 1 || review.status !== "passed" || review.checkedPairs !== 190 ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(review.reviewerThreadId ?? "") ||
       ![0, 1, 2].includes(review.repairRounds ?? -1) ||
@@ -71,7 +80,7 @@ export async function generateMeetingDiscussion(
       return fail("Очередь вопросов заполнена.", "queue_full");
     }
     if (options.signal?.aborted) return fail("Подготовка вопросов отменена.", "cancelled");
-    const job = { version: 1, id, kind: "meeting-discussion", format: DISCUSSION_FORMAT, createdAt: Date.now(), topic, caption };
+    const job = { version: 1, id, kind: "meeting-discussion", format: DISCUSSION_FORMAT, createdAt: Date.now(), topic, caption, ...(options.privateHostDraft ? { privateHostDraft: true } : {}) };
     const temporary = path.join(queue, `.${id}.tmp`);
     await fs.writeFile(temporary, JSON.stringify(job), { flag: "wx", mode: 0o660 });
     await fs.rename(temporary, path.join(queue, `${id}.json`));
@@ -93,7 +102,11 @@ export async function generateMeetingDiscussion(
         if (result.ok !== true) {
           const stage: DiscussionStage = typeof result.stage === "string" && /^(?:candidate|review|repair-[12]|review-after-repair-[12])$/.test(result.stage) ? result.stage : "unknown";
           const errorCode = result.error === "discussion_timeout" ? "discussion_timeout" : "discussion_unavailable";
-          return fail(errorCode === "discussion_timeout" ? "Подготовка вопросов заняла слишком много времени." : "Исполнитель не смог подготовить вопросы.", errorCode, stage);
+          const failure = fail(errorCode === "discussion_timeout" ? "Подготовка вопросов заняла слишком много времени." : "Исполнитель не смог подготовить вопросы.", errorCode, stage);
+          if (options.privateHostDraft && stage !== "candidate" && stage !== "unknown") {
+            failure.draft = parseDraft(result.privateHostDraft, topic) ?? undefined;
+          }
+          return failure;
         }
         const discussion = parseMeetingDiscussion(result.discussion, topic);
         if (!discussion) throw new Error("Invalid twenty-question discussion");
@@ -112,11 +125,21 @@ export async function generateMeetingDiscussion(
 export function formatMeetingDiscussion(discussion: MeetingDiscussion): string[] {
   const parsed = parseMeetingDiscussion(discussion, discussion.topic);
   if (!parsed || discussion.topic.length > 500) throw new Error("Invalid bilingual discussion");
+  return formatDiscussionParts(parsed, "");
+}
+
+export function formatPrivateDiscussionDraft(draft: DiscussionDraft, topic: string): string[] {
+  const parsed = parseDraft(draft, topic);
+  if (!parsed) throw new Error("Invalid private discussion draft");
+  return formatDiscussionParts(parsed, "Черновик для ведущего. Возможны похожие ответы или неточности перевода.\n");
+}
+
+function formatDiscussionParts(discussion: DiscussionDraft, prefix: string): string[] {
   const parts: string[] = [];
-  let current = `🗣 20 вопросов для трёхчасовой дискуссии (русский / հայերեն)\nТема: ${discussion.topic}`;
-  for (const [index, pair] of parsed.questions.entries()) {
+  let current = prefix + `🗣 20 вопросов для трёхчасовой дискуссии (русский / հայերեն)\nТема: ${discussion.topic}`;
+  for (const [index, pair] of discussion.questions.entries()) {
     const block = `${index + 1}. ${pair.ru}\n${pair.hy}`;
-    if (current.length + 2 + block.length > 4096) { parts.push(current); current = block; }
+    if (current.length + 2 + block.length > 4096) { parts.push(current); current = prefix + block; }
     else current += `\n\n${block}`;
   }
   if (current) parts.push(current);
