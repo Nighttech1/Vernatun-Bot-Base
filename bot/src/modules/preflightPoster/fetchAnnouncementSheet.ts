@@ -226,6 +226,13 @@ async function fetchAnnouncementFromSheetOnce(url: string, now: () => Date): Pro
       };
     }
 
+    // Missing venue must not hide an expired cached row from the read-only fallback.
+    const rawEvent = parsed && typeof parsed === "object" && (parsed as {found?: unknown}).found === true ? (parsed as {event?: unknown}).event : null;
+    if (rawEvent && typeof rawEvent === "object" && !Array.isArray(rawEvent)) {
+      const raw = rawEvent as Record<string, unknown>;
+      const temporal = {topic: trimField(raw.topic), date: trimField(raw.date), time: trimField(raw.time), place: trimField(raw.place)};
+      if (evaluateSheetAnnouncementTime(temporal, now()) === "stale") return {ok: false, reason: "stale_event", detail: "Google вернул уже прошедшую встречу. Анонс не создан; прошлую тему не использую."};
+    }
     const event = parseSheetAnnouncementResponse(parsed);
     if (!event) {
       if (parsed && typeof parsed === "object" && (parsed as { found?: unknown }).found === false) return { ok: false, reason: "not_found" };
