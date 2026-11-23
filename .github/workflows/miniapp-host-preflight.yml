@@ -67,4 +67,21 @@ jobs:
             safe=re.findall(r"(?:/opt/vernatun-bot/[a-zA-Z0-9_./@-]+|P[0-9]{4}|status=[0-9]+/[A-Z]+)",line)
             print(", ".join(hits), " ".join(safe)[:180])'
           systemctl show vernatun-bot -p NRestarts -p ActiveState -p SubState
+          pid=$(systemctl show vernatun-bot -p MainPID --value)
+          readlink "/proc/$pid/fd/1" || true
+          readlink "/proc/$pid/fd/2" || true
+          python3 - "$pid" <<'PY'
+          import sys,re
+          from pathlib import Path
+          p=Path('/proc')/sys.argv[1]
+          print("Entrypoint:", [s for s in p.joinpath('cmdline').read_text().split('\0') if re.fullmatch(r'[/a-zA-Z0-9_.-]+(?:node|index.js|npm|start|\.sh)',s)])
+          for fd in ('1','2'):
+           f=(p/'fd'/fd).resolve()
+           if not f.is_file(): continue
+           with f.open('rb') as src:
+            src.seek(max(0,f.stat().st_size-100000));tail=src.read().decode(errors='replace')
+           for line in tail.splitlines():
+            hits=re.findall(r'MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|EACCES|Permission denied|PrismaClientInitializationError|Не удалось обновить кнопку|Бот запущен|PostgreSQL: подключение|ReferenceError|SyntaxError|TypeError|Failed to|code=exited|Cannot find module|Cannot find package|Error validating datasource|ERR_REQUIRE_ESM|^Error:',line)
+            if hits: print(*hits,' '.join(re.findall(r'/opt/vernatun-bot/[a-zA-Z0-9_./@-]+|P[0-9]{4}',line))[:160])
+          PY
           REMOTE
