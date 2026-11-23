@@ -18,8 +18,9 @@ const api = async (method, params) => {
   const agent = createTelegramProxyAgent(proxy);
   try {
     return await new Telegram(cfg.BOT_TOKEN, agent ? {agent} : {}).callApi(method, params, {signal:AbortSignal.timeout(20000)});
-  } catch {
-    throw Error("Telegram " + method + " failed using bot connection settings");
+  } catch (error) {
+    const reason = String(error?.response?.description || "").replace(/https?:\/\/\S+/g,"[url]").slice(0,160);
+    throw Error("Telegram " + method + " failed " + reason);
   } finally { agent?.destroy(); }
 };
 async function main() {
@@ -35,6 +36,22 @@ async function main() {
     const u = new URL(cfg.DATABASE_URL);
     const r = spawnSync("pg_dump", ["-Fc", "-f", file], {env:{...process.env, PGHOST:u.hostname, PGPORT:u.port||"5432", PGUSER:decodeURIComponent(u.username), PGPASSWORD:decodeURIComponent(u.password), PGDATABASE:decodeURIComponent(u.pathname.slice(1))}});
     if (r.status !== 0) throw Error("pg_dump failed");
+  } else if (op === "history") {
+    process.env.DATABASE_URL = cfg.DATABASE_URL;
+    const {PrismaClient} = require("/opt/vernatun-bot/bot/node_modules/@prisma/client");
+    const db = new PrismaClient();
+    try {
+      const rows = await db.$queryRaw`SELECT migration_name, finished_at, checksum FROM "_prisma_migrations" WHERE rolled_back_at IS NULL`;
+      const {readdirSync, existsSync} = require("node:fs");
+      const {createHash} = require("node:crypto");
+      const pending = new Set(readdirSync(file).filter(n=>existsSync(file+"/"+n+"/migration.sql")));
+      for (const row of rows) {
+        if (!row.finished_at || !pending.delete(row.migration_name)) throw Error("Unexpected database migration state");
+        if(row.migration_name==="20261123160000_calendar" && row.checksum !== createHash("sha256").update(readFileSync(file+"/"+row.migration_name+"/migration.sql")).digest("hex")) throw Error("Previous calendar migration differs");
+      }
+      if ([...pending].some(n=>n!=="20261123160000_calendar")) throw Error("Unrelated pending migration");
+      console.log("Verified migration history; pending:", pending.size);
+    } finally { await db.$disconnect(); }
   } else if (op === "migrate") {
     const r = spawnSync("/opt/vernatun-bot/bot/node_modules/.bin/prisma", ["migrate","deploy","--schema", file], {env:{...process.env,DATABASE_URL:cfg.DATABASE_URL},stdio:["ignore","pipe","pipe"]});
     if (r.status !== 0) throw Error("Prisma migrate deploy failed " + (String(r.stderr).match(/P\d{4}/)||[""])[0]);
@@ -43,9 +60,11 @@ async function main() {
     writeFileSync(file, JSON.stringify(await api("getChatMenuButton",{})), {mode:0o600});
   } else if (op === "restore-menu") {
     await api("setChatMenuButton",{menu_button:JSON.parse(readFileSync(file,"utf8"))});
+  } else if (op === "configure-menu") {
+    await api("setChatMenuButton",{menu_button:{type:"web_app",text:"Расписание и запись",web_app:{url:expectedUrl}}});
   } else if (op === "verify-menu") {
     const menu = await api("getChatMenuButton",{});
-    if (menu.type !== "web_app" || menu.text !== "Расписание и запись" || menu.web_app?.url !== expectedUrl) throw Error("Menu has not switched");
+    if (menu.type !== "web_app" || menu.text !== "Расписание и запись" || menu.web_app?.url !== expectedUrl) throw Error("Menu has not switched (type=" + menu.type + ")");
     console.log("Telegram menu verified");
   } else if (op === "calendar") {
     process.env.DATABASE_URL = cfg.DATABASE_URL;

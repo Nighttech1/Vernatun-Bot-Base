@@ -35,7 +35,7 @@ def files(base):
 a,b=files(old),files(new)
 assert set(b)-set(a)=={'20261123160000_calendar'} and all(b.get(k)==v for k,v in a.items()), 'Unexpected migration delta'
 PY
-(cd "$live" && ./node_modules/.bin/dotenv -e ../.env -- ./node_modules/.bin/prisma migrate status >/dev/null)
+node "$runtime" history "$work/prisma/migrations"
 cp -a "$site" "$backup/nginx.conf"
 cp -a "$live/.deployed-revision" "$backup/bot-revision"
 node "$runtime" save-menu "$backup/menu.json"
@@ -129,7 +129,12 @@ install -d -m755 "$(dirname "$drop")"
 printf '[Service]\nEnvironment=VERNATUN_MINIAPP_URL=%s\n' "$public" > "$drop"; chmod 644 "$drop"
 systemctl daemon-reload
 systemctl start vernatun-bot
-for i in {1..16}; do if node "$runtime" verify-menu >/dev/null 2>&1; then break; fi; sleep 2; done
+pid=$(systemctl show vernatun-bot -p MainPID --value)
+test "$pid" -gt 1
+node "$runtime" configure-menu
+sleep 5
+test "$(systemctl show vernatun-bot -p MainPID --value)" = "$pid"
+for i in {1..10}; do if node "$runtime" verify-menu >/dev/null 2>&1; then break; fi; sleep 2; done
 systemctl is-active --quiet vernatun-bot
 node "$runtime" verify-menu
 node "$runtime" calendar
