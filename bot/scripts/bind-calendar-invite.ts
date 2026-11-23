@@ -96,6 +96,7 @@ async function main() {
             ticketCode: randomUUID(),
           },
         });
+        await tx.registrationAction.create({ data: { eventId: event.id, action: "book", channel: "bot", createdAt: fields.reservedAt } });
       }
       await tx.event.update({
         where: { id: event.id },

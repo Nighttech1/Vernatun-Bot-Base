@@ -175,11 +175,13 @@ export async function changeBooking(
     if (action === "cancel") {
       if (existing?.attendedAt)
         throw new BookingError("Организатор уже отметил ваше посещение.");
-      if (existing && existing.status !== "cancelled")
+      if (existing && existing.status !== "cancelled") {
         await tx.booking.update({
           where,
           data: { status: "cancelled", cancelledAt: new Date() },
         });
+        await tx.registrationAction.create({ data: { eventId, action: "cancel", channel } });
+      }
       return false;
     }
     if (existing?.status === "confirmed") return true;
@@ -204,6 +206,7 @@ export async function changeBooking(
       update: fields,
       create: { userId, eventId, ticketCode: randomUUID(), ...fields },
     });
+    await tx.registrationAction.create({ data: { eventId, action: "book", channel } });
     return true;
   });
 }

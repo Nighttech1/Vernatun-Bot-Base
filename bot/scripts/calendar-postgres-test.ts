@@ -123,7 +123,9 @@ async function run() {
     assert.match(replies.pop()!, /пришли: 1/);
     ctx.message.text = "/calendar_stats 7";
     await commands.get("calendar_stats")!(ctx);
-    assert.match(replies.pop()!, /Отмечено посещений: 1/);
+    const report = replies.pop()!;
+    assert.match(report, /Отмечено посещений: 1/);
+    assert.match(report, /Подтверждения: 3 · отмены: 2/);
     failed = true;
     assert.equal((await refreshCalendar(db, true, transport)).stale, true);
     assert.equal(

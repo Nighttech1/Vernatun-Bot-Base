@@ -115,6 +115,7 @@ model Event {
 
   department Department @relation(fields: [departmentId], references: [id])
   bookings   Booking[]
+  activity   RegistrationAction[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -455,4 +456,16 @@ model CalendarVisit {
   createdAt DateTime @default(now()) @map("created_at")
   @@index([channel, createdAt])
   @@map("calendar_visits")
+}
+
+model RegistrationAction {
+  id        String @id @default(cuid())
+  eventId   String @map("event_id")
+  event     Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  action    String
+  channel   String
+  createdAt DateTime @default(now()) @map("created_at")
+  @@index([action, createdAt])
+  @@index([eventId, createdAt])
+  @@map("registration_actions")
 }

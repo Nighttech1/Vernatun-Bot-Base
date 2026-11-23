@@ -12,7 +12,7 @@ export async function calendarReport(
   days = 30,
 ) {
   const since = new Date(Date.now() - days * 86400000);
-  const [visits, booked, ig, attendance] = await Promise.all([
+  const [visits, booked, ig, attendance, confirmations, cancellations] = await Promise.all([
     db.calendarVisit.count({
       where: { channel: "ig_bio", createdAt: { gte: since } },
     }),
@@ -31,9 +31,11 @@ export async function calendarReport(
       },
     }),
     db.booking.count({ where: { attendedAt: { gte: since } } }),
+    db.registrationAction.count({ where: { action: "book", createdAt: { gte: since } } }),
+    db.registrationAction.count({ where: { action: "cancel", createdAt: { gte: since } } }),
   ]);
   await ctx.reply(
-    `Афиша за ${days} дн.\nОткрытия ig_bio: ${visits}\nАктивные записи за период: ${booked}, из ig_bio: ${ig}\nОтмечено посещений: ${attendance}\n/calendar_events — список по встречам`,
+    `Афиша за ${days} дн.\nОткрытия ig_bio: ${visits}\nПодтверждения: ${confirmations} · отмены: ${cancellations}\nАктивные записи за период: ${booked}, из ig_bio: ${ig}\nОтмечено посещений: ${attendance}\n/calendar_events — список по встречам`,
   );
 }
 
@@ -90,7 +92,7 @@ export function registerCalendarAdmin(
       return;
     }
     const where = { eventId: e.id, status: "confirmed" as const };
-    const [rows, total, ig, attended] = await Promise.all([
+    const [rows, total, ig, attended, cancelled] = await Promise.all([
       db.booking.findMany({
         where,
         include: { user: true },
@@ -101,6 +103,7 @@ export function registerCalendarAdmin(
       db.booking.count({ where }),
       db.booking.count({ where: { ...where, channel: "ig_bio" } }),
       db.booking.count({ where: { ...where, attendedAt: { not: null } } }),
+      db.booking.count({ where: { eventId: e.id, status: "cancelled" } }),
     ]);
     const lines = rows.map(
       (b) =>
@@ -109,7 +112,7 @@ export function registerCalendarAdmin(
     await ctx.reply(
       [
         e.title,
-        `Записаны: ${total} · из ig_bio: ${ig} · пришли: ${attended}`,
+        `Записаны: ${total} · из ig_bio: ${ig} · пришли: ${attended} · отменили: ${cancelled}`,
         ...lines,
         ...(page * 15 < total ? [`Ещё: /roster ${sourceId} ${page + 1}`] : []),
       ].join("\n"),
