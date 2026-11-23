@@ -1,15 +1,9 @@
 import type { Metadata, Viewport } from "next";
-import { Inter } from "next/font/google";
+
 
 import { TelegramProvider } from "@/lib/telegram/provider";
 
 import "./globals.css";
-
-const inter = Inter({
-  variable: "--font-sans",
-  subsets: ["latin", "cyrillic"],
-  display: "swap",
-});
 
 export const metadata: Metadata = {
   title: "Вернатун",
@@ -29,7 +23,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="ru" className={`dark ${inter.variable} h-full`}>
+    <html lang="ru" className="dark h-full">
       <body className="min-h-dvh bg-[var(--bg)] font-sans text-[var(--ink)] antialiased">
         <TelegramProvider>{children}</TelegramProvider>
       </body>

@@ -1,0 +1,37 @@
+name: Mini App calendar checks
+on:
+  pull_request:
+    branches: [bot-code]
+    paths: ["miniapp/**", "bot/**", ".github/workflows/miniapp-calendar.yml"]
+permissions:
+  contents: read
+jobs:
+  calendar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: calendar
+          POSTGRES_PASSWORD: local_test
+          POSTGRES_DB: calendar_test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://calendar:local_test@127.0.0.1:5432/calendar_test
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci && npx prisma generate && npx tsc --noEmit
+        working-directory: bot
+      - run: npm ci && npm run lint && npm test && npm run build
+        working-directory: miniapp
+      - name: Verify registration and attendance on disposable PostgreSQL
+        working-directory: miniapp
+        run: |
+          npx prisma db push --schema ../bot/prisma/schema.prisma --skip-generate
+          cd ../bot && node --import tsx scripts/calendar-postgres-test.ts

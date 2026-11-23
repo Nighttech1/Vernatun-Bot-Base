@@ -1,3 +1,4 @@
+import { miniAppUrl } from "./modules/calendar/url.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Telegraf } from "telegraf";
@@ -435,6 +436,8 @@ async function main() {
     console.warn("[forum-topic] не удалось прочитать конфиг тем:", e);
   }
 
+  const calendarUrl = miniAppUrl();
+  if (calendarUrl) await bot.telegram.setChatMenuButton({ menuButton: { type: "web_app", text: "Расписание и запись", web_app: { url: calendarUrl } } }).catch(() => console.warn("Не удалось обновить кнопку меню афиши."));
   await bot.telegram.deleteWebhook({ drop_pending_updates: false }).catch((e) => {
     console.warn("deleteWebhook before launch:", e);
   });

@@ -1,0 +1,78 @@
+import { createHash } from "node:crypto";
+import { prisma } from "@/lib/db";
+import { refreshCalendar } from "@/lib/events/calendar";
+import { requireAuth } from "@/lib/telegram/require-auth";
+import { apiError } from "@/lib/api/api-error";
+import { INVITE_PAYMENT_INSTRUCTIONS_TEXT } from "../../../../../bot/src/modules/broadcaster/registerBroadcaster.constants";
+
+export async function GET(request: Request) {
+  const auth = await requireAuth(request);
+  if (!auth) return apiError("UNAUTHORIZED", "Откройте афишу в Telegram.");
+  const channel = auth.initData.startParam === "ig_bio" ? "ig_bio" : "telegram";
+  // One verified launch even when the client refreshes, reorders URL fields or retries.
+  const signature = new URLSearchParams(
+    request.headers.get("authorization")!.slice(4),
+  ).get("hash")!;
+  const key = createHash("sha256").update(signature).digest("hex");
+  await prisma.calendarVisit.createMany({
+    data: [{ key, channel }],
+    skipDuplicates: true,
+  });
+  const sync = await refreshCalendar(prisma);
+  if (!sync.updatedAt)
+    return Response.json(
+      { message: "Расписание временно недоступно." },
+      { status: 503 },
+    );
+  const mine = { userId: auth.user.id, status: "confirmed" as const };
+  const rows = await prisma.event.findMany({
+    where: {
+      sourceId: { not: null },
+      OR: [
+        { startAt: { gte: new Date() }, status: "published" },
+        { bookings: { some: mine } },
+      ],
+    },
+    include: {
+      department: true,
+      bookings: { where: mine, select: { id: true } },
+      _count: { select: { bookings: { where: { status: "confirmed" } } } },
+    },
+    orderBy: [{ startAt: "asc" }, { id: "asc" }],
+  });
+  return Response.json(
+    {
+      ...sync,
+      now: new Date(),
+      events: rows.map((e) => ({
+        id: e.id,
+        title: e.title,
+        kind: e.department.title,
+        startAt: e.startAt,
+        endAt: e.endAt,
+        location: e.location,
+        description: e.description,
+        status: e.status,
+        closed: e.bookingClosed,
+        booked: e.bookings.length > 0,
+        remaining:
+          e.maxCapacity === null
+            ? null
+            : Math.max(0, e.maxCapacity - e._count.bookings),
+        terms:
+          e.feeMode === "transfer"
+            ? INVITE_PAYMENT_INSTRUCTIONS_TEXT
+            : e.feeMode === "venue"
+              ? "Оплата площадке" +
+                (e.price ? " · " + e.price / 100 + " ₽" : "")
+              : e.price === null
+                ? "Стоимость уточняется"
+                : e.price === 0
+                  ? "Бесплатно"
+                  : e.price / 100 + " ₽",
+        transfer: e.feeMode === "transfer",
+      })),
+    },
+    { headers: { "Cache-Control": "private, no-store" } },
+  );
+}

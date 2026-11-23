@@ -35,7 +35,7 @@ export function validateInitData(
 
   const params = new URLSearchParams(raw);
   const hash = params.get("hash");
-  if (!hash) return null;
+  if (!hash || !/^[0-9a-f]{64}$/.test(hash)) return null;
 
   const secretKey = createHmac("sha256", "WebAppData")
     .update(botToken)
@@ -51,12 +51,12 @@ export function validateInitData(
   }
 
   const authDateRaw = params.get("auth_date");
-  if (!authDateRaw) return null;
+  if (!authDateRaw || !/^\d+$/.test(authDateRaw)) return null;
   const authDate = Number.parseInt(authDateRaw, 10);
   if (!Number.isFinite(authDate)) return null;
 
   const now = Math.floor(Date.now() / 1000);
-  if (now - authDate > MAX_AUTH_AGE_SEC) return null;
+  if (authDate > now + 30 || now - authDate > MAX_AUTH_AGE_SEC) return null;
 
   const userRaw = params.get("user");
   if (!userRaw) return null;

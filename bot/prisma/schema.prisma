@@ -103,10 +103,14 @@ model Event {
   startAt       DateTime    @map("start_at")
   endAt         DateTime?   @map("end_at")
   location      String
-  maxCapacity   Int         @map("max_capacity")
-  price         Int         @default(0)
+  maxCapacity   Int?         @map("max_capacity")
+  price         Int?        @default(0)
   description   String      @db.Text
   status        EventStatus @default(draft)
+  sourceId      String?     @unique @map("source_id")
+  bookingClosed Boolean     @default(false) @map("booking_closed")
+  feeMode       String?     @map("fee_mode")
+  broadcastId   String?     @unique @map("broadcast_id")
   coverImageUrl String?     @map("cover_image_url")
 
   department Department @relation(fields: [departmentId], references: [id])
@@ -125,6 +129,9 @@ model Booking {
   userId          String        @map("user_id")
   eventId         String        @map("event_id")
   status          BookingStatus @default(confirmed)
+  channel         String?
+  reservedAt      DateTime @default(now()) @map("reserved_at")
+  attendedAt      DateTime? @map("attended_at")
   ticketCode      String        @unique @map("ticket_code")
   reminderEnabled Boolean       @default(false) @map("reminder_enabled")
   reminderSent    Boolean       @default(false) @map("reminder_sent")
@@ -433,4 +440,19 @@ model LessonAnnouncePublishSlots {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   @@map("lesson_announce_publish_slots")
+}
+
+model CalendarSync {
+  id        Int @id
+  revision  String
+  updatedAt DateTime @map("updated_at")
+  @@map("calendar_sync")
+}
+
+model CalendarVisit {
+  key       String @id
+  channel   String
+  createdAt DateTime @default(now()) @map("created_at")
+  @@index([channel, createdAt])
+  @@map("calendar_visits")
 }
