@@ -1,3 +1,4 @@
+BEGIN;
 ALTER TABLE events ADD COLUMN source_id text UNIQUE, ADD COLUMN broadcast_id text UNIQUE,
   ADD COLUMN booking_closed boolean NOT NULL DEFAULT false, ADD COLUMN fee_mode text,
   ALTER COLUMN max_capacity DROP NOT NULL, ALTER COLUMN price DROP NOT NULL;
@@ -14,3 +15,4 @@ CREATE TABLE registration_actions (
 );
 CREATE INDEX registration_actions_action_created_at_idx ON registration_actions(action, created_at);
 CREATE INDEX registration_actions_event_id_created_at_idx ON registration_actions(event_id, created_at);
+COMMIT;

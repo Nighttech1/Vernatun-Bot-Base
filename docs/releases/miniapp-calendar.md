@@ -45,17 +45,17 @@
 
 1. В отдельном каталоге релиза получить bot-code с принятой доработкой. Снять резервную копию базы и сохранить прежний релиз бота и настройки меню. Для приложения нужны серверные DATABASE_URL и BOT_TOKEN того же бота. Не помещать их в NEXT_PUBLIC_* или браузер.
 2. Установить зависимости и собрать bot и miniapp на Node 22. Для бота — npm ci, npx prisma generate, npm run build. Для Mini App — npm ci и NEXT_PUBLIC_BASE_PATH=/club-app npm run build. Задать такой же NEXT_PUBLIC_BASE_PATH при старте. После резервной копии применить миграции из каталога bot штатным npx prisma migrate deploy. Не запускать seed на боевой базе.
-3. Запустить Mini App под отдельной непривилегированной службой с автоперезапуском. Рабочий каталог miniapp, команда npm run start -- -H 127.0.0.1 -p 3217. В HTTPS-виртуальном хосте клуба проксировать /club-app и /club-app/ на http://127.0.0.1:3217 с сохранением пути. Протестировать конфигурацию перед reload. Проверить снаружи /club-app/api/health (200), /club-app/api/calendar без Telegram (401), загрузку JS/CSS и доступ VPS к /api/lounge/calendar.
+3. Запустить Mini App под отдельной непривилегированной службой с автоперезапуском. Рабочий каталог miniapp, команда npm run start -- -H 127.0.0.1 -p 91. В HTTPS-виртуальном хосте клуба проксировать /club-app и /club-app/ на http://127.0.0.1:91 с сохранением пути. Протестировать конфигурацию перед reload. Проверить снаружи /club-app/api/health (200), /club-app/api/calendar без Telegram (401), загрузку JS/CSS и доступ VPS к /api/lounge/calendar.
 4. После проверки маршрута установить VERNATUN_MINIAPP_URL=https://vernatunspeakclub.com/club-app для новой версии бота и включить её. Бот зарегистрирует кнопку меню при запуске. До объявления настроить условия и привязать существующую рассылку, если на мероприятие уже принимались записи.
 5. Владелец в @BotFather открывает /mybots → @vernatunbot → Bot Settings → Configure Mini App → Enable Mini App и указывает проверенный HTTPS-адрес. Кнопка меню в боте настраивается отдельно от Main Mini App.
 6. Открыть https://t.me/vernatunbot?startapp=ig_bio из встроенного браузера Instagram на iOS и Android. На каждом телефоне проверить первый вход, повторный вход, отмену, затем вход через чат. При временной недоступности Telegram доступна страница t.me. Для проверки записи и посещения на телефонах использовать тестового бота с отдельной БД, для финальной боевой проверки — согласованного участника и реальную встречу. Проверить фактическую запись у организатора перед размещением ссылки в шапке.
 
 ### Команды для VPS
 
-Пример для Node.js 22, systemd и Nginx, который принимает HTTPS на этом же VPS. Предполагаемый каталог отдельного релиза — `/opt/vernatun-miniapp/current`. В нём должны лежать соседние каталоги `bot/` и `miniapp/` из одного коммита принятого PR. Проверьте, что домен обслуживает этот Nginx, а порт свободен.
+Основной выпуск выполняет GitHub Actions через `.github/workflows/miniapp-production.yml`. Он собирает standalone-версию в CI, сохраняет резервную копию базы и прежней кнопки, применяет миграцию, запускает веб-службу с DynamicUser и проверяет HTTPS и меню бота. Ниже приведён ручной вариант для Node.js 22, systemd и Nginx на том же VPS. Предполагаемый каталог отдельного релиза — `/opt/vernatun-miniapp/current`. В нём должны лежать соседние каталоги `bot/` и `miniapp/` из одного коммита принятого PR. Проверьте, что домен обслуживает этот Nginx, а порт свободен.
 
 ```bash
-ss -ltn 'sport = :3217'
+ss -ltn 'sport = :91'
 cd /opt/vernatun-miniapp/current
 (cd bot && npm ci && npm run build)
 (cd miniapp && npm ci && NEXT_PUBLIC_BASE_PATH=/club-app npm run build)
@@ -74,7 +74,9 @@ WorkingDirectory=/opt/vernatun-miniapp/current/miniapp
 EnvironmentFile=/etc/vernatun-miniapp.env
 Environment=NODE_ENV=production
 Environment=NEXT_PUBLIC_BASE_PATH=/club-app
-ExecStart=/usr/bin/npm run start -- -H 127.0.0.1 -p 3217
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+ExecStart=/usr/bin/npm run start -- -H 127.0.0.1 -p 91
 Restart=on-failure
 RestartSec=3
 
@@ -86,12 +88,12 @@ WantedBy=multi-user.target
 
 ```nginx
 location = /club-app {
-    proxy_pass http://127.0.0.1:3217;
+    proxy_pass http://127.0.0.1:91;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 location ^~ /club-app/ {
-    proxy_pass http://127.0.0.1:3217;
+    proxy_pass http://127.0.0.1:91;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
@@ -100,7 +102,7 @@ location ^~ /club-app/ {
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl enable --now vernatun-miniapp
-curl -fsS http://127.0.0.1:3217/club-app/api/health
+curl -fsS http://127.0.0.1:91/club-app/api/health
 sudo nginx -t && sudo systemctl reload nginx
 curl -fsS https://vernatunspeakclub.com/club-app/api/health
 curl -s -o /dev/null -w '%{http_code}\n' https://vernatunspeakclub.com/club-app/api/calendar
