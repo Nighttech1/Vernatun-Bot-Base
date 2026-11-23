@@ -1,12 +1,12 @@
 // Run only against an isolated disposable calendar_test database.
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
-import { registerCalendarAdmin } from "../src/modules/calendar/organizer";
+import { randomUUID } from "node:crypto";
+import { upcomingGuestLists, registerCalendarAdmin } from "../src/modules/calendar/organizer";
 import type { EnvShape } from "../src/env";
 import { PrismaClient } from "@prisma/client";
 import {
   changeBooking,
-  refreshCalendar,
+  refreshCalendar, sheetSnapshot, parseSnapshot,
 } from "../src/modules/calendar/service";
 
 async function run() {
@@ -33,16 +33,21 @@ async function run() {
     failed = false;
   const transport = async () => {
     if (failed) throw Error("Source unavailable");
-    return Response.json({
-      ok: true,
-      source: "google_sheets",
-      timezone: "Europe/Moscow",
-      updatedAt: new Date().toISOString(),
-      revision: createHash("sha256").update(JSON.stringify(rows)).digest("hex"),
-      events: rows,
-    });
+    const header = "Дата,Время,Тип мероприятия,Описание,Название,Место,Ссылка,Статус,Изображение,_ID";
+    const csv = rows.map(e => [e.date, e.startTime, e.kind, e.description, e.title, e.location, "", "", "", e.id].join(","));
+    return new Response([header, ...csv].join("\n"));
+
   };
   try {
+    const header = "Дата,Время,Тип мероприятия,Описание,Название,Место,Ссылка,Статус,Изображение,_ID";
+    const parse = (lines: string[]) => parseSnapshot(sheetSnapshot([",,,,,,,,,", header, ...lines].join("\r\n"), new Date().toISOString())).events;
+    const first = parse(["28.11.26,18-00,Воллейбол,,,,,,,"])[0];
+    const edited = parse(['28.11.26,18:00,Воллейбол,"Описание, с запятой\nи новой строкой",Матч,Зал,https://example.com,,,,'])[0];
+    assert.equal(first.kind, "volleyball");
+    assert.equal(first.id, edited.id);
+    assert.equal(edited.title, "Матч");
+    assert.ok(edited.description.includes("\nи новой строкой"));
+    assert.equal(parse(["28.11.26,18-00,Воллейбол,,,,,Черновик,,"]).length, 0);
     assert.equal((await refreshCalendar(db, true, transport)).stale, false);
     const e = await db.event.update({
       where: { sourceId: seed },
@@ -126,6 +131,19 @@ async function run() {
     const report = replies.pop()!;
     assert.match(report, /Отмечено посещений: 1/);
     assert.match(report, /Подтверждения: 3 · отмены: 2/);
+    const laterId = randomUUID();
+    rows.push({ ...fixture, id: laterId, title: "Субботний волейбол", startTime: "23:00" });
+    await refreshCalendar(db, true, transport);
+    const later = await db.event.findUniqueOrThrow({ where: { sourceId: laterId } });
+    assert.doesNotMatch((await upcomingGuestLists(db)).join("\n"), /Субботний волейбол/);
+    await changeBooking(db, later.id, other.id, "book", "ig_bio");
+    let guests = (await upcomingGuestLists(db)).join("\n");
+    assert.match(guests, /Тестовая встреча/);
+    assert.ok(guests.includes(String(winner.tgId)));
+    assert.ok(guests.includes("Субботний волейбол\nЗаписаны: 1\n1. " + other.tgId));
+    await changeBooking(db, later.id, other.id, "cancel", "telegram");
+    guests = (await upcomingGuestLists(db)).join("\n");
+    assert.doesNotMatch(guests, /Субботний волейбол/);
     failed = true;
     assert.equal((await refreshCalendar(db, true, transport)).stale, true);
     assert.equal(

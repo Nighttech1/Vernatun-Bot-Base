@@ -1,0 +1,68 @@
+name: Deploy schedule and guest lists
+on:
+  push:
+    branches: [bot-code]
+    paths: [.github/workflows/calendar-refresh.yml]
+permissions:
+  contents: read
+concurrency:
+  group: vernatun-production-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: vern
+          POSTGRES_DB: calendar_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["127.0.0.1:5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build deployable app and bot changes
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+          DATABASE_URL: postgresql://vern@127.0.0.1:5432/calendar_test
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: bash scripts/calendar-refresh/build.sh
+      - name: Deploy schedule and verify live sync
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
+          SSH_USER: ${{ vars.VERNATUN_SSH_USER || secrets.VERNATUN_SSH_USER }}
+          SSH_KNOWN_HOSTS: ${{ vars.VERNATUN_SSH_KNOWN_HOSTS || secrets.VERNATUN_SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.VERNATUN_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ ]]
+          [[ "$SSH_USER" == Infinity ]]
+          test -n "$SSH_PRIVATE_KEY"
+          test -n "$SSH_KNOWN_HOSTS"
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+          options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
+          remote_dir=$(ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" 'mktemp -d /home/Infinity/miniapp-release-XXXXXXXX')
+          [[ "$remote_dir" =~ ^/home/Infinity/miniapp-release-[a-zA-Z0-9]+$ ]]
+          scp "${options[@]}" miniapp-release.tgz scripts/calendar-refresh/deploy.sh "$SSH_USER@$SSH_HOST:$remote_dir/"
+          result=0
+          ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash '$remote_dir/deploy.sh' '$remote_dir/miniapp-release.tgz' '$GITHUB_SHA' '${{ github.event.before }}'" || result=$?
+          ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "rm -rf -- '$remote_dir'"
+          exit "$result"
+      - name: Verify from outside the VPS
+        run: |
+          curl -fsS --retry 3 https://vernatunspeakclub.com/club-app/api/health | jq -e '.ok == true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' https://vernatunspeakclub.com/club-app/api/calendar)" = 401

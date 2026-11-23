@@ -86,7 +86,7 @@ function MeetingPhoto({ event }: { event: Meeting }) {
 }
 
 function Description({ text }: { text: string }) {
-  const parts = text.split(/(https:\/\/t\.me\/[^\s<>"«»]+)/gi);
+  const parts = text.split(/(https:\/\/[^\s<>"«»]+)/gi);
   return (
     <p className="description">
       {parts.map((part, i) => {

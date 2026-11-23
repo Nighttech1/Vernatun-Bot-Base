@@ -1,8 +1,69 @@
-// Shared by the private bot and the Mini App. Only the public calendar projection is read.
+// Shared by the private bot and the Mini App. Both read the same schedule tab.
 import { createHash, randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 
-const FEED = "https://vernatunspeakclub.com/api/lounge/calendar";
+
+const scheduleSheet = "https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/export?format=csv&gid=711315998";
+const headers = ["Дата", "Время", "Тип мероприятия", "Описание", "Название", "Место", "Ссылка", "Статус", "Изображение", "_ID"];
+const sheetKinds = new Map([
+  ["разговорный клуб", "talk"], ["разговорный", "talk"], ["танцы", "dance"],
+  ["волейбол", "volleyball"], ["воллейбол", "volleyball"], ["настольные игры", "tablegames"],
+]);
+
+function slotId(date: string, start: string, kind: string) {
+  return "slot-" + createHash("sha256").update([date, start, kind].join("|")).digest("hex").slice(0, 24);
+}
+
+// Sheets quotes descriptions containing commas, quotes and paragraph breaks.
+function csvRows(csv: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [], cell = "", quoted = false;
+  for (let i = 0; i < csv.length; i++) {
+    const ch = csv[i];
+    if (ch === '"') {
+      if (quoted && csv[i + 1] === '"') { cell += '"'; i++; }
+      else quoted = !quoted;
+    } else if (!quoted && ch === ",") {
+      row.push(cell.trim()); cell = "";
+    } else if (!quoted && (ch === "\n" || ch === "\r")) {
+      if (ch === "\r" && csv[i + 1] === "\n") i++;
+      row.push(cell.trim()); rows.push(row); row = []; cell = "";
+    } else cell += ch;
+  }
+  if (quoted) throw Error("Incomplete schedule CSV");
+  if (cell || row.length) rows.push([...row, cell.trim()]);
+  return rows;
+}
+
+export function sheetSnapshot(csv: string, updatedAt: string) {
+  if (Buffer.byteLength(csv) > 2_000_000) throw Error("Schedule too large");
+  const rows = csvRows(csv.replace(/^\uFEFF/, ""));
+  if (rows[0]?.every(cell => !cell)) rows.shift();
+  const header = rows.shift();
+  if (!header || !headers.every((name, i) => header[i] === name)) throw Error("Invalid schedule headers");
+  const events = [];
+  for (const row of rows) {
+    const [rawDate, clock, type, description, title, location, url, status, image, explicitId] = row;
+    if (!type || (status && status.toLowerCase() !== "опубликовано")) continue;
+    const dateParts = /^(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})$/.exec(rawDate);
+    const date = dateParts
+      ? [dateParts[3].length === 2 ? "20" + dateParts[3] : dateParts[3], dateParts[2].padStart(2, "0"), dateParts[1].padStart(2, "0")].join("-")
+      : rawDate;
+    const timestamp = Date.parse(date + "T00:00:00Z");
+    if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== date) continue;
+    const time = /^([01]?\d|2[0-3])[:.-]([0-5]\d)(?::00)?(?:\s*[–—-]\s*([01]?\d|2[0-3])[:.-]([0-5]\d))?$/.exec(clock);
+    if (!time) continue;
+    const startTime = time[1].padStart(2, "0") + ":" + time[2];
+    const endTime = time[3] ? time[3].padStart(2, "0") + ":" + time[4] : "";
+    if (endTime && endTime < startTime) continue;
+    const kind = sheetKinds.get(type.toLowerCase()) || type;
+    const id = explicitId || slotId(date, startTime, kind);
+    const details = [description, /^https:\/\/[^\s]+$/i.test(url || "") ? url : ""].filter(Boolean).join("\n");
+    events.push({ id, date, startTime, endTime, kind, title: title || type, location: location || "", description: details, image, timezone: "Europe/Moscow" });
+  }
+  return { ok: true, source: "google_sheets", timezone: "Europe/Moscow", updatedAt, revision: createHash("sha256").update(csv).digest("hex"), events };
+}
+
 const kinds: Record<string, [string, string]> = {
   talk: ["conversation", "Разговорный клуб"],
   dance: ["dance", "Танцы"],
@@ -74,7 +135,7 @@ function coverUrl(value?: string) {
   if (typeof value !== "string" || !value.trim()) return null;
   try {
     const url = value.startsWith("/images/")
-      ? new URL(value, FEED)
+      ? new URL(value, "https://vernatunspeakclub.com")
       : new URL(value);
     return url.protocol === "https:" && !url.username && !url.password
       ? url.href
@@ -93,11 +154,13 @@ export async function refreshCalendar(
   if (!force && last && Date.now() - last.updatedAt.getTime() < 60000)
     return { updatedAt: last.updatedAt, stale: false };
   try {
-    const res = await transport(FEED, { signal: AbortSignal.timeout(8000) });
+    const requestedAt = new Date().toISOString();
+    const options = { cache: "no-store" as const, signal: AbortSignal.timeout(12000) };
+    const res = await transport(scheduleSheet, options);
     if (!res.ok) throw new Error("Calendar unavailable");
-    const snap = parseSnapshot(await res.json());
+    const snap = parseSnapshot(sheetSnapshot(await res.text(), requestedAt));
     const stamp = new Date(snap.updatedAt);
-    const revision = "covers-v1:" + snap.revision;
+    const revision = "schedule-v1:" + snap.revision;
     const updatedAt = await db.$transaction(
       async (tx) => {
         // Serialize full snapshots, including the first empty one, across all instances.
@@ -105,7 +168,16 @@ export async function refreshCalendar(
         const current = await tx.calendarSync.findUnique({ where: { id: 1 } });
         if (current && current.updatedAt >= stamp) return current.updatedAt;
         if (current?.revision !== revision) {
+          const sourceIds = new Set(snap.events.map(e => e.id));
           for (const e of snap.events) {
+            // Adding a permanent _ID to an existing time slot must retain its bookings.
+            const previousId = slotId(e.date, e.startTime, e.kind);
+            if (previousId !== e.id && !sourceIds.has(previousId)) {
+              const existing = await tx.event.findUnique({ where: { sourceId: e.id }, select: { id: true } });
+              if (!existing) await tx.event.updateMany({
+                where: { sourceId: previousId, status: "published" }, data: { sourceId: e.id },
+              });
+            }
             const [slug, title] = Object.hasOwn(kinds, e.kind)
               ? kinds[e.kind]!
               : [

@@ -4,7 +4,34 @@ import type { EnvShape } from "../../env.js";
 import { isBroadcasterAdmin } from "../broadcaster/broadcasterAdmin.js";
 import { refreshCalendar } from "./service.js";
 
+import { packInviteStatsMessages } from "../broadcaster/inviteStatsReport.js";
+
 export const nextInvite = new Map<number, string>();
+
+export async function upcomingGuestLists(db: PrismaClient, now = new Date()) {
+  const meetings = await db.event.findMany({
+    where: { sourceId: { not: null }, status: "published", startAt: { gt: now } },
+    orderBy: [{ startAt: "asc" }, { id: "asc" }],
+    select: {
+      startAt: true, title: true,
+      bookings: {
+        where: { status: "confirmed" },
+        orderBy: [{ reservedAt: "asc" }, { id: "asc" }],
+        select: { channel: true, user: { select: { tgId: true, displayName: true, username: true } } },
+      },
+    },
+  });
+  const blocks = meetings.flatMap((meeting, index) => {
+    if (index > 0 && !meeting.bookings.some(b => b.channel === "telegram" || b.channel === "ig_bio")) return [];
+    const date = meeting.startAt.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", dateStyle: "short", timeStyle: "short" });
+    const names = meeting.bookings.map(({ user }, i) => {
+      const handle = user.username ? "@" + user.username : "";
+      return (i + 1) + ". " + ([user.displayName, handle].filter(Boolean).join(" · ") || String(user.tgId));
+    });
+    return [[date + " МСК · " + meeting.title, "Записаны: " + names.length, ...names].join("\n")];
+  });
+  return packInviteStatsMessages(["Запись на предстоящие встречи", ...(blocks.length ? blocks : ["В расписании пока нет будущих встреч."])]);
+}
 
 export async function calendarReport(
   ctx: Context,

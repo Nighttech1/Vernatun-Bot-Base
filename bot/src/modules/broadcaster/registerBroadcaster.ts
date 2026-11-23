@@ -1,4 +1,4 @@
-import { calendarReport, nextInvite, registerCalendarAdmin } from "../calendar/organizer.js";
+import { upcomingGuestLists, calendarReport, nextInvite, registerCalendarAdmin } from "../calendar/organizer.js";
 import { miniAppUrl } from "../calendar/url.js";
 import { BookingError, changeBooking, refreshCalendar } from "../calendar/service.js";
 import { prisma as calendarDb } from "../../db.js";
@@ -279,7 +279,16 @@ export async function sendInviteStatsReply(
       }
     }
 
-    if (miniAppUrl()) await calendarReport(ctx, calendarDb).catch(() => ctx.reply("Отчёт афиши временно недоступен."));
+    if (miniAppUrl()) {
+      try {
+        const sync = await refreshCalendar(calendarDb);
+        if (sync.stale) await ctx.reply("Расписание временно недоступно. Списки по сохранённым встречам.");
+        for (const part of await upcomingGuestLists(calendarDb)) await ctx.reply(part);
+      } catch {
+        await ctx.reply("Списки записавшихся временно недоступны.");
+      }
+      await calendarReport(ctx, calendarDb).catch(() => ctx.reply("Отчёт афиши временно недоступен."));
+    }
     const parts = await buildInviteStatsMessages({
       title,
       familyHeader,
