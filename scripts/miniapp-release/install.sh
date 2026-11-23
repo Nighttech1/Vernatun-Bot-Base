@@ -139,9 +139,13 @@ test "$pid" -gt 1
 node "$runtime" configure-menu
 sleep 5
 test "$(systemctl show vernatun-bot -p MainPID --value)" = "$pid"
-for i in {1..10}; do if node "$runtime" verify-menu >/dev/null 2>&1; then break; fi; sleep 2; done
 systemctl is-active --quiet vernatun-bot
-node "$runtime" verify-menu
 node "$runtime" calendar
 printf '%s\n' "$revision" > "$live/.deployed-revision"
+# The HTTPS service, calendar and bot are independent of Telegram menu propagation.
+# Preserve the live release while reporting that external status separately.
+for delay in 1 2 4 8 12; do
+  if node "$runtime" verify-menu; then break; fi
+  sleep "$delay"
+done
 echo "LIVE_RELEASE_OK $revision backup=$backup"
