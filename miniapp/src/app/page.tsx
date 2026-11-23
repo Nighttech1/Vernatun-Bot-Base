@@ -2,12 +2,17 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { retrieveRawInitData } from "@telegram-apps/sdk-react";
+import Image from "next/image";
+import { ChevronLeft, ChevronRight, Check } from "lucide-react";
 import "./schedule.css";
 
 type Meeting = {
   id: string;
   title: string;
   kind: string;
+  kindSlug: string;
+  cover: string | null;
+  fee: string;
   startAt: string;
   endAt: string | null;
   location: string;
@@ -51,6 +56,62 @@ const clock = (date: string) =>
 const timeRange = (e: Meeting) =>
   clock(e.startAt) + (e.endAt ? "–" + clock(e.endAt) : "");
 const chat = "https://t.me/vernatunbot?start=schedule";
+
+const coverKinds = new Set([
+  "conversation",
+  "dance",
+  "volleyball",
+  "tablegames",
+]);
+
+function MeetingPhoto({ event }: { event: Meeting }) {
+  const fallback = coverKinds.has(event.kindSlug)
+    ? base + "/club/" + event.kindSlug + ".webp"
+    : null;
+  const [failed, setFailed] = useState<string[]>([]);
+  const src = [event.cover, fallback].find(
+    (url) => url && !failed.includes(url),
+  );
+  return src ? (
+    <Image
+      unoptimized
+      className="cover"
+      width={800}
+      height={450}
+      src={src}
+      alt={event.cover === src ? event.title : event.kind}
+      onError={() => setFailed((prev) => [...prev, src])}
+    />
+  ) : null;
+}
+
+function Description({ text }: { text: string }) {
+  const parts = text.split(/(https:\/\/t\.me\/[^\s<>"«»]+)/gi);
+  return (
+    <p className="description">
+      {parts.map((part, i) => {
+        if (i % 2 === 0) return part;
+        const href = part.replace(/[.,!?;:)\]]+$/, "");
+        return (
+          <span key={i}>
+            <a href={href} target="_blank" rel="noopener noreferrer">
+              {href}
+            </a>
+            {part.slice(href.length)}
+          </span>
+        );
+      })}
+    </p>
+  );
+}
+
+function bookingLabel(e: Meeting) {
+  if (e.status === "cancelled") return "Встреча отменена";
+  if (e.booked) return "Вы записаны";
+  if (e.closed) return "Запись закрыта";
+  if (e.remaining === 0) return "Мест нет";
+  return e.remaining === null ? null : "Свободно мест: " + e.remaining;
+}
 
 export default function Home() {
   const [calendar, setCalendar] = useState<Calendar | null>(null);
@@ -141,7 +202,7 @@ export default function Home() {
             ),
           },
       );
-      setNotice(data.booked ? "Вы записаны" : "Запись отменена");
+      setNotice(data.booked ? "" : "Запись отменена");
     } catch (err) {
       setNotice(
         err instanceof Error
@@ -178,11 +239,17 @@ export default function Home() {
   return (
     <main className="agenda">
       <header className="mast">
-        <span className="mark" aria-hidden>
-          Վ
-        </span>
-        <strong>Вернатун</strong>
-        <span>Армянский клуб · Москва</span>
+        <Image
+          src={base + "/club/emblem.webp"}
+          width={52}
+          height={52}
+          unoptimized
+          alt=""
+        />
+        <div className="brand">
+          <strong>Вернатун</strong>
+          <span>Армянский разговорный клуб</span>
+        </div>
       </header>
       <nav aria-label="Разделы">
         <button aria-pressed={!mine} onClick={() => switchTab(false)}>
@@ -238,22 +305,18 @@ export default function Home() {
                       setNotice("");
                     }}
                   >
-                    ← К списку
+                    <ChevronLeft size={18} aria-hidden />{" "}
+                    {mine ? "К моим записям" : "К афише"}
                   </button>
                   {event ? (
                     <>
                       <p className="category">{event.kind}</p>
                       <h1>{event.title}</h1>
+                      <MeetingPhoto key={event.id} event={event} />
+                      {event.description && (
+                        <Description text={event.description} />
+                      )}
                       <dl>
-                        <dt>Когда</dt>
-                        <dd>
-                          {format(event.startAt, {
-                            weekday: "long",
-                            day: "numeric",
-                            month: "long",
-                          })}{" "}
-                          · {timeRange(event)} МСК
-                        </dd>
                         <dt>Где</dt>
                         <dd>{event.location || "Место уточняется"}</dd>
                         <dt>Участие</dt>
@@ -264,12 +327,20 @@ export default function Home() {
                             <dd>{event.remaining}</dd>
                           </>
                         )}
+                        <dt>Когда</dt>
+                        <dd>
+                          {format(event.startAt, {
+                            weekday: "long",
+                            day: "numeric",
+                            month: "long",
+                          })}{" "}
+                          · <strong>{timeRange(event)} МСК</strong>
+                        </dd>
                       </dl>
-                      {event.description && (
-                        <p className="description">{event.description}</p>
-                      )}
                       {event.booked && event.status === "published" && (
-                        <p className="confirmed">✓ Вы записаны</p>
+                        <p className="confirmed" role="status">
+                          <Check size={19} aria-hidden /> Вы записаны
+                        </p>
                       )}
                       {inactive ? (
                         <p>
@@ -330,8 +401,16 @@ export default function Home() {
                     <>
                       <p className="zone">Время московское</p>
                       <ul>
-                        {filtered.map((e) => (
+                        {filtered.map((e, index) => (
                           <li key={e.id}>
+                            {mine &&
+                              (!index ||
+                                monthKey(filtered[index - 1].startAt) !==
+                                  monthKey(e.startAt)) && (
+                                <h2 className="booked-month">
+                                  {monthName(monthKey(e.startAt))}
+                                </h2>
+                              )}
                             <button
                               className="meeting"
                               onClick={() => {
@@ -339,36 +418,43 @@ export default function Home() {
                                 setNotice("");
                               }}
                             >
-                              <span className="date">
-                                <b>{format(e.startAt, { day: "numeric" })}</b>
-                                <small>
-                                  {format(e.startAt, { month: "short" })}
-                                </small>
-                              </span>
+                              <time
+                                className="date"
+                                dateTime={e.startAt}
+                                aria-label={format(e.startAt, {
+                                  day: "numeric",
+                                  month: "long",
+                                })}
+                              >
+                                {format(e.startAt, { day: "numeric" })}
+                              </time>
                               <span className="summary">
-                                <small>
-                                  {e.kind} · {timeRange(e)}
-                                </small>
                                 <strong>{e.title}</strong>
                                 <span>{e.location || "Место уточняется"}</span>
-                                <span>
-                                  {e.transfer ? "По предоплате" : e.terms}
-                                </span>
-                                <span>
-                                  {e.status === "cancelled"
-                                    ? "Встреча отменена"
-                                    : e.booked
-                                      ? "✓ Вы записаны"
-                                      : e.closed
-                                        ? "Запись закрыта"
-                                        : e.remaining === 0
-                                          ? "Мест нет"
-                                          : e.remaining !== null
-                                            ? "Свободно мест: " + e.remaining
-                                            : ""}
+                                <span>{e.fee}</span>
+                                <span className="time-line">
+                                  <b>{timeRange(e)}</b>
+                                  {bookingLabel(e) && (
+                                    <small
+                                      className={
+                                        e.booked && e.status === "published"
+                                          ? "booked"
+                                          : ""
+                                      }
+                                    >
+                                      {e.booked && e.status === "published" && (
+                                        <Check size={13} aria-hidden />
+                                      )}
+                                      {bookingLabel(e)}
+                                    </small>
+                                  )}
                                 </span>
                               </span>
-                              <span aria-hidden>›</span>
+                              <ChevronRight
+                                size={17}
+                                aria-hidden
+                                className="disclose"
+                              />
                             </button>
                           </li>
                         ))}

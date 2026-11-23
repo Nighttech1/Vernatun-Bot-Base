@@ -3,7 +3,10 @@ import { prisma } from "@/lib/db";
 import { refreshCalendar } from "@/lib/events/calendar";
 import { requireAuth } from "@/lib/telegram/require-auth";
 import { apiError } from "@/lib/api/api-error";
-import { INVITE_PAYMENT_INSTRUCTIONS_TEXT } from "../../../../../bot/src/modules/broadcaster/registerBroadcaster.constants";
+import {
+  INVITE_MEETING_ENTRY_FEE_RUB,
+  INVITE_PAYMENT_INSTRUCTIONS_TEXT,
+} from "../../../../../bot/src/modules/broadcaster/registerBroadcaster.constants";
 
 export async function GET(request: Request) {
   const auth = await requireAuth(request);
@@ -48,6 +51,18 @@ export async function GET(request: Request) {
         id: e.id,
         title: e.title,
         kind: e.department.title,
+        kindSlug: e.department.slug,
+        cover: e.coverImageUrl,
+        fee:
+          e.feeMode === "transfer"
+            ? `${INVITE_MEETING_ENTRY_FEE_RUB} ₽ · предоплата`
+            : e.price === null
+              ? e.feeMode === "venue"
+                ? "По тарифу площадки"
+                : "Стоимость уточняется"
+              : e.price === 0
+                ? "Бесплатно"
+                : `${e.price / 100} ₽`,
         startAt: e.startAt,
         endAt: e.endAt,
         location: e.location,

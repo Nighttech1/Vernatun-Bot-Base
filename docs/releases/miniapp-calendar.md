@@ -6,6 +6,21 @@
 
 [Демонстрация на тестовых данных в мобильном размере экрана](./miniapp-calendar-stand.mp4). Видео начинается с афиши. Instagram и нативный клиент Telegram в запись экрана не входят.
 
+## Оформление встреч
+
+Заголовки и интерфейс используют Century Gothic Regular. Шаблон анонса читает файл `bot/assets/fonts/bodoni.ttf`. Его содержимое побайтно совпадает с `CenturyGothic.ttf` в том же каталоге. Эмблема в шапке взята из `images/favicon-192.png` сайта клуба.
+
+Под названием открытой встречи показывается изображение из колонки «Изображение» вкладки «Расписание». Поддерживаются прямая HTTPS-ссылка на картинку и путь сайта клуба вида `/images/имя.jpg`. Если картинка отсутствует или не открывается, приложение использует обложку направления. Текущие обложки взяты из афиши и раздела форматов клубного сайта. Для замены достаточно положить снимки в `miniapp/public/club/` под прежними именами и выпустить новую версию.
+
+| Направление | Файл |
+|---|---|
+| Разговорный клуб | `conversation.webp` |
+| Армянские танцы | `dance.webp` |
+| Волейбол | `volleyball.webp` |
+| Настольные игры | `tablegames.webp` |
+
+В поле описания организатор вставляет приглашение в беседу целиком, включая `https://t.me/`. В карточке ссылка открывается нажатием. Место, стоимость и время берутся из прежних источников.
+
 ## Источник событий и прежние записи
 
 Рабочая ветка — bot-code. Действующий бот выкладывается на VPS. Последний подтверждённый выпуск до этой доработки — [Actions 45080122252](https://github.com/Nighttech1/Vernatun-Bot-Base/actions/runs/45080122252). Репозиторий уже содержал Next.js и Prisma. Действующий HTTPS-хостинг именно этого приложения на момент проверки не подтверждён.
@@ -34,6 +49,64 @@
 4. После проверки маршрута установить VERNATUN_MINIAPP_URL=https://vernatunspeakclub.com/club-app для новой версии бота и включить её. Бот зарегистрирует кнопку меню при запуске. До объявления настроить условия и привязать существующую рассылку, если на мероприятие уже принимались записи.
 5. Владелец в @BotFather открывает /mybots → @vernatunbot → Bot Settings → Configure Mini App → Enable Mini App и указывает проверенный HTTPS-адрес. Кнопка меню в боте настраивается отдельно от Main Mini App.
 6. Открыть https://t.me/vernatunbot?startapp=ig_bio из встроенного браузера Instagram на iOS и Android. На каждом телефоне проверить первый вход, повторный вход, отмену, затем вход через чат. При временной недоступности Telegram доступна страница t.me. Для проверки записи и посещения на телефонах использовать тестового бота с отдельной БД, для финальной боевой проверки — согласованного участника и реальную встречу. Проверить фактическую запись у организатора перед размещением ссылки в шапке.
+
+### Команды для VPS
+
+Пример для Node.js 22, systemd и Nginx, который принимает HTTPS на этом же VPS. Предполагаемый каталог отдельного релиза — `/opt/vernatun-miniapp/current`. В нём должны лежать соседние каталоги `bot/` и `miniapp/` из одного коммита принятого PR. Проверьте, что домен обслуживает этот Nginx, а порт свободен.
+
+```bash
+ss -ltn 'sport = :3217'
+cd /opt/vernatun-miniapp/current
+(cd bot && npm ci && npm run build)
+(cd miniapp && npm ci && NEXT_PUBLIC_BASE_PATH=/club-app npm run build)
+```
+
+После резервной копии базы выполните `npx prisma migrate deploy` из `bot/` с рабочим `DATABASE_URL` в окружении. В защищённом файле `/etc/vernatun-miniapp.env` задайте `DATABASE_URL` базы бота и `BOT_TOKEN` от @vernatunbot. Файл читает systemd. Используйте права 600. Пример службы `/etc/systemd/system/vernatun-miniapp.service` приведён для пользователя `vernatun`, имеющего доступ к собранному релизу. Уточните имя пользователя и путь к npm командой `command -v npm` на VPS.
+
+```ini
+[Unit]
+Description=Vernatun Mini App
+After=network-online.target
+
+[Service]
+User=vernatun
+WorkingDirectory=/opt/vernatun-miniapp/current/miniapp
+EnvironmentFile=/etc/vernatun-miniapp.env
+Environment=NODE_ENV=production
+Environment=NEXT_PUBLIC_BASE_PATH=/club-app
+ExecStart=/usr/bin/npm run start -- -H 127.0.0.1 -p 3217
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+```
+
+В существующем HTTPS-блоке `server` для `vernatunspeakclub.com` добавьте два маршрута. В репозитории Nighttech1/Vernatun-site образец для Selectel находится в `vps door/Vernatun website/nginx/selectel-vernatun.conf`. Нужен блок основного домена с `listen 443 ssl`. Важно сохранить префикс при передаче в Next.js, включая маршруты JS, шрифтов и API.
+
+```nginx
+location = /club-app {
+    proxy_pass http://127.0.0.1:3217;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+location ^~ /club-app/ {
+    proxy_pass http://127.0.0.1:3217;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now vernatun-miniapp
+curl -fsS http://127.0.0.1:3217/club-app/api/health
+sudo nginx -t && sudo systemctl reload nginx
+curl -fsS https://vernatunspeakclub.com/club-app/api/health
+curl -s -o /dev/null -w '%{http_code}\n' https://vernatunspeakclub.com/club-app/api/calendar
+```
+
+Ожидайте JSON с `ok: true` в первых двух проверках здоровья и HTTP 401 у календаря без подписи Telegram. Затем выполните шаги 4–6 выше. Если HTTPS обслуживается на другом сервере, прокси на его loopback не попадёт на VPS приложения. В таком случае разместите сервис рядом с действующим Nginx или настройте защищённый внутренний маршрут между серверами.
 
 ## Откат
 

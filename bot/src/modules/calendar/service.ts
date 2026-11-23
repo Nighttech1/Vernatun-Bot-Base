@@ -20,6 +20,7 @@ type FeedEvent = {
   location: string;
   description: string;
   timezone: string;
+  image?: string;
 };
 type Snapshot = { revision: string; updatedAt: string; events: FeedEvent[] };
 const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
@@ -69,6 +70,20 @@ export function parseSnapshot(raw: unknown): Snapshot {
   return data;
 }
 
+function coverUrl(value?: string) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const url = value.startsWith("/images/")
+      ? new URL(value, FEED)
+      : new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function refreshCalendar(
   db: PrismaClient,
   force = false,
@@ -82,13 +97,14 @@ export async function refreshCalendar(
     if (!res.ok) throw new Error("Calendar unavailable");
     const snap = parseSnapshot(await res.json());
     const stamp = new Date(snap.updatedAt);
+    const revision = "covers-v1:" + snap.revision;
     const updatedAt = await db.$transaction(
       async (tx) => {
         // Serialize full snapshots, including the first empty one, across all instances.
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(72861301)`;
         const current = await tx.calendarSync.findUnique({ where: { id: 1 } });
         if (current && current.updatedAt >= stamp) return current.updatedAt;
-        if (current?.revision !== snap.revision) {
+        if (current?.revision !== revision) {
           for (const e of snap.events) {
             const [slug, title] = Object.hasOwn(kinds, e.kind)
               ? kinds[e.kind]!
@@ -108,6 +124,7 @@ export async function refreshCalendar(
             const fields = {
               title: e.title,
               description: e.description,
+              coverImageUrl: coverUrl(e.image),
               departmentId: department.id,
               location: e.location,
               startAt: new Date(e.date + "T" + e.startTime + ":00+03:00"),
@@ -137,8 +154,8 @@ export async function refreshCalendar(
         }
         await tx.calendarSync.upsert({
           where: { id: 1 },
-          create: { id: 1, revision: snap.revision, updatedAt: stamp },
-          update: { revision: snap.revision, updatedAt: stamp },
+          create: { id: 1, revision, updatedAt: stamp },
+          update: { revision, updatedAt: stamp },
         });
         return stamp;
       },
