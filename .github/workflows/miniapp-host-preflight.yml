@@ -1,4 +1,4 @@
-name: Mini App host preflight
+name: Mini App live health
 on:
   push:
     branches: [bot-code]
@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Verify SSH and existing bot prerequisites without deploying
+      - name: Verify port, HTTPS, bot launch URL, default menu and calendar
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
@@ -40,48 +40,29 @@ jobs:
             "$SSH_USER@$SSH_HOST" \
             'echo SSH_AUTH_OK; if [ "$(id -u)" -eq 0 ]; then exec bash -s; elif sudo -n true >/dev/null 2>&1; then exec sudo -n bash -s; else echo PASSWORDLESS_SUDO=FAIL; exec bash -s; fi' <<'REMOTE'
           set -euo pipefail
-          echo "System services"
-          for service in nginx vernatun-bot vernatun-miniapp; do printf '%s ' "$service"; systemctl is-active "$service" || true; done
-          echo "Local port 91"
-          ss -H -ltnp 'sport = :91'
-          echo "Node, service user, and disk"
-          node -v
-          systemctl show vernatun-bot -p User -p Group -p WorkingDirectory -p FragmentPath
-          df -h /opt /var
-          sysctl net.ipv4.ip_unprivileged_port_start
-          ls /etc/nginx/sites-enabled/ || true
-          nginx -T 2>&1 | awk '/^# configuration file /{file=$0} /^[[:space:]]*server_name .*vernatunspeakclub[.]com/{print file;print $0}' || true
-          test -s /opt/vernatun-bot/.env
-          test -s /opt/vernatun-bot/bot/dist/index.js
-          cat /opt/vernatun-bot/bot/.deployed-revision || true
-          ls -ld /opt/vernatun-miniapp* || true
-          for bin in pg_dump nginx npm rsync; do command -v "$bin" || true; done
-          curl -s -o /dev/null --max-time 12 -w 'local TLS site %{http_code}\n' --resolve vernatunspeakclub.com:443:127.0.0.1 https://vernatunspeakclub.com/ || true
-          curl -s -o /dev/null --max-time 12 -w 'public site %{http_code}\n' https://vernatunspeakclub.com/ || true
-          journalctl -u vernatun-bot --since "20 min ago" --no-pager -o cat | python3 -c '
-          import re,sys
-          signs=["MODULE_NOT_FOUND","ERR_MODULE_NOT_FOUND","EACCES","Permission denied","PrismaClientInitializationError","Не удалось обновить кнопку","Бот запущен","PostgreSQL: подключение","ReferenceError","SyntaxError","TypeError","Failed to","code=exited","Cannot find module","Cannot find package","Environment variable not found","Error validating datasource","permission denied","ERR_REQUIRE_ESM"]
-          for line in sys.stdin:
-           hits=[x for x in signs if x in line]
-           if hits:
-            safe=re.findall(r"(?:/opt/vernatun-bot/[a-zA-Z0-9_./@-]+|P[0-9]{4}|status=[0-9]+/[A-Z]+)",line)
-            print(", ".join(hits), " ".join(safe)[:180])'
-          systemctl show vernatun-bot -p NRestarts -p ActiveState -p SubState
-          pid=$(systemctl show vernatun-bot -p MainPID --value)
-          readlink "/proc/$pid/fd/1" || true
-          readlink "/proc/$pid/fd/2" || true
-          python3 - "$pid" <<'PY'
-          import sys,re
-          from pathlib import Path
-          p=Path('/proc')/sys.argv[1]
-          print("Entrypoint:", [s for s in p.joinpath('cmdline').read_text().split('\0') if re.fullmatch(r'[/a-zA-Z0-9_.-]+(?:node|index.js|npm|start|\.sh)',s)])
-          for fd in ('1','2'):
-           f=(p/'fd'/fd).resolve()
-           if not f.is_file(): continue
-           with f.open('rb') as src:
-            src.seek(max(0,f.stat().st_size-100000));tail=src.read().decode(errors='replace')
-           for line in tail.splitlines():
-            hits=re.findall(r'MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|EACCES|Permission denied|PrismaClientInitializationError|Не удалось обновить кнопку|Бот запущен|PostgreSQL: подключение|ReferenceError|SyntaxError|TypeError|Failed to|code=exited|Cannot find module|Cannot find package|Error validating datasource|ERR_REQUIRE_ESM|^Error:',line)
-            if hits: print(*hits,' '.join(re.findall(r'/opt/vernatun-bot/[a-zA-Z0-9_./@-]+|P[0-9]{4}',line))[:160])
-          PY
+          systemctl is-active vernatun-miniapp vernatun-bot nginx
+          test "$(ss -H -ltn 'sport = :91' | awk '{print $4}')" = 127.0.0.1:91
+          curl -fsS https://vernatunspeakclub.com/club-app/api/health | python3 -c 'import json,sys; assert json.load(sys.stdin)["ok"]'
+          cd /opt/vernatun-bot/bot
+          /usr/bin/node <<'NODE'
+          (async()=>{
+          const fs=require('fs'),{execFileSync}=require('child_process');
+          const cfg=require('dotenv').parse(fs.readFileSync('../.env'));
+          const pid=execFileSync('systemctl',['show','vernatun-bot','-p','MainPID','--value'],{encoding:'utf8'}).trim();
+          const env=fs.readFileSync('/proc/'+pid+'/environ','utf8').split('\0');
+          if(!env.includes('VERNATUN_MINIAPP_URL=https://vernatunspeakclub.com/club-app')) throw Error('Bot launch URL not loaded');
+          const {createTelegramProxyAgent}=await import('./dist/telegram/proxy.js');
+          const agent=createTelegramProxyAgent(cfg.TELEGRAM_PROXY_URL || env.find(s=>s.startsWith('TELEGRAM_PROXY_URL='))?.slice(19));
+          try {
+           const res=await require('node-fetch')('https://api.telegram.org/bot'+cfg.BOT_TOKEN+'/getChatMenuButton',{agent,timeout:12000});
+           const {ok,result}=await res.json();if(!ok)throw Error('Unable to read Telegram menu');
+           console.log('Default Telegram menu:',result.type,'expected URL:',result.web_app?.url==='https://vernatunspeakclub.com/club-app');
+          } finally {agent?.destroy()}
+          process.env.DATABASE_URL=cfg.DATABASE_URL;
+          const {PrismaClient}=require('@prisma/client'),db=new PrismaClient();
+          try{const {refreshCalendar}=await import('./dist/modules/calendar/service.js');
+          const sync=await refreshCalendar(db,true);if(sync.stale)throw Error('Calendar source stale');
+          console.log('Future published events:',await db.event.count({where:{sourceId:{not:null},status:'published',startAt:{gt:new Date()}}}));} finally {await db.$disconnect()}
+          })().catch(()=>{console.error('Health verification failed');process.exitCode=1})
+          NODE
           REMOTE
