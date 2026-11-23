@@ -106,7 +106,12 @@ test "$(ss -H -ltn 'sport = :91' | awk '{print $4}')" = '127.0.0.1:91'
 node "$runtime" migrate "$work/prisma/schema.prisma"
 nginx_changed=1
 cat "$work/nginx-site" > "$site"; nginx -t && systemctl reload nginx
-curl -fsS --retry 3 "$public/api/health" | python3 -c 'import sys,json; assert json.load(sys.stdin)["ok"]'
+# Nginx reload signals the master; previous workers may still serve the old route briefly.
+for attempt in {1..15}; do
+  if curl -fsS --max-time 4 "$public/api/health" > "$work/health.json" 2>/dev/null; then break; fi
+  sleep 1
+done
+cat "$work/health.json" | python3 -c 'import sys,json; assert json.load(sys.stdin)["ok"]'
 curl -fsS "$public" > "$work/page"
 grep -q '/club-app/_next' "$work/page"
 asset=$(python3 -c 'from html.parser import HTMLParser
