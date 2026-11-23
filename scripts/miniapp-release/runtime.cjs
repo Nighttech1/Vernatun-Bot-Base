@@ -5,14 +5,22 @@ const { parse } = require("/opt/vernatun-bot/bot/node_modules/dotenv");
 const cfg = parse(readFileSync("/opt/vernatun-bot/.env"));
 const expectedUrl = "https://vernatunspeakclub.com/club-app";
 const api = async (method, params) => {
-  const response = await fetch("https://api.telegram.org/bot" + cfg.BOT_TOKEN + "/" + method, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(params),
-    signal: AbortSignal.timeout(12000),
-  });
-  if (!response.ok) throw Error("Telegram HTTP " + response.status + " for " + method);
-  const data = await response.json();
-  if (!data.ok) throw Error("Telegram refused " + method);
-  return data.result;
+  const { Telegram } = require("/opt/vernatun-bot/bot/node_modules/telegraf");
+  const { createTelegramProxyAgent } = await import("file:///opt/vernatun-bot/bot/dist/telegram/proxy.js");
+  let proxy = cfg.TELEGRAM_PROXY_URL;
+  if (!proxy) {
+    const pid = spawnSync("systemctl", ["show", "vernatun-bot", "-p", "MainPID", "--value"], {encoding:"utf8"}).stdout.trim();
+    if (/^[1-9][0-9]*$/.test(pid)) {
+      const entry = readFileSync("/proc/" + pid + "/environ","utf8").split("\0").find(v=>v.startsWith("TELEGRAM_PROXY_URL="));
+      if (entry) proxy = entry.slice("TELEGRAM_PROXY_URL=".length);
+    }
+  }
+  const agent = createTelegramProxyAgent(proxy);
+  try {
+    return await new Telegram(cfg.BOT_TOKEN, agent ? {agent} : {}).callApi(method, params, {signal:AbortSignal.timeout(20000)});
+  } catch {
+    throw Error("Telegram " + method + " failed using bot connection settings");
+  } finally { agent?.destroy(); }
 };
 async function main() {
   const [op, file] = process.argv.slice(2);
@@ -31,6 +39,7 @@ async function main() {
     const r = spawnSync("/opt/vernatun-bot/bot/node_modules/.bin/prisma", ["migrate","deploy","--schema", file], {env:{...process.env,DATABASE_URL:cfg.DATABASE_URL},stdio:["ignore","pipe","pipe"]});
     if (r.status !== 0) throw Error("Prisma migrate deploy failed " + (String(r.stderr).match(/P\d{4}/)||[""])[0]);
   } else if (op === "save-menu") {
+    console.log("Bot verified: @" + (await api("getMe",{})).username);
     writeFileSync(file, JSON.stringify(await api("getChatMenuButton",{})), {mode:0o600});
   } else if (op === "restore-menu") {
     await api("setChatMenuButton",{menu_button:JSON.parse(readFileSync(file,"utf8"))});
