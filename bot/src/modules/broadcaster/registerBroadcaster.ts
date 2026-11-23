@@ -1,3 +1,7 @@
+import { calendarReport, nextInvite, registerCalendarAdmin } from "../calendar/organizer.js";
+import { miniAppUrl } from "../calendar/url.js";
+import { BookingError, changeBooking, refreshCalendar } from "../calendar/service.js";
+import { prisma as calendarDb } from "../../db.js";
 import { Input, Markup, type Context, type Telegraf } from "telegraf";
 import type { PrismaClient } from "@prisma/client";
 import type { EnvShape } from "../../env.js";
@@ -96,6 +100,7 @@ type InviteDraft = {
   requiresPayment: boolean;
   previewMessageId?: number;
   approvedAudience?: Awaited<ReturnType<typeof getInviteAudienceMode>>;
+  calendarSourceId?: string;
   approvedRecipients?: CheckinUser[];
 };
 
@@ -274,6 +279,7 @@ export async function sendInviteStatsReply(
       }
     }
 
+    if (miniAppUrl()) await calendarReport(ctx, calendarDb).catch(() => ctx.reply("Отчёт афиши временно недоступен."));
     const parts = await buildInviteStatsMessages({
       title,
       familyHeader,
@@ -318,6 +324,16 @@ async function runInviteMeetingCampaign(
   const meetingDateYmd = freshness.meetingDateYmd;
 
   const broadcastId = Date.now().toString(36);
+  if (draft.calendarSourceId && audienceMode === "all") {
+    const fresh = await refreshCalendar(calendarDb, true);
+    const active = await calendarDb.event.findUnique({ where: { sourceId: draft.calendarSourceId } });
+    const moscowDay = active && new Date(active.startAt.getTime()+10800000).toISOString().slice(0,10);
+    if (fresh.stale || !active || moscowDay !== meetingDateYmd) throw new Error("Calendar event no longer matches invite");
+    const bound = await calendarDb.event.updateMany({ where: { id: active.id, broadcastId: null, bookingClosed: false,
+      startAt: { equals: active.startAt, gt: new Date() }, status: "published" }, data: { broadcastId,
+      ...(draft.requiresPayment ? { price: 40000, feeMode: "transfer" } : {}) } });
+    if (!bound.count) throw new Error("Calendar event unavailable or already linked");
+  }
   const audienceLabel = formatInviteAudienceModeRu(audienceMode);
   await ctx.reply(
     `📤 Отправляю приглашение ${recipients.length} человек(ам)…\n` +
@@ -414,9 +430,26 @@ async function showInvitePreview(ctx: Context, draft: InviteDraft, env: EnvShape
   const audienceMode = await getInviteAudienceMode();
   const recipients = await listInviteRecipients(draft.adminUserId, { username: ctx.from?.username, firstName: ctx.from?.first_name }, { mode: audienceMode, env });
   const audienceNote = `\n📬 Аудитория этого превью: <b>${formatInviteAudienceModeRu(audienceMode)}</b>, получателей: ${recipients.length}. При изменении аудитории потребуется новое превью.\n`;
+  draft.calendarSourceId = audienceMode === "all" && miniAppUrl() ? nextInvite.get(draft.adminUserId) : undefined;
+  if (miniAppUrl() && audienceMode === "all") {
+    const fresh = await refreshCalendar(calendarDb, true);
+    if (fresh.stale) { await ctx.reply("Не удалось проверить афишу. Повторите превью после обновления расписания."); return; }
+    const day = new Date(initialFreshness.meetingDateYmd + "T00:00:00+03:00");
+    const candidates = await calendarDb.event.findMany({ where: { sourceId: { not: null }, status: "published",
+      startAt: { gte: day, lt: new Date(day.getTime()+86400000) } } });
+    const selected = candidates.find(e => e.sourceId === draft.calendarSourceId);
+    if ((draft.calendarSourceId || candidates.length) && (!selected || selected.bookingClosed || selected.broadcastId)) {
+      await ctx.reply(["Выберите доступную встречу для этой рассылки и повторите превью.",
+        ...candidates.slice(0,15).map(e => e.title + " · /calendar_invite " + e.sourceId)].join("\n"));
+      return;
+    }
+    if (selected?.feeMode === "transfer" && !draft.requiresPayment) {
+      await ctx.reply("Для этой встречи включена предоплата. Выберите рассылку с оплатой."); return;
+    }
+  }
   const footerNote =
     `\n\n+ опрос «${INVITE_MEETING_POLL_QUESTION}» (${INVITE_MEETING_POLL_OPTIONS[0]} / ${INVITE_MEETING_POLL_OPTIONS[1]})` +
-    payNote +
+    (draft.calendarSourceId ? "\nАфиша · ID: " + draft.calendarSourceId + "\n" : "") + payNote +
     audienceNote +
     `\nНажмите «Отправить всем» — разошлю по выбранной аудитории.`;
   const fullCaption =
@@ -549,11 +582,29 @@ export function registerInviteDraftCapture(bot: Telegraf, prisma: PrismaClient, 
   });
 }
 
+async function applyLinkedVote(db: PrismaClient, broadcastId: string, from: { id: number; first_name: string; username?: string },
+  action: "book" | "cancel", paid: boolean): Promise<string | null> {
+  if (!miniAppUrl()) return null;
+  const event = await db.event.findUnique({ where: { broadcastId } });
+  if (!event) return null;
+  const sync = await refreshCalendar(db, true);
+  if (sync.stale) return "Расписание временно недоступно. Проверьте запись в афише.";
+  const user = await db.user.upsert({ where: { tgId: BigInt(from.id) }, create: { tgId: BigInt(from.id), username: from.username, displayName: from.first_name }, update: {} });
+  try {
+    await changeBooking(db, event.id, user.id, action, "bot", paid);
+    return null;
+  } catch (error) {
+    if (error instanceof BookingError) return error.message;
+    throw error;
+  }
+}
+
 export function registerBroadcasterModule(
   bot: Telegraf,
   prisma: PrismaClient,
   env: EnvShape,
 ): void {
+  registerCalendarAdmin(bot, prisma, env);
   void ensureUsersCsv().catch((e) => console.error("[broadcaster] ensureUsersCsv:", e));
 
   bot.command("start", async (ctx) => {
@@ -796,6 +847,7 @@ export function registerBroadcasterModule(
       return;
     }
 
+    if (draft.calendarSourceId) nextInvite.delete(uid);
     clearInviteDraft(uid);
     try {
       await ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
@@ -875,7 +927,7 @@ export function registerBroadcasterModule(
     const data = "data" in ctx.callbackQuery ? ctx.callbackQuery.data : "";
     const broadcastId = parseInvitePaidDoneBroadcastId(data ?? "");
     const uid = ctx.from?.id;
-    if (!broadcastId || uid == null) {
+    if (ctx.chat?.type !== "private" || !broadcastId || uid == null) {
       await ctx.answerCbQuery().catch(() => {});
       return;
     }
@@ -886,6 +938,8 @@ export function registerBroadcasterModule(
       await ctx.reply("Сначала отметьтесь в опросе, что придёте.").catch(() => {});
       return;
     }
+    const problem = await applyLinkedVote(prisma, broadcastId, ctx.from!, "book", true);
+    if (problem) { await ctx.reply(problem); return; }
     if (existing.paymentConfirmed && existing.confirmationSent) {
       await ctx.reply(INVITE_YES_CONFIRM_TEXT).catch(() => {});
       return;
@@ -926,6 +980,10 @@ export function registerBroadcasterModule(
       meta.requiresPayment === true ||
       (latest?.broadcastId === meta.broadcastId && latest.requiresPayment === true);
 
+    if (response === "no" || !requiresPayment || existing?.paymentConfirmed) {
+      const problem = await applyLinkedVote(prisma, meta.broadcastId, pa.user, response === "no" ? "cancel" : "book", existing?.paymentConfirmed === true);
+      if (problem) { await ctx.telegram.sendMessage(uid, problem).catch(() => {}); return; }
+    }
     if (response === "no") {
       await recordBroadcastResponse(meta.broadcastId, uid, "no", {
         confirmationSent: alreadyConfirmed,

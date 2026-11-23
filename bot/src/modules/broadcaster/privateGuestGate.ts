@@ -1,3 +1,4 @@
+import { miniAppUrl } from "../calendar/url.js";
 import type { Context, Telegraf } from "telegraf";
 import type { PrismaClient } from "@prisma/client";
 import { isCartelMember } from "../../admin/cartelAuth.js";
@@ -38,10 +39,14 @@ export function registerPrivateGuestGate(bot: Telegraf, prisma: PrismaClient, en
       return next();
     }
 
+    if (miniAppUrl() && ctx.message && "text" in ctx.message && /^\/start(?:@vernatunbot)?\s+schedule$/i.test(ctx.message.text.trim())) {
+      await ctx.reply("Откройте расписание и выберите встречу.", publicFamilyInlineKeyboard());
+      return;
+    }
     if (await isCartelMember(prisma, env, uid)) return next();
 
     if ("poll_answer" in ctx.update && ctx.update.poll_answer) return next();
-    if (callbackData === CB_JOIN_FAMILY) return next();
+    if (callbackData === CB_JOIN_FAMILY || /^invite_paid:[a-z0-9]{1,24}$/.test(callbackData ?? "")) return next();
 
     const messageText =
       ctx.message && "text" in ctx.message && typeof ctx.message.text === "string"

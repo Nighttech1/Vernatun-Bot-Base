@@ -19,6 +19,7 @@
       }
     ],
     "paths": {
+      "@prisma/client": ["./node_modules/@prisma/client"],
       "@/*": ["./src/*"]
     }
   },

@@ -1,13 +1,13 @@
 import type { Metadata, Viewport } from "next";
-import { Inter } from "next/font/google";
+import localFont from "next/font/local";
 
 import { TelegramProvider } from "@/lib/telegram/provider";
 
 import "./globals.css";
 
-const inter = Inter({
-  variable: "--font-sans",
-  subsets: ["latin", "cyrillic"],
+const century = localFont({
+  src: "../../../bot/assets/fonts/bodoni.ttf",
+  variable: "--font-century",
   display: "swap",
 });
 
@@ -29,7 +29,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="ru" className={`dark ${inter.variable} h-full`}>
+    <html lang="ru" className={`dark h-full ${century.variable}`}>
       <body className="min-h-dvh bg-[var(--bg)] font-sans text-[var(--ink)] antialiased">
         <TelegramProvider>{children}</TelegramProvider>
       </body>

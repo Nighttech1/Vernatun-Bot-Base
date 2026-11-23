@@ -1,0 +1,242 @@
+.agenda {
+  max-width: 630px;
+  margin: auto;
+  padding: max(20px, env(safe-area-inset-top)) 20px
+    max(50px, env(safe-area-inset-bottom));
+}
+.agenda .mast,
+.agenda nav,
+.agenda .month,
+.agenda .month > div,
+.agenda .meeting {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.agenda .mast {
+  padding: 4px 0 24px;
+  border-bottom: 1px solid #383635;
+}
+.mast img {
+  flex: none;
+}
+.mast .brand {
+  display: grid;
+  gap: 2px;
+}
+.mast strong {
+  font-size: 24px;
+  line-height: 1.15;
+  letter-spacing: -0.6px;
+}
+.mast .brand span {
+  font-size: 13px;
+  color: #d4c8be;
+}
+.agenda nav {
+  margin: 24px 0 34px;
+  gap: 4px;
+}
+.agenda nav button,
+.agenda .month button,
+.agenda .secondary {
+  border: 1px solid #494443;
+  padding: 10px 15px;
+  border-radius: 10px;
+  min-height: 44px;
+}
+.agenda nav button[aria-pressed="true"] {
+  background: #f3e9df;
+  color: #201d1b;
+}
+.agenda .month {
+  justify-content: space-between;
+}
+.agenda .month > div {
+  gap: 5px;
+}
+.agenda h1 {
+  font-size: clamp(30px, 7vw, 42px);
+  line-height: 1.12;
+  font-weight: 700;
+  letter-spacing: -0.045em;
+  overflow-wrap: anywhere;
+}
+.agenda h1::first-letter {
+  text-transform: uppercase;
+}
+.agenda p {
+  margin: 16px 0;
+}
+.agenda .category,
+.agenda .zone {
+  color: #e2ae90;
+  font-size: 13px;
+}
+.agenda .month button {
+  font-size: 23px;
+  line-height: 1;
+  padding: 8px 13px;
+}
+.agenda button:disabled {
+  opacity: 0.45;
+}
+.agenda .meeting {
+  width: 100%;
+  text-align: left;
+  padding: 18px 0;
+  border-top: 1px solid #393636;
+}
+.summary {
+  display: grid;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.summary strong {
+  font-size: 19px;
+}
+.summary span {
+  color: #d1c9c0;
+  font-size: 14px;
+}
+.agenda .date {
+  display: grid;
+  place-items: center;
+  align-self: flex-start;
+  width: 50px;
+  min-height: 54px;
+  flex: none;
+  border-radius: 12px;
+  background: #2e241f;
+  color: #ffcb9f;
+  font-size: 29px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.agenda .booked-month {
+  margin: 20px 0 8px;
+  color: #ecd0af;
+}
+.booked-month::first-letter {
+  text-transform: uppercase;
+}
+.summary .time-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  margin-top: 5px;
+}
+.time-line b {
+  color: #fff;
+  font-size: 16px;
+}
+.time-line small {
+  font-size: 12px;
+}
+.time-line .booked,
+.agenda .confirmed {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: #b5edbd;
+  color: #10351d;
+  border-radius: 999px;
+  font-weight: 700;
+}
+.time-line .booked {
+  padding: 3px 8px;
+}
+.disclose {
+  flex: none;
+  color: #baa99b;
+}
+.agenda dl {
+  margin: 22px 0;
+  padding: 18px;
+  background: #211f20;
+  border-radius: 14px;
+}
+.agenda dt {
+  font-size: 13px;
+  color: #c9bbb2;
+  margin-bottom: 3px;
+}
+.agenda dd + dt {
+  margin-top: 13px;
+}
+.agenda .cta,
+.agenda .secondary,
+.agenda .aux {
+  display: block;
+  width: 100%;
+  padding: 14px;
+  text-align: center;
+  margin-top: 15px;
+  border-radius: 12px;
+  font-weight: 600;
+}
+.agenda .cta {
+  background: #c3480b;
+  color: #fff;
+}
+.agenda .confirmed {
+  padding: 10px 18px;
+  margin: 4px 0;
+}
+.agenda .back {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 14px 8px 9px;
+  min-height: 44px;
+  border: 1px solid #56483d;
+  border-radius: 24px;
+  background: #25201e;
+  color: #f7e0cb;
+  font-size: 14px;
+  font-weight: 700;
+}
+.agenda button:not(:disabled) {
+  cursor: pointer;
+}
+.agenda .back:hover {
+  background: #342a25;
+}
+.agenda .cta:hover:not(:disabled) {
+  background: #b44108;
+}
+.agenda :is(a, button):focus-visible {
+  outline: 2px solid #ffc093;
+  outline-offset: 3px;
+}
+.agenda .link,
+.agenda .aux {
+  color: #edb394;
+  min-height: 44px;
+}
+.agenda .cover {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  border-radius: 16px;
+  margin: 16px 0;
+}
+.agenda .description {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.description a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  color: #ffc29a;
+}
+.agenda .warning {
+  background: #382c21;
+  padding: 12px;
+  border-radius: 8px;
+}

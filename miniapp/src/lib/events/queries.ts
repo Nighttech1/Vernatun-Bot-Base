@@ -8,10 +8,10 @@ export type EventListItem = {
   department: { slug: string; title: string; icon: string };
   startAt: string;
   location: string;
-  maxCapacity: number;
+  maxCapacity: number | null;
   bookedCount: number;
-  spotsLeft: number;
-  price: number;
+  spotsLeft: number | null;
+  price: number | null;
   status: EventStatus;
   coverImageUrl: string | null;
 };
@@ -71,7 +71,7 @@ export function toEventListItem(
     location: event.location,
     maxCapacity: event.maxCapacity,
     bookedCount,
-    spotsLeft: Math.max(0, event.maxCapacity - bookedCount),
+    spotsLeft: event.maxCapacity === null ? null : Math.max(0, event.maxCapacity - bookedCount),
     price: event.price,
     status: event.status,
     coverImageUrl: event.coverImageUrl,
@@ -103,7 +103,6 @@ export async function getEventDetail(eventId: string, userId?: string) {
 
   if (!event || event.status !== "published") return null;
 
-  const bookedCount = event._count.bookings;
   const userBooking =
     userId && "bookings" in event && Array.isArray(event.bookings)
       ? event.bookings[0] ?? null

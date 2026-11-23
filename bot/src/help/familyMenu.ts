@@ -1,5 +1,12 @@
 import { Markup } from "telegraf";
 
+import { miniAppUrl } from "../modules/calendar/url.js";
+
+function calendarRow() {
+  const url = miniAppUrl();
+  return url ? [[Markup.button.webApp("Расписание и запись", url)]] : [];
+}
+
 export const CB_JOIN_FAMILY = "tap_join_family";
 export const CB_INVITE_STATS = "tap_invite_stats";
 export const CB_INVITE_FAMILY_BASE = "tap_invite_family_base";
@@ -35,12 +42,13 @@ export function inviteAnnouncePayModeKeyboard() {
 
 /** Единственная кнопка для обычных пользователей в личке. */
 export function publicFamilyInlineKeyboard() {
-  return Markup.inlineKeyboard([[Markup.button.callback("Вступить в семью", CB_JOIN_FAMILY)]]);
+  return Markup.inlineKeyboard([...calendarRow(), [Markup.button.callback("Вступить в семью", CB_JOIN_FAMILY)]]);
 }
 
 /** Меню Картеля: семья + приглашения + все прежние кнопки. */
 export function cartelQuickInlineKeyboard(options: { meetingQuestions?: boolean } = {}) {
   return Markup.inlineKeyboard([
+    ...calendarRow(),
     [Markup.button.callback("Вступить в семью", CB_JOIN_FAMILY)],
     [
       Markup.button.callback("Статистика приглашённых", CB_INVITE_STATS),

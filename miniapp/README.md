@@ -31,3 +31,7 @@ npm run dev
 Next.js 16 · React 19 · Tailwind CSS 4 · shadcn/ui · `@telegram-apps/sdk-react` · Framer Motion
 
 Документация: `../ARCHITECTURE.md`, `../DESIGN.md`, `../DEV_PLAN.md`
+
+## Афиша и запись
+
+Установка, ручка живого календаря, правила переноса прежних приглашений и порядок выпуска описаны в [памятке для организатора и администратора](../docs/releases/miniapp-calendar.md). Для проверки записи нужен запуск из Telegram с действительной подписью либо отдельный стенд с тестовым токеном и тестовой PostgreSQL.

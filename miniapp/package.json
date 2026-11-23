@@ -4,12 +4,12 @@
   "private": true,
   "scripts": {
     "dev": "next dev -p 3000",
-    "build": "prisma generate --schema=../bot/prisma/schema.prisma && next build",
+    "build": "node scripts/generate-client.mjs && next build",
     "start": "next start",
     "lint": "eslint",
-    "postinstall": "prisma generate --schema=../bot/prisma/schema.prisma",
+    "postinstall": "node scripts/generate-client.mjs",
     "test": "vitest run",
-    "db:generate": "prisma generate --schema=../bot/prisma/schema.prisma",
+    "db:generate": "node scripts/generate-client.mjs",
     "auth:selftest": "tsx scripts/tma-auth-selftest.ts",
     "api:smoke": "npx dotenv-cli -e ../.env -- tsx scripts/tma-api-smoke.ts"
   },

@@ -12,11 +12,7 @@ export function TelegramProvider({ children }: { children: ReactNode }) {
     sdkInitialized = true;
 
     async function boot() {
-      if (process.env.NODE_ENV !== "development") return;
-
       try {
-        setupMockTelegramEnv();
-
         const sdk = await import("@telegram-apps/sdk-react");
         const {
           bindThemeParamsCssVars,
@@ -30,6 +26,7 @@ export function TelegramProvider({ children }: { children: ReactNode }) {
           themeParams,
         } = sdk;
 
+        if (!isTMA() && process.env.NODE_ENV === "development" && ["localhost", "127.0.0.1"].includes(location.hostname)) setupMockTelegramEnv();
         if (!isTMA()) return;
 
         try {
