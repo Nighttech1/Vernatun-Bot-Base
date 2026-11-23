@@ -5,9 +5,18 @@ import { TelegramProvider } from "@/lib/telegram/provider";
 
 import "./globals.css";
 
-const century = localFont({
-  src: "../../../bot/assets/fonts/bodoni.ttf",
-  variable: "--font-century",
+const glanz = localFont({
+  src: [
+    { path: "../../../bot/resources/fonts/Glanz.otf", weight: "400", style: "normal" },
+    { path: "../../../bot/resources/fonts/Glanz-Italic.otf", weight: "400", style: "italic" },
+  ],
+  variable: "--font-glanz",
+  display: "swap",
+});
+const armenian = localFont({
+  src: "../../../bot/resources/fonts/NotoSansArmenian.ttf",
+  variable: "--font-armenian",
+  preload: false,
   display: "swap",
 });
 
@@ -29,7 +38,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="ru" className={`dark h-full ${century.variable}`}>
+    <html lang="ru" className={`dark h-full ${glanz.variable} ${armenian.variable}`}>
       <body className="min-h-dvh bg-[var(--bg)] font-sans text-[var(--ink)] antialiased">
         <TelegramProvider>{children}</TelegramProvider>
       </body>

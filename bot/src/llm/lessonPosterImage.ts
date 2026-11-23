@@ -4,6 +4,8 @@
  * — Иначе при одном OPENAI_API_KEY: DALL·E 3.
  */
 
+import sharp from "sharp";
+import { ANNOUNCE_FONT_FILE } from "../modules/shared/announceFont.js";
 import type { AiEnvKeys } from "./keys.js";
 
 const OPENAI_IMAGES_URL = "https://api.openai.com/v1/images/generations";
@@ -35,9 +37,7 @@ const POLZA_CREATE_ATTEMPTS = 3;
 
 const STYLE_BLOCK = `Vertical announcement poster for the Armenian culture club "Vernatun" (Вернатун).
 LOCKED VISUAL DESIGN — keep identical every time: warm ivory/cream paper texture, thin double gold frame line, subtle olive-branch corner ornaments, soft vignette, elegant but friendly. No photographs, no human faces, no random logos.
-Typography area: three clear stacked text blocks in modern sans-serif, very high contrast dark charcoal on light background, crisp readable Cyrillic and Latin.
-Small footer: the word "Вернатун" in modest lettering.
-The poster must contain ONLY the following user-supplied text as the main body (preserve line breaks, spelling, and language exactly; do not translate, do not add slogans):
+Generate the background only. Leave the central area quiet for the offline Glanz typesetter. Do not draw any letters, numbers, logos or words. The text below is context for the theme.
 
 ---USER TEXT---
 `;
@@ -48,7 +48,7 @@ No watermarks. No extra promotional phrases beyond the user text.`;
 
 /** Промт для правки шаблона анонса (время/место на уже готовой картинке). */
 const EDIT_TEMPLATE_PREFIX = `You are editing an announcement image for the Armenian culture club "Vernatun" (Вернатун).
-Keep the same overall layout, colors, typography style, decorations and all text that the admin did NOT ask to change.
+Use Glanz by Vasily Shishkin for newly edited Cyrillic or Latin lettering and Noto Sans Armenian for Armenian. Keep the same overall layout, colors, decorations and all text that the admin did NOT ask to change.
 Apply ONLY the following edits (typically updating meeting time and/or place on the schedule). Do not add watermarks or new logos.
 
 Admin instructions:
@@ -503,6 +503,25 @@ export async function editLessonAnnounceTemplateWithPolza(
   });
 }
 
+async function typesetLesson(result: LessonPosterImageResult, copy: string): Promise<LessonPosterImageResult> {
+  if (!result.ok) return result;
+  try {
+    const bg = await sharp(result.buffer).rotate().png().toBuffer();
+    const { width, height } = await sharp(bg).metadata();
+    if (!width || !height) throw Error("image dimensions");
+    const escaped = copy.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    const body = await sharp({text: {
+      text: `<span foreground="#211d19">${escaped}</span>`,
+      font: "Glanz, Noto Sans Armenian " + Math.round(width / 15),
+      fontfile: ANNOUNCE_FONT_FILE,
+      width: Math.round(width * .80), height: Math.round(height * .72), align: "centre", rgba: true,
+    }}).png().toBuffer();
+    return {ok:true, buffer:await sharp(bg).composite([{input:body,gravity:"center"}]).png().toBuffer()};
+  } catch {
+    return {ok:false,error:"Не удалось набрать текст занятия шрифтом Glanz."};
+  }
+}
+
 /**
  * Генерация PNG: при наличии POLZA_API_KEY — всегда Nano Banana (тот же ключ, что для чата через Polza);
  * иначе OpenAI DALL·E 3 (если задан только OPENAI_API_KEY).
@@ -524,7 +543,7 @@ export async function generateLessonPosterImage(
         error: `Промт слишком длинный (${prompt.length} > ${NANO_BANANA_PROMPT_MAX}). Сократите текст.`,
       };
     }
-    return generateViaPolzaNanoBanana(keys.polzaApiKey, resolvePolzaImageModel(keys), prompt);
+    return typesetLesson(await generateViaPolzaNanoBanana(keys.polzaApiKey, resolvePolzaImageModel(keys), prompt), trimmed);
   }
 
   if (keys.openaiApiKey) {
@@ -532,7 +551,7 @@ export async function generateLessonPosterImage(
     if (prompt.length > DALLE3_PROMPT_MAX) {
       return { ok: false, error: `Промт слишком длинный (${prompt.length} > ${DALLE3_PROMPT_MAX}). Сократите текст.` };
     }
-    return generateViaOpenAI(keys.openaiApiKey, resolveOpenaiImageModel(keys), prompt);
+    return typesetLesson(await generateViaOpenAI(keys.openaiApiKey, resolveOpenaiImageModel(keys), prompt), trimmed);
   }
 
   return { ok: false, error: "Нет ключа: задайте OPENAI_API_KEY или POLZA_API_KEY в .env." };

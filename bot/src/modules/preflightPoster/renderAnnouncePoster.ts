@@ -282,11 +282,7 @@ async function buildPromoImageBuffer(
     });
 
     const fontDef = await loadAnnounceFontFaceSvgDef();
-    const fontFamily = fontDef ? ANNOUNCE_FONT_FAMILY : "'Bodoni MT', 'Didot', serif";
-    if (!fontDef) {
-      console.warn("[preflightPoster] bodoni.ttf не встроен — fallback serif");
-    }
-
+    const fontFamily = ANNOUNCE_FONT_FAMILY;
     /** Порядок: фон → затемнение → иконка → название клуба → основной текст. */
     const composites: sharp.OverlayOptions[] = [
       { input: Buffer.from(buildOverlaySvg(), "utf-8"), blend: "over" },

@@ -75,9 +75,10 @@ async function respondReview(job: { id: string; sourceJobId: string }, verdict: 
 try {
   for (const name of ["queue", "results"]) await fs.mkdir(path.join(root, name));
   await fs.writeFile(path.join(root, "worker-status.json"), JSON.stringify({ version: 1, ready: true, updatedAt: Date.now() }));
-  const rendered = await renderAiAnnouncePhoto(white);
+  const rendered = await renderAiAnnouncePhoto(white, fields);
   assert.equal(rendered.ok, true);
   if (!rendered.ok) throw new Error(rendered.error);
+  assert.ok(rendered.html.includes("data:font/otf;base64,") && rendered.html.includes(fields.title));
   assert.equal(rendered.logo.variant, "black");
   const sourceId = "12345678-1234-4234-9234-123456789abc";
   const first = reviewSubscriptionAnnouncePoster(sourceId, rendered.png, fields, rendered.logo, { queueRoot: root, timeoutMs: 1000, pollMs: 5 });

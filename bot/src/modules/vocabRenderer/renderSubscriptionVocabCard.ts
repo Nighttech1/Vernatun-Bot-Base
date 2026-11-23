@@ -27,7 +27,7 @@ let fontsPromise: Promise<VocabFontBuffers> | undefined;
 export async function loadSubscriptionVocabFonts(): Promise<VocabFontBuffers> {
   fontsPromise ??= Promise.all([
     fs.readFile(path.join(BOT_ROOT_DIR, "resources", "fonts", "NotoSansArmenian.ttf")),
-    fs.readFile(path.join(BOT_ROOT_DIR, "resources", "fonts", "GolosText.ttf")),
+    fs.readFile(path.join(BOT_ROOT_DIR, "resources", "fonts", "Glanz.otf")),
   ]).then(([armenian, cyrillic]) => {
     if (armenian.length < 1000 || cyrillic.length < 1000) throw new Error("invalid_vocab_fonts");
     return { armenian, cyrillic };
@@ -60,7 +60,7 @@ export function subscriptionVocabCardHtml(
   const rows = words.map((word, index) => `<div class="vocab-row" data-row="${index}"><span lang="hy" class="hy">${escapeHtml(word.armenian_word.trim())}</span> <span lang="ru" class="pronunciation">(${escapeHtml(word.transcription.trim())})</span><span class="separator" aria-hidden="true"> — </span><span lang="ru" class="ru">${escapeHtml(word.russian_translation.trim())}</span></div>`).join("\n");
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'"><style>
 @font-face{font-family:VocabArmenian;src:url(data:font/ttf;base64,${fonts.armenian.toString("base64")}) format('truetype');font-style:normal;font-weight:100 900;font-display:block}
-@font-face{font-family:VocabCyrillic;src:url(data:font/ttf;base64,${fonts.cyrillic.toString("base64")}) format('truetype');font-style:normal;font-weight:100 900;font-display:block}
+@font-face{font-family:VocabCyrillic;src:url(data:font/otf;base64,${fonts.cyrillic.toString("base64")}) format('opentype');font-style:normal;font-weight:400;font-display:block}
 *{box-sizing:border-box}html,body{margin:0;width:${L.width}px;height:${L.height}px;overflow:hidden;background:#18191b;color:#fff;font-family:VocabCyrillic,VocabArmenian,sans-serif}
 .background{position:absolute;inset:0;width:1080px;height:1350px;object-fit:contain}
 .logo{position:absolute;top:${CLUB_LOGO_LAYOUT.marginTop}px;right:${CLUB_LOGO_LAYOUT.marginRight}px;width:${CLUB_LOGO_LAYOUT.maxWidth}px;height:auto}

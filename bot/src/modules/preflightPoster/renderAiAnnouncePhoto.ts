@@ -3,16 +3,27 @@ import sharp from "sharp";
 import { CLUB_LOGO_LAYOUT, loadClubLogoPng } from "../shared/clubLogo.js";
 import { chooseWordmarkVariant, containAnnouncePoster, recolorClubWordmark, type PosterLogoMetadata } from "./posterLogo.js";
 
-/** Source typography stays intact; only the original logo is overlaid in HTML. */
-export function aiAnnouncePhotoHtml(photoPng: Buffer, logoPng: Buffer, background = { r: 23, g: 23, b: 23 }): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><style>
+import { brandFontCss } from "../shared/announceFont.js";
+import type { AnnounceLlmJson } from "./types.js";
+
+function escapeText(value: string) {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+type PosterText = Pick<AnnounceLlmJson, "title" | "subtitle" | "date" | "time" | "location">;
+
+export function aiAnnouncePhotoHtml(photoPng: Buffer, logoPng: Buffer, background = { r: 23, g: 23, b: 23 }, fields?: PosterText, fonts = ""): string {
+  const copy = fields ? `<section><h1>${escapeText(fields.title)}</h1><p>${escapeText(fields.subtitle)}</p><p>${[fields.date, fields.time, fields.location].filter(Boolean).map(escapeText).join(" · ")}</p></section>` : "";
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'"><style>
+${fonts}
+section{box-sizing:border-box;position:absolute;inset:auto 0 0;padding:100px 76px 84px;color:white;background:linear-gradient(transparent,rgba(10,10,12,.92) 75%);font:400 48px/1.12 Glanz,'Noto Sans Armenian',sans-serif;overflow-wrap:anywhere}
+h1{font:inherit;font-size:1.65em;margin:0}p{margin:.3em 0 0}p:empty{display:none}
 html,body{margin:0;width:1080px;height:1350px;overflow:hidden;background:rgb(${background.r},${background.g},${background.b})}
 .photo{position:absolute;inset:0;width:1080px;height:1350px;object-fit:contain}
 .logo{position:absolute;top:${CLUB_LOGO_LAYOUT.marginTop}px;right:${CLUB_LOGO_LAYOUT.marginRight}px;width:${CLUB_LOGO_LAYOUT.maxWidth}px;height:auto;object-fit:contain}
-</style></head><body><img class="photo" alt="" src="data:image/png;base64,${photoPng.toString("base64")}"><img class="logo" alt="" src="data:image/png;base64,${logoPng.toString("base64")}"></body></html>`;
+</style></head><body><img class="photo" alt="" src="data:image/png;base64,${photoPng.toString("base64")}">${copy}<img class="logo" alt="" src="data:image/png;base64,${logoPng.toString("base64")}"></body></html>`;
 }
 
-export async function renderAiAnnouncePhoto(photo: Buffer): Promise<
+export async function renderAiAnnouncePhoto(photo: Buffer, fields?: PosterText): Promise<
   { ok: true; png: Buffer; html: string; logo: PosterLogoMetadata } | { ok: false; error: string }
 > {
   const logo = await loadClubLogoPng();
@@ -30,13 +41,25 @@ export async function renderAiAnnouncePhoto(photo: Buffer): Promise<
     const wordmarkBounds = { left: bounds.left + Math.floor(native.left * scale), top: bounds.top + Math.floor(native.top * scale),
       width: Math.ceil((native.left + native.width) * scale) - Math.floor(native.left * scale),
       height: Math.ceil((native.top + native.height) * scale) - Math.floor(native.top * scale) };
-    const html = aiAnnouncePhotoHtml(contained.png, recolored.png, contained.background);
+    const html = aiAnnouncePhotoHtml(contained.png, recolored.png, contained.background, fields, fields ? await brandFontCss() : "");
     browser = await chromium.launch({ headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
     const context = await browser.newContext({ viewport: { width: 1080, height: 1350 }, deviceScaleFactor: 1, offline: true });
     await context.route("**/*", (route) => route.abort());
     const page = await context.newPage();
     await page.setContent(html, { waitUntil: "load", timeout: 20_000 });
     await page.waitForFunction("Array.from(document.images).every(image => image.complete && image.naturalWidth > 0)", undefined, { timeout: 10_000 });
+    if (fields) {
+      const fits = await page.evaluate(`(async () => {
+        await document.fonts.ready;
+        const panel = document.querySelector("section");
+        for (let size = 48; size >= 30; size -= 2) {
+          panel.style.fontSize = size + "px";
+          if (panel.offsetHeight <= 850) return true;
+        }
+        return false;
+      })()`);
+      if (!fits) return { ok: false, error: "Текст афиши не помещается. Сократите заголовок или описание." };
+    }
     const png = await page.screenshot({ type: "png", animations: "disabled" });
     return { ok: true, png, html, logo: { variant, bounds, wordmarkTop: recolored.wordmarkTop, wordmarkBounds } };
   } catch {

@@ -255,7 +255,7 @@ async function buildAndSendAnnounceDraft(
     const generated = await generateSubscriptionAnnouncePhoto(adminUserId, brief, systemPrompt, { signal });
     if (!generated.ok) return generated;
     gen = generated;
-    img = await renderAiAnnouncePhoto(generated.photo);
+    img = await renderAiAnnouncePhoto(generated.photo, generated.data);
     if (!img.ok) return img;
     console.log("[preflightPoster] HTML-слой оригинального логотипа, job", generated.jobId);
     await onStage?.("🎨 Афиша с логотипом готова. Арт-директор проверяет текст, композицию и читаемость…").catch(() => {});
