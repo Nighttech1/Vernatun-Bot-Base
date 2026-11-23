@@ -58,4 +58,13 @@ jobs:
           for bin in pg_dump nginx npm rsync; do command -v "$bin" || true; done
           curl -s -o /dev/null --max-time 12 -w 'local TLS site %{http_code}\n' --resolve vernatunspeakclub.com:443:127.0.0.1 https://vernatunspeakclub.com/ || true
           curl -s -o /dev/null --max-time 12 -w 'public site %{http_code}\n' https://vernatunspeakclub.com/ || true
+          journalctl -u vernatun-bot --since "20 min ago" --no-pager -o cat | python3 -c '
+          import re,sys
+          signs=["MODULE_NOT_FOUND","ERR_MODULE_NOT_FOUND","EACCES","Permission denied","PrismaClientInitializationError","Не удалось обновить кнопку","Бот запущен","PostgreSQL: подключение","ReferenceError","SyntaxError","TypeError","Failed to","code=exited","Cannot find module","Cannot find package","Environment variable not found","Error validating datasource","permission denied","ERR_REQUIRE_ESM"]
+          for line in sys.stdin:
+           hits=[x for x in signs if x in line]
+           if hits:
+            safe=re.findall(r"(?:/opt/vernatun-bot/[a-zA-Z0-9_./@-]+|P[0-9]{4}|status=[0-9]+/[A-Z]+)",line)
+            print(", ".join(hits), " ".join(safe)[:180])'
+          systemctl show vernatun-bot -p NRestarts -p ActiveState -p SubState
           REMOTE
