@@ -23,6 +23,7 @@ export type SubscriptionPhotoOptions = {
   timeoutMs?: number;
   pollMs?: number;
   signal?: AbortSignal;
+  revisionRemarks?: string[];
 };
 
 /** Fresh per-request jobs; no token or API key is sent to the isolated worker. */
@@ -65,7 +66,7 @@ export async function generateSubscriptionAnnouncePhoto(
     // model prevents a paraphrased copy followed by the same mandatory text.
     const generationBrief = stripSheetNoteFromBrief(brief).replace(/\*([^*]+)\*/g, " ").trim();
     if (!generationBrief) return { ok: false, error: "Укажите тему встречи помимо обязательного текста подписи." };
-    const job = { version: 1, id, kind: "generation", createdAt: Date.now(), brief: generationBrief, systemPrompt };
+    const job = { version: 1, id, kind: "generation", createdAt: Date.now(), brief: generationBrief, systemPrompt, revisionRemarks: options.revisionRemarks };
     const temporary = path.join(queue, `.${id}.tmp`);
     await fs.writeFile(temporary, JSON.stringify(job), { flag: "wx", mode: 0o660 });
     await fs.rename(temporary, path.join(queue, `${id}.json`));

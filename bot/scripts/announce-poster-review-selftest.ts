@@ -58,6 +58,7 @@ const previousProvider = process.env.ANNOUNCE_IMAGE_PROVIDER;
 const previousQueue = process.env.VERNATUN_ANNOUNCE_QUEUE_DIR;
 const fields = { post_text: "Обсуждаем Ереван.", title: "Ереван", subtitle: "Говорим вместе", date: "8 ноября", time: "19:00", location: "Клуб", footer: "" };
 async function nextJob(kind: string) {
+  await fs.writeFile(path.join(root, "worker-status.json"), JSON.stringify({ version: 1, ready: true, updatedAt: Date.now() }));
   for (let i = 0; i < 200; i++) {
     for (const name of await fs.readdir(path.join(root, "queue"))) {
       if (!name.endsWith(".json")) continue;
@@ -101,9 +102,10 @@ try {
   let photoDelay: Promise<void> | undefined; let strippedCanceledKeyboard = false;
   const replies: string[] = [];
   const privateMessages: string[] = [];
+  const progress: string[] = [];
   const mockBot = {
     command: () => {}, action: (name: string, handler: (ctx: unknown) => Promise<void>) => handlers.set(name, handler),
-    telegram: { sendMessage: async (_id: number, text: string) => { privateMessages.push(text); return { message_id: ++nextMessageId }; }, editMessageText: async () => true, editMessageReplyMarkup: async () => { strippedCanceledKeyboard = true; return true; },
+    telegram: { sendMessage: async (_id: number, text: string) => { privateMessages.push(text); return { message_id: ++nextMessageId }; }, editMessageText: async (_uid: number, _id: number, _inline: unknown, message: string) => { progress.push(message); return true; }, editMessageReplyMarkup: async () => { strippedCanceledKeyboard = true; return true; },
       sendPhoto: async (_id: number, _photo: unknown, extra: { reply_markup: { inline_keyboard: { callback_data?: string }[][] } }) => { sent.push(extra.reply_markup.inline_keyboard); const message_id = ++nextMessageId; photoMessageIds.push(message_id); if (photoDelay) await photoDelay; return { message_id }; } },
   } as unknown as Telegraf;
   const prisma = { contentConfig: { findUnique: async () => null } } as unknown as PrismaClient;
@@ -115,12 +117,36 @@ try {
   await fs.writeFile(path.join(root, "results", `${generationJob.id}.json`), JSON.stringify({ version: 1, id: generationJob.id, ok: true, builtInImageGeneration: true, photoFile: `${generationJob.id}.photo.png`, fields }));
   await fs.unlink(path.join(root, "queue", `${generationJob.id}.json`));
   await respondReview(await nextJob("art-director-review"), "remarks", ["Нужен более читаемый заголовок"]);
+  let previewsBefore = 0;
+  async function completeRevision(remarks: string[], verdict: "approve" | "remarks", nextRemarks: string[]) {
+    const job = await nextJob("generation");
+    assert.deepEqual(job.revisionRemarks, remarks);
+    assert.equal(job.brief, generationJob.brief);
+    assert.notEqual(job.id, generationJob.id);
+    await fs.writeFile(path.join(root, "results", `${job.id}.photo.png`), black);
+    await fs.writeFile(path.join(root, "results", `${job.id}.json`), JSON.stringify({ version: 1, id: job.id, ok: true, builtInImageGeneration: true, photoFile: `${job.id}.photo.png`, fields }));
+    await fs.unlink(path.join(root, "queue", `${job.id}.json`));
+    const review = await nextJob("art-director-review");
+    assert.equal(review.sourceJobId, job.id);
+    assert.deepEqual(review.revisionRemarks, remarks);
+    assert.equal(sent.length, previewsBefore, "No rejected preview reaches Telegram");
+    await respondReview(review, verdict, nextRemarks);
+  }
+  const firstRemarks = ["Нужен более читаемый заголовок"];
+  await completeRevision(firstRemarks, "remarks", ["Исправить кадрирование"]);
+  await completeRevision([...firstRemarks, "Исправить кадрирование"], "approve", []);
   for (let i = 0; i < 100 && !sent.length; i++) await new Promise(resolve => setTimeout(resolve, 50));
-  assert.equal(sent.length, 1, "Unapproved poster is still shown to the owner for review");
-  assert.equal(sent[0]!.flat().some(button => button.callback_data === "pf_ann_ok"), false, "No approve button for remarks");
-  await handlers.get("pf_ann_ok")!({ from: { id: 505 }, chat: { id: 505, type: "private" }, callbackQuery: { message: { message_id: photoMessageIds[0], chat: { id: 505, type: "private" } } }, answerCbQuery: async () => true, reply: async (text: string) => replies.push(text) });
-  assert.ok(replies.some(text => text.includes("Публикация этой афиши закрыта")), "Even a stale approval callback cannot publish an unapproved poster");
-  assert.equal((await fs.readdir(path.join(root, "queue"))).filter(name => name.endsWith(".json")).length, 0, "Review remarks must not schedule discussion questions");
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0]!.flat().some(button => button.callback_data === "pf_ann_ok"));
+  previewsBefore = sent.length;
+  assert.deepEqual(await runAnnounceDraftPipeline(mockBot, prisma, 507, {}, env, "Ереван, 8 ноября 19:00, Клуб"), { ok: true, pending: true });
+  await completeRevision([], "remarks", firstRemarks);
+  await completeRevision(firstRemarks, "remarks", firstRemarks);
+  await completeRevision(firstRemarks, "remarks", firstRemarks);
+  for (let i = 0; i < 100 && !progress.some(line => line.includes("После двух доработок")); i++) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.ok(progress.some(line => line.includes("После двух доработок") && line.includes(firstRemarks[0]!)));
+  assert.equal(sent.length, previewsBefore);
+  assert.equal((await fs.readdir(path.join(root, "queue"))).filter(name => name.endsWith(".json")).length, 0);
   // A properly approved preview still must not request questions when publication
   // fails (here: no configured channel/chat destinations). No live sends or data writes.
   assert.deepEqual(await runAnnounceDraftPipeline(mockBot, prisma, 506, {}, env, "Ереван, 8 ноября 19:00, Клуб"), { ok: true, pending: true });

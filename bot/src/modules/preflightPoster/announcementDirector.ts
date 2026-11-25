@@ -43,7 +43,7 @@ export async function reviewSubscriptionAnnouncePoster(
     const photoTemporary = path.join(root, "results", `.${id}.review.tmp`);
     await fs.writeFile(photoTemporary, poster, { flag: "wx", mode: 0o660 });
     await fs.rename(photoTemporary, path.join(root, "results", photoFile));
-    const job = { version: 1, id, kind: "art-director-review", createdAt: Date.now(), sourceJobId, photoFile, fields, logo };
+    const job = { version: 1, id, kind: "art-director-review", createdAt: Date.now(), sourceJobId, photoFile, fields, logo, revisionRemarks: options.revisionRemarks };
     const temporary = path.join(queue, `.${id}.tmp`);
     await fs.writeFile(temporary, JSON.stringify(job), { flag: "wx", mode: 0o660 });
     await fs.rename(temporary, path.join(queue, `${id}.json`));

@@ -43,6 +43,8 @@ export VERNATUN_VOCAB_TEST_OUTPUT="$work/evidence"
 cd "$stage"
 npm ci --no-audit --no-fund
 npm run build
+node scripts/announce-worker-selftest.mjs
+./node_modules/.bin/tsx scripts/announce-poster-review-selftest.ts
 ./node_modules/.bin/dotenv -e "$base/.env" -- ./node_modules/.bin/prisma migrate status
 ./node_modules/.bin/tsx scripts/announce-sheet-fetch-selftest.ts
 node scripts/announcement-sheet-health-selftest.mjs

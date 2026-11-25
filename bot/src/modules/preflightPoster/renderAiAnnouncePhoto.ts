@@ -12,10 +12,10 @@ function escapeText(value: string) {
 type PosterText = Pick<AnnounceLlmJson, "title" | "subtitle" | "date" | "time" | "location">;
 
 export function aiAnnouncePhotoHtml(photoPng: Buffer, logoPng: Buffer, background = { r: 23, g: 23, b: 23 }, fields?: PosterText, fonts = ""): string {
-  const copy = fields ? `<section><h1>${escapeText(fields.title)}</h1><p>${escapeText(fields.subtitle)}</p><p>${[fields.date, fields.time, fields.location].filter(Boolean).map(escapeText).join(" · ")}</p></section>` : "";
+  const copy = fields ? `<section><h1>${escapeText(fields.title)}</h1><p>${escapeText(fields.subtitle)}</p><p>${[fields.date, fields.time].filter(Boolean).map(escapeText).join(" · ")}</p><p>${escapeText(fields.location).replace(/(д\.)\s+(?=\d)/giu, "$1&nbsp;")}</p></section>` : "";
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'"><style>
 ${fonts}
-section{box-sizing:border-box;position:absolute;inset:auto 0 0;padding:100px 76px 84px;color:white;background:linear-gradient(transparent,rgba(10,10,12,.92) 75%);font:400 48px/1.12 Glanz,'Noto Sans Armenian',sans-serif;overflow-wrap:anywhere}
+section{box-sizing:border-box;position:absolute;inset:auto 0 0;padding:100px 76px 84px;color:white;background:linear-gradient(transparent,rgba(10,10,12,.92) 75%);font:400 48px/1.12 Glanz,'Noto Sans Armenian',sans-serif;overflow-wrap:break-word}
 h1{font:inherit;font-size:1.65em;margin:0}p{margin:.3em 0 0}p:empty{display:none}
 html,body{margin:0;width:1080px;height:1350px;overflow:hidden;background:rgb(${background.r},${background.g},${background.b})}
 .photo{position:absolute;inset:0;width:1080px;height:1350px;object-fit:contain}
