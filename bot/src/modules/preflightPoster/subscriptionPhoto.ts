@@ -33,7 +33,7 @@ export async function generateSubscriptionAnnouncePhoto(
   systemPrompt: string,
   options: SubscriptionPhotoOptions = {},
 ): Promise<
-  | { ok: true; data: AnnounceLlmJson; photo: Buffer; jobId: string }
+  | { ok: true; data: AnnounceLlmJson; photo: Buffer; jobId: string; layoutId?: string }
   | { ok: false; error: string }
 > {
   if (options.signal?.aborted) return { ok: false, error: "Генерация анонса отменена." };
@@ -115,7 +115,7 @@ export async function generateSubscriptionAnnouncePhoto(
           throw new Error("Invalid generated raster format");
         }
         if (options.signal?.aborted) return { ok: false, error: "Генерация анонса отменена." };
-        return { ok: true, data: finalizeAnnounceFields(data, brief, { exactTopicTitle: true }), photo, jobId: id };
+        return { ok: true, data: finalizeAnnounceFields(data, brief, { exactTopicTitle: true }), photo, jobId: id, layoutId: result.creative?.layoutId };
       }
       await new Promise((resolve) => setTimeout(resolve, pollMs));
     }
