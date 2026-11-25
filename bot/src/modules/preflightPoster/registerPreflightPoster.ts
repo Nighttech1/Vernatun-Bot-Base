@@ -182,7 +182,7 @@ export async function runAnnounceDraftPipeline(
   aiKeys: AiEnvKeys,
   env: EnvShape,
   brief: string,
-  options?: { presetBgFilename?: string; bgNumber?: number | null; sourceBrief?: string },
+  options?: { presetBgFilename?: string; bgNumber?: number | null; sourceBrief?: string; revisionRemarks?: string[] },
 ): Promise<{ ok: true; pending?: boolean } | { ok: false; error: string }> {
   if (publishingByAdmin.has(adminUserId)) return { ok: false, error: "Публикация уже выполняется. Дождитесь результата." };
   if (backgroundAnnounceRuns.has(adminUserId)) return { ok: false, error: "Ваш анонс уже создаётся. Дождитесь превью или отмените текущую генерацию." };
@@ -239,7 +239,7 @@ async function buildAndSendAnnounceDraft(
   aiKeys: AiEnvKeys,
   env: EnvShape,
   brief: string,
-  options?: { presetBgFilename?: string; bgNumber?: number | null; sourceBrief?: string },
+  options?: { presetBgFilename?: string; bgNumber?: number | null; sourceBrief?: string; revisionRemarks?: string[] },
   signal?: AbortSignal,
   onStage?: (text: string) => Promise<void>,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -251,30 +251,14 @@ async function buildAndSendAnnounceDraft(
   let bgFilename: string | undefined;
   let directorReview: AnnounceDraftState["artDirectorReview"];
   if (subscriptionMode) {
-    const maxRevisions = 2;
-    let revisionRemarks: string[] = [];
-    for (let attempt = 0; ; attempt++) {
-      const jobOptions = { signal, revisionRemarks };
-      const generated = await generateSubscriptionAnnouncePhoto(adminUserId, brief, systemPrompt, jobOptions);
-      if (!generated.ok) return generated;
-      const rendered = await renderAiAnnouncePhoto(generated.photo, generated.data, generated.layoutId);
-      if (!rendered.ok) return rendered;
-      await onStage?.("🎨 Арт-директор проверяет готовую афишу с текстом и логотипом…").catch(() => {});
-      const reviewed = await reviewSubscriptionAnnouncePoster(generated.jobId, rendered.png, generated.data, rendered.logo, jobOptions);
-      if (!reviewed.ok) return reviewed;
-      if (reviewed.review.verdict === "approve") {
-        gen = generated;
-        img = rendered;
-        directorReview = reviewed.review;
-        break;
-      }
-      if (attempt === maxRevisions) {
-        const remaining = reviewed.review.remarks.map(remark => "• " + remark).join("\n");
-        return { ok: false, error: "После двух доработок остались замечания. Превью не отправлено.\n" + remaining.slice(0, 3500) };
-      }
-      revisionRemarks = [...new Set([...revisionRemarks, ...reviewed.review.remarks])];
-      await onStage?.(`🎨 Дорабатываю афишу по замечаниям арт-директора (${attempt + 1} из ${maxRevisions})…`).catch(() => {});
-    }
+    const jobOptions = { signal, revisionRemarks: options?.revisionRemarks ?? [] };
+    gen = await generateSubscriptionAnnouncePhoto(adminUserId, brief, systemPrompt, jobOptions);
+    if (!gen.ok) return gen;
+    img = await renderAiAnnouncePhoto(gen.photo, gen.data, gen.layoutId);
+    if (!img.ok) return img;
+    await onStage?.("🎨 Проверяю текст, дату и читаемость афиши…").catch(() => {});
+    const reviewed = await reviewSubscriptionAnnouncePoster(gen.jobId, img.png, gen.data, img.logo, { ...jobOptions, timeoutMs: 60_000 });
+    directorReview = reviewed.ok ? reviewed.review : { verdict: "unavailable", remarks: [reviewed.error] };
   } else {
     console.log("[preflightPoster] Генерация текста (LLM)…");
     gen = await generateAnnounceFromBrief(aiKeys, brief, systemPrompt);
@@ -290,8 +274,9 @@ async function buildAndSendAnnounceDraft(
   }
   if (!img.ok) return img;
   const allowApprove = canApproveAnnounceDraft({ generationProvider: subscriptionMode ? "codex-subscription" : undefined, artDirectorReview: directorReview });
-  if (!allowApprove) return { ok: false, error: "Арт-директор не подтвердил готовность афиши." };
-  const reviewPlain = directorReview ? "🎨 Арт-директор одобрил афишу. Публикация — после вашего подтверждения." : "";
+  const reviewPlain = !directorReview ? "" : allowApprove
+    ? "🎨 Афиша проверена. Публикация — после вашего подтверждения."
+    : ["🎨 " + (directorReview.verdict === "remarks" ? "Замечания к афише" : "Проверка недоступна"), ...directorReview.remarks.map(text => "• " + text), "Можно перегенерировать афишу."].join("\n");
 
   const previewDestination = resolveAnnouncePublishDestinations(env, (await getChatRoutingSnapshot(prisma)).listenMode);
   const destHint = formatPublishDestinationsHint(previewDestination);
@@ -508,6 +493,7 @@ export function registerPreflightPoster(
     const r = await runAnnounceDraftPipeline(bot, prisma, uid, aiKeys, env, brief, {
       sourceBrief: d?.sourceBrief ?? brief,
       bgNumber: d?.bgNumber ?? extractBackgroundNumberFromBrief(brief),
+      revisionRemarks: d.artDirectorReview?.verdict === "remarks" ? d.artDirectorReview.remarks : undefined,
     });
     if (!r.ok) await ctx.reply(`Перегенерация не удалась: ${r.error}`);
   });

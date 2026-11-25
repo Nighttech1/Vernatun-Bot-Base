@@ -117,35 +117,10 @@ try {
   await fs.writeFile(path.join(root, "results", `${generationJob.id}.json`), JSON.stringify({ version: 1, id: generationJob.id, ok: true, builtInImageGeneration: true, photoFile: `${generationJob.id}.photo.png`, fields }));
   await fs.unlink(path.join(root, "queue", `${generationJob.id}.json`));
   await respondReview(await nextJob("art-director-review"), "remarks", ["Нужен более читаемый заголовок"]);
-  let previewsBefore = 0;
-  async function completeRevision(remarks: string[], verdict: "approve" | "remarks", nextRemarks: string[]) {
-    const job = await nextJob("generation");
-    assert.deepEqual(job.revisionRemarks, remarks);
-    assert.equal(job.brief, generationJob.brief);
-    assert.notEqual(job.id, generationJob.id);
-    await fs.writeFile(path.join(root, "results", `${job.id}.photo.png`), black);
-    await fs.writeFile(path.join(root, "results", `${job.id}.json`), JSON.stringify({ version: 1, id: job.id, ok: true, builtInImageGeneration: true, photoFile: `${job.id}.photo.png`, fields }));
-    await fs.unlink(path.join(root, "queue", `${job.id}.json`));
-    const review = await nextJob("art-director-review");
-    assert.equal(review.sourceJobId, job.id);
-    assert.deepEqual(review.revisionRemarks, remarks);
-    assert.equal(sent.length, previewsBefore, "No rejected preview reaches Telegram");
-    await respondReview(review, verdict, nextRemarks);
-  }
-  const firstRemarks = ["Нужен более читаемый заголовок"];
-  await completeRevision(firstRemarks, "remarks", ["Исправить кадрирование"]);
-  await completeRevision([...firstRemarks, "Исправить кадрирование"], "approve", []);
   for (let i = 0; i < 100 && !sent.length; i++) await new Promise(resolve => setTimeout(resolve, 50));
-  assert.equal(sent.length, 1);
-  assert.ok(sent[0]!.flat().some(button => button.callback_data === "pf_ann_ok"));
-  previewsBefore = sent.length;
-  assert.deepEqual(await runAnnounceDraftPipeline(mockBot, prisma, 507, {}, env, "Ереван, 8 ноября 19:00, Клуб"), { ok: true, pending: true });
-  await completeRevision([], "remarks", firstRemarks);
-  await completeRevision(firstRemarks, "remarks", firstRemarks);
-  await completeRevision(firstRemarks, "remarks", firstRemarks);
-  for (let i = 0; i < 100 && !progress.some(line => line.includes("После двух доработок")); i++) await new Promise(resolve => setTimeout(resolve, 50));
-  assert.ok(progress.some(line => line.includes("После двух доработок") && line.includes(firstRemarks[0]!)));
-  assert.equal(sent.length, previewsBefore);
+  assert.equal(sent.length, 1, "Show the first rendered draft even when corrections are needed");
+  assert.equal(sent[0]!.flat().some(button => button.callback_data === "pf_ann_ok"), false);
+  assert.ok(sent[0]!.flat().some(button => button.callback_data === "pf_ann_regen"));
   assert.equal((await fs.readdir(path.join(root, "queue"))).filter(name => name.endsWith(".json")).length, 0);
   // A properly approved preview still must not request questions when publication
   // fails (here: no configured channel/chat destinations). No live sends or data writes.
