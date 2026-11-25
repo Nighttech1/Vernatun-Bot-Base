@@ -11,19 +11,35 @@ function escapeText(value: string) {
 }
 type PosterText = Pick<AnnounceLlmJson, "title" | "subtitle" | "date" | "time" | "location">;
 
-export function aiAnnouncePhotoHtml(photoPng: Buffer, logoPng: Buffer, background = { r: 23, g: 23, b: 23 }, fields?: PosterText, fonts = ""): string {
-  const copy = fields ? `<section><h1>${escapeText(fields.title)}</h1><p>${escapeText(fields.subtitle)}</p><p>${[fields.date, fields.time].filter(Boolean).map(escapeText).join(" · ")}</p><p>${escapeText(fields.location).replace(/(д\.)\s+(?=\d)/giu, "$1&nbsp;")}</p></section>` : "";
+// left, top, width and height as percentages of the 4:5 canvas.
+type Zone = [number, number, number, number];
+type Layout = { heading: Zone; details: Zone; align: "left" | "center" | "right"; detailsAlign?: "left" | "center" | "right" };
+const layouts: Record<string, Layout> = {
+  "left-editorial": { heading: [8, 20, 46, 27], details: [8, 74, 64, 19], align: "left" },
+  "bottom-cinema": { heading: [8, 61, 84, 19], details: [8, 81, 84, 13], align: "center" },
+  "upper-left-open": { heading: [8, 10, 59, 24], details: [8, 38, 65, 18], align: "left" },
+  "central-pause": { heading: [12, 28, 76, 25], details: [8, 74, 65, 19], align: "center", detailsAlign: "left" },
+  "diagonal-story": { heading: [8, 20, 54, 27], details: [46, 73, 46, 20], align: "left", detailsAlign: "right" },
+  "lower-left-observation": { heading: [8, 60, 59, 25], details: [8, 9, 59, 19], align: "left" },
+};
+function zoneStyle([left, top, width, height]: Zone, align: string) {
+  return `left:${left}%;top:${top}%;width:${width}%;height:${height}%;text-align:${align}`;
+}
+
+export function aiAnnouncePhotoHtml(photoPng: Buffer, logoPng: Buffer, background = { r: 23, g: 23, b: 23 }, fields?: PosterText, fonts = "", layoutId?: string): string {
+  const layout = layoutId && Object.prototype.hasOwnProperty.call(layouts, layoutId) ? layouts[layoutId] : layouts["bottom-cinema"];
+  const copy = fields ? `<section style="${zoneStyle(layout.heading, layout.align)}"><div><h1>${escapeText(fields.title)}</h1><p>${escapeText(fields.subtitle)}</p></div></section><section style="${zoneStyle(layout.details, layout.detailsAlign ?? layout.align)}"><div><p>${[fields.date, fields.time].filter(Boolean).map(escapeText).join(" · ")}</p><p>${escapeText(fields.location).replace(/(д\.)\s+(?=\d)/giu, "$1&nbsp;")}</p></div></section>` : "";
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'"><style>
 ${fonts}
-section{box-sizing:border-box;position:absolute;inset:auto 0 0;padding:100px 76px 84px;color:white;background:linear-gradient(transparent,rgba(10,10,12,.92) 75%);font:400 48px/1.12 Glanz,'Noto Sans Armenian',sans-serif;overflow-wrap:break-word}
-h1{font:inherit;font-size:1.65em;margin:0}p{margin:.3em 0 0}p:empty{display:none}
+section{position:absolute;display:flex;flex-direction:column;justify-content:center;color:white;text-shadow:0 2px 6px #141414,0 0 18px #141414;font:400 48px/1.12 Glanz,'Noto Sans Armenian',sans-serif;overflow-wrap:anywhere}
+section>div{flex:none}h1{font:inherit;font-size:1.65em;margin:0}p{margin:0}p+p,h1+p{margin-top:.25em}p:empty{display:none}
 html,body{margin:0;width:1080px;height:1350px;overflow:hidden;background:rgb(${background.r},${background.g},${background.b})}
 .photo{position:absolute;inset:0;width:1080px;height:1350px;object-fit:contain}
 .logo{position:absolute;top:${CLUB_LOGO_LAYOUT.marginTop}px;right:${CLUB_LOGO_LAYOUT.marginRight}px;width:${CLUB_LOGO_LAYOUT.maxWidth}px;height:auto;object-fit:contain}
 </style></head><body><img class="photo" alt="" src="data:image/png;base64,${photoPng.toString("base64")}">${copy}<img class="logo" alt="" src="data:image/png;base64,${logoPng.toString("base64")}"></body></html>`;
 }
 
-export async function renderAiAnnouncePhoto(photo: Buffer, fields?: PosterText): Promise<
+export async function renderAiAnnouncePhoto(photo: Buffer, fields?: PosterText, layoutId?: string): Promise<
   { ok: true; png: Buffer; html: string; logo: PosterLogoMetadata } | { ok: false; error: string }
 > {
   const logo = await loadClubLogoPng();
@@ -41,7 +57,7 @@ export async function renderAiAnnouncePhoto(photo: Buffer, fields?: PosterText):
     const wordmarkBounds = { left: bounds.left + Math.floor(native.left * scale), top: bounds.top + Math.floor(native.top * scale),
       width: Math.ceil((native.left + native.width) * scale) - Math.floor(native.left * scale),
       height: Math.ceil((native.top + native.height) * scale) - Math.floor(native.top * scale) };
-    const html = aiAnnouncePhotoHtml(contained.png, recolored.png, contained.background, fields, fields ? await brandFontCss() : "");
+    const html = aiAnnouncePhotoHtml(contained.png, recolored.png, contained.background, fields, fields ? await brandFontCss() : "", layoutId);
     browser = await chromium.launch({ headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
     const context = await browser.newContext({ viewport: { width: 1080, height: 1350 }, deviceScaleFactor: 1, offline: true });
     await context.route("**/*", (route) => route.abort());
@@ -51,12 +67,15 @@ export async function renderAiAnnouncePhoto(photo: Buffer, fields?: PosterText):
     if (fields) {
       const fits = await page.evaluate(`(async () => {
         await document.fonts.ready;
-        const panel = document.querySelector("section");
-        for (let size = 48; size >= 30; size -= 2) {
-          panel.style.fontSize = size + "px";
-          if (panel.offsetHeight <= 850) return true;
+        for (const panel of document.querySelectorAll("section")) {
+          const content = panel.firstElementChild;
+          for (let size = 48; size >= 30; size -= 2) {
+            panel.style.fontSize = size + "px";
+            if (content.offsetHeight <= panel.clientHeight && content.scrollWidth <= panel.clientWidth) break;
+            if (size === 30) return false;
+          }
         }
-        return false;
+        return true;
       })()`);
       if (!fits) return { ok: false, error: "Текст афиши не помещается. Сократите заголовок или описание." };
     }

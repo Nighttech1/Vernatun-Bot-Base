@@ -257,7 +257,7 @@ async function buildAndSendAnnounceDraft(
       const jobOptions = { signal, revisionRemarks };
       const generated = await generateSubscriptionAnnouncePhoto(adminUserId, brief, systemPrompt, jobOptions);
       if (!generated.ok) return generated;
-      const rendered = await renderAiAnnouncePhoto(generated.photo, generated.data);
+      const rendered = await renderAiAnnouncePhoto(generated.photo, generated.data, generated.layoutId);
       if (!rendered.ok) return rendered;
       await onStage?.("🎨 Арт-директор проверяет готовую афишу с текстом и логотипом…").catch(() => {});
       const reviewed = await reviewSubscriptionAnnouncePoster(generated.jobId, rendered.png, generated.data, rendered.logo, jobOptions);
