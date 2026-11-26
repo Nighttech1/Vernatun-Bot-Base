@@ -49,6 +49,13 @@ async function run() {
     assert.ok(edited.description.includes("\nи новой строкой"));
     assert.equal(parse(["28.11.26,18-00,Воллейбол,,,,,Черновик,,"]).length, 0);
     assert.equal((await refreshCalendar(db, true, transport)).stale, false);
+    const alternate = (url: Parameters<typeof fetch>[0]) =>
+      String(url).includes("/gviz/tq") ? transport() : Promise.resolve(new Response("", { status: 503 }));
+    assert.equal((await refreshCalendar(db, true, alternate)).stale, false);
+    const emptyAlternate = async (url: Parameters<typeof fetch>[0]) =>
+      String(url).includes("/gviz/tq") ? new Response(header) : new Response("", { status: 503 });
+    assert.equal((await refreshCalendar(db, true, emptyAlternate)).stale, true);
+    assert.equal((await db.event.findUniqueOrThrow({ where: { sourceId: seed } })).status, "published");
     const e = await db.event.update({
       where: { sourceId: seed },
       data: { maxCapacity: 1 },

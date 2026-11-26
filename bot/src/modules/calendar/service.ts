@@ -4,6 +4,8 @@ import type { PrismaClient } from "@prisma/client";
 
 
 const scheduleSheet = "https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/export?format=csv&gid=711315998";
+// This Google Sheets CSV endpoint serves the same tab without the export download redirect.
+const directScheduleCsv = "https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/gviz/tq?tqx=out:csv&gid=711315998&range=A2:J&headers=1";
 const headers = ["Дата", "Время", "Тип мероприятия", "Описание", "Название", "Место", "Ссылка", "Статус", "Изображение", "_ID"];
 const sheetKinds = new Map([
   ["разговорный клуб", "talk"], ["разговорный", "talk"], ["танцы", "dance"],
@@ -155,12 +157,27 @@ export async function refreshCalendar(
     return { updatedAt: last.updatedAt, stale: false };
   try {
     const requestedAt = new Date().toISOString();
-    const options = { cache: "no-store" as const, signal: AbortSignal.timeout(12000) };
-    const res = await transport(scheduleSheet, options);
-    if (!res.ok) throw new Error("Calendar unavailable");
-    const snap = parseSnapshot(sheetSnapshot(await res.text(), requestedAt));
-    const stamp = new Date(snap.updatedAt);
-    const revision = "schedule-v1:" + snap.revision;
+    let snap: Snapshot | undefined;
+    for (const url of [scheduleSheet, directScheduleCsv]) {
+      try {
+        const options = { cache: "no-store" as const, signal: AbortSignal.timeout(9000) };
+        const res = await transport(url, options);
+        if (!res.ok) throw Error("http_" + res.status);
+        const candidate = parseSnapshot(sheetSnapshot(await res.text(), requestedAt));
+        // A secondary export must not cancel every existing booking due to an empty response.
+        if (url === directScheduleCsv && !candidate.events.length) throw Error("empty_secondary");
+        snap = candidate;
+        break;
+      } catch (error) {
+        // Log only the class of failure. Do not log sheet contents or URLs.
+        const code = error instanceof Error && /^http_[0-9]{3}$/.test(error.message) ? error.message : error instanceof Error ? error.name : "error";
+        console.warn("[calendar] CSV " + (url === scheduleSheet ? "export" : "direct") + ": " + code);
+      }
+    }
+    if (!snap) throw Error("calendar_source_unavailable");
+    const snapshot = snap;
+    const stamp = new Date(snapshot.updatedAt);
+    const revision = "schedule-v1:" + snapshot.revision;
     const updatedAt = await db.$transaction(
       async (tx) => {
         // Serialize full snapshots, including the first empty one, across all instances.
@@ -168,8 +185,8 @@ export async function refreshCalendar(
         const current = await tx.calendarSync.findUnique({ where: { id: 1 } });
         if (current && current.updatedAt >= stamp) return current.updatedAt;
         if (current?.revision !== revision) {
-          const sourceIds = new Set(snap.events.map(e => e.id));
-          for (const e of snap.events) {
+          const sourceIds = new Set(snapshot.events.map(e => e.id));
+          for (const e of snapshot.events) {
             // Adding a permanent _ID to an existing time slot must retain its bookings.
             const previousId = slotId(e.date, e.startTime, e.kind);
             if (previousId !== e.id && !sourceIds.has(previousId)) {
@@ -218,7 +235,7 @@ export async function refreshCalendar(
           }
           await tx.event.updateMany({
             where: {
-              sourceId: { not: null, notIn: snap.events.map((e) => e.id) },
+              sourceId: { not: null, notIn: snapshot.events.map((e) => e.id) },
               status: "published",
             },
             data: { status: "cancelled" },
@@ -234,7 +251,9 @@ export async function refreshCalendar(
       { timeout: 30000 },
     );
     return { updatedAt, stale: false };
-  } catch {
+  } catch (error) {
+    console.warn("[calendar] Refresh failed:", error instanceof Error ? error.name : "error",
+      error && typeof error === "object" && "code" in error && /^P[0-9]{4}$/.test(String(error.code)) ? error.code : "");
     return { updatedAt: last?.updatedAt ?? null, stale: true };
   }
 }

@@ -9,7 +9,12 @@ live=/opt/vernatun-bot/bot
 app=/opt/vernatun-miniapp
 prev=$(readlink -e "$app/current")
 test -d "$prev/miniapp"
-test "$(cat "$live/.deployed-revision")" = "$expected"
+deployed=$(cat "$live/.deployed-revision")
+# The first family release was rolled back after the Sheets download failed.
+if [[ "$expected" == 8425e9d502c10b9eadd7eb257f7bef1ba5e2583f && "$deployed" == fbe396340684ca00bdcb4e31779ce75eeb911577 ]]; then
+  expected=$deployed
+fi
+test "$deployed" = "$expected"
 systemctl is-active --quiet vernatun-miniapp vernatun-bot
 stage=$(mktemp -d /opt/.vernatun-calendar-XXXXXXXX)
 backup=$(mktemp -d /var/backups/vernatun-calendar-XXXXXXXX)
@@ -24,8 +29,8 @@ unitdir=/etc/systemd/system/vernatun-bot.service.d
 dropin="$unitdir/40-family-invites.conf"
 if [[ -f "$dropin" ]]; then cp -p "$dropin" "$backup/family.conf"; fi
 new="$app/releases/$revision"
-test ! -e "$new"
-mv "$stage/app" "$new"; chmod -R a+rX "$new"
+if [[ -e "$new" ]]; then new=$(mktemp -d "$app/releases/$revision-XXXXXXXX"); fi
+mv -T "$stage/app" "$new"; chmod -R a+rX "$new"
 switch_app() { ln -s "$1" "$stage/link"; mv -Tf "$stage/link" "$app/current"; }
 rollback() {
   rc=$?; trap - ERR; set +e
