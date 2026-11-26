@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { retrieveRawInitData } from "@telegram-apps/sdk-react";
 import Image from "next/image";
 import { ChevronLeft, ChevronRight, Check } from "lucide-react";
+import FamilyInvites from "@/components/family/FamilyInvites";
 import "./schedule.css";
 
 type Meeting = {
@@ -342,6 +343,7 @@ export default function Home() {
                           <Check size={19} aria-hidden /> Вы записаны
                         </p>
                       )}
+                      {event.booked && event.status === "published" && <FamilyInvites />}
                       {inactive ? (
                         <p>
                           {event.status === "cancelled"

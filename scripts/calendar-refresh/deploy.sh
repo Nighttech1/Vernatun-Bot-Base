@@ -20,6 +20,9 @@ mkdir -p "$backup/bot"
 while IFS= read -r p; do
   if test -e "$live/$p"; then (cd "$live" && cp -a --parents "$p" "$backup/bot"); fi
 done < "$backup/paths"
+unitdir=/etc/systemd/system/vernatun-bot.service.d
+dropin="$unitdir/40-family-invites.conf"
+if [[ -f "$dropin" ]]; then cp -p "$dropin" "$backup/family.conf"; fi
 new="$app/releases/$revision"
 test ! -e "$new"
 mv "$stage/app" "$new"; chmod -R a+rX "$new"
@@ -30,12 +33,18 @@ rollback() {
   while IFS= read -r p; do
     if test -f "$backup/bot/$p"; then cp -a "$backup/bot/$p" "$live/$p"; else rm -f "$live/$p"; fi
   done < "$backup/paths"
+  if [[ -f "$backup/family.conf" ]]; then cp -p "$backup/family.conf" "$dropin"; else rm -f "$dropin"; fi
+  systemctl daemon-reload
   switch_app "$prev"; systemctl restart vernatun-miniapp
   systemctl start vernatun-bot
   exit "$rc"
 }
 trap rollback ERR
 systemctl stop vernatun-bot
+install -d -m 755 "$unitdir"
+printf '%s\n' '[Service]' 'RuntimeDirectory=vernatun-family' 'RuntimeDirectoryMode=0755' 'Environment=VERNATUN_FAMILY_SOCKET_ENABLED=1' > "$dropin"
+chmod 644 "$dropin"
+systemctl daemon-reload
 rsync -a --no-owner --no-group --omit-dir-times --chmod=D755,F644 "$stage/patch/" "$live/"
 switch_app "$new"
 systemctl restart vernatun-miniapp
@@ -48,7 +57,20 @@ import dotenv from 'dotenv';
 import {PrismaClient} from '@prisma/client';
 import {refreshCalendar} from './dist/modules/calendar/service.js';
 import {upcomingGuestLists} from './dist/modules/calendar/organizer.js';
-process.env.DATABASE_URL = dotenv.parse(readFileSync('../.env')).DATABASE_URL;
+const env = dotenv.parse(readFileSync('../.env'));
+process.env.DATABASE_URL = env.DATABASE_URL;
+// Read-only end-to-end probe through the Mini App to the running bot. No invitations sent.
+const {createHmac} = await import('node:crypto');
+const data = new URLSearchParams({auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:42,first_name:'Probe'})});
+const key = createHmac('sha256','WebAppData').update(env.BOT_TOKEN).digest();
+data.set('hash',createHmac('sha256',key).update([...data].map(([k,v])=>k+'='+v).join('\n')).digest('hex'));
+let reachable = false;
+for (let attempt=0; attempt<20; attempt++) {
+  const result = await fetch('http://127.0.0.1:91/club-app/api/family-invites',{headers:{authorization:'tma '+data}});
+  if (result.ok && typeof (await result.json()).subscribed === 'boolean') {reachable=true; break;}
+  await new Promise(resolve=>setTimeout(resolve,1000));
+}
+if (!reachable) throw Error('Family invitation service unavailable');
 const db = new PrismaClient();
 try {
   const sync = await refreshCalendar(db, true);

@@ -1,3 +1,4 @@
+import { listenForFamilySubscriptions } from "./modules/broadcaster/familySubscription.js";
 import { miniAppUrl } from "./modules/calendar/url.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -437,6 +438,9 @@ async function main() {
   }
 
   const calendarUrl = miniAppUrl();
+  if (calendarUrl && process.env.VERNATUN_FAMILY_SOCKET_ENABLED === "1") {
+    await listenForFamilySubscriptions(env.botToken).catch(() => console.error("[family] Subscription socket unavailable"));
+  }
   if (calendarUrl) await bot.telegram.setChatMenuButton({ menuButton: { type: "web_app", text: "Расписание и запись", web_app: { url: calendarUrl } } }).catch(() => console.warn("Не удалось обновить кнопку меню афиши."));
   await bot.telegram.deleteWebhook({ drop_pending_updates: false }).catch((e) => {
     console.warn("deleteWebhook before launch:", e);
