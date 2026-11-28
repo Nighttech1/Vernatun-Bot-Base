@@ -6,8 +6,6 @@ import { refreshCalendar } from "./service.js";
 
 import { packInviteStatsMessages } from "../broadcaster/inviteStatsReport.js";
 
-export const nextInvite = new Map<number, string>();
-
 export async function upcomingGuestLists(db: PrismaClient, now = new Date()) {
   const meetings = await db.event.findMany({
     where: { sourceId: { not: null }, status: "published", startAt: { gt: now } },
@@ -218,32 +216,5 @@ export function registerCalendarAdmin(
       return "Условия записи обновлены.";
     });
     await ctx.reply(message);
-  });
-  bot.command("calendar_invite", async (ctx) => {
-    if (!(await allowed(ctx))) return;
-    const id = ctx.message.text.trim().split(/\s+/)[1];
-    nextInvite.delete(ctx.from.id);
-    if (!id || id === "off") {
-      await ctx.reply(
-        "Привязка снята. /calendar_invite ID — выбрать встречу для следующего превью.",
-      );
-      return;
-    }
-    const sync = await refreshCalendar(db, true);
-    const e = await db.event.findUnique({ where: { sourceId: id } });
-    if (
-      sync.stale ||
-      !e ||
-      e.status !== "published" ||
-      e.startAt <= new Date() ||
-      e.broadcastId
-    ) {
-      await ctx.reply("Встреча недоступна для привязки.");
-      return;
-    }
-    nextInvite.set(ctx.from.id, id);
-    await ctx.reply(
-      `Для следующего превью выбрана встреча «${e.title}». Проверьте ID перед отправкой.`,
-    );
   });
 }

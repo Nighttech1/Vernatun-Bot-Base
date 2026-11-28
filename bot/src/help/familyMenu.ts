@@ -55,10 +55,8 @@ export function cartelQuickInlineKeyboard(options: { meetingQuestions?: boolean 
       Markup.button.callback("База семьи для рассылки", CB_INVITE_FAMILY_BASE),
     ],
     [
-      Markup.button.callback(
-        "Отправить анонс с оплатой / без оплаты",
-        CB_INVITE_ANNOUNCE_PAY_CHOICE,
-      ),
+      Markup.button.callback("📨 Анонс", CB_INVITE_SEND_FREE),
+      Markup.button.callback("💳 Анонс с оплатой", CB_INVITE_SEND_PAID),
     ],
     [
       Markup.button.callback("📬 Анонсы всем", CB_INVITE_AUDIENCE_ALL),
@@ -100,4 +98,3 @@ export function cartelQuickInlineKeyboard(options: { meetingQuestions?: boolean 
     ],
   ]);
 }
-

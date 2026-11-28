@@ -35,7 +35,7 @@ jobs:
           DATABASE_URL: postgresql://vern@127.0.0.1:5432/calendar_test
           NEXT_TELEMETRY_DISABLED: "1"
         run: bash scripts/calendar-refresh/build.sh
-      - name: Deploy invitations and verify the live calendar
+      - name: Deploy nearest published invitation preview
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}

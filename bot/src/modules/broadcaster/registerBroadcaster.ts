@@ -1,4 +1,4 @@
-import { upcomingGuestLists, calendarReport, nextInvite, registerCalendarAdmin } from "../calendar/organizer.js";
+import { upcomingGuestLists, calendarReport, registerCalendarAdmin } from "../calendar/organizer.js";
 import { miniAppUrl } from "../calendar/url.js";
 import { BookingError, changeBooking, refreshCalendar } from "../calendar/service.js";
 import { prisma as calendarDb } from "../../db.js";
@@ -23,7 +23,6 @@ import {
   inviteAnnouncePayModeKeyboard,
   publicFamilyInlineKeyboard,
 } from "../../help/familyMenu.js";
-import { readLessonAnnounceReady } from "../../content/lessonAnnounceCache.js";
 import { sendLessonAnnounceAttendancePoll } from "../../content/lessonAnnounceAttendancePoll.js";
 import { isBroadcasterAdmin } from "./broadcasterAdmin.js";
 import { buildFamilyCheckinBaseMessages } from "./familyCheckinBase.js";
@@ -41,7 +40,7 @@ import {
   getLatestInviteBroadcastMeta,
   setLatestInviteBroadcastId,
 } from "./latestInviteBroadcast.js";
-import { loadLastMeetingAnnounce } from "./lastMeetingAnnounce.js";
+import { loadNextPublishedAnnounce } from "./lastMeetingAnnounce.js";
 import { trySendCatchUpInviteToNewMember } from "./catchUpInvite.js";
 import { buildPersonalInviteCaption } from "./inviteCaption.js";
 import { captureInviteContent } from "./inviteContentFingerprint.js";
@@ -100,7 +99,7 @@ type InviteDraft = {
   requiresPayment: boolean;
   previewMessageId?: number;
   approvedAudience?: Awaited<ReturnType<typeof getInviteAudienceMode>>;
-  calendarSourceId?: string;
+  meetingStart?: number;
   approvedRecipients?: CheckinUser[];
 };
 
@@ -333,15 +332,20 @@ async function runInviteMeetingCampaign(
   const meetingDateYmd = freshness.meetingDateYmd;
 
   const broadcastId = Date.now().toString(36);
-  if (draft.calendarSourceId && audienceMode === "all") {
-    const fresh = await refreshCalendar(calendarDb, true);
-    const active = await calendarDb.event.findUnique({ where: { sourceId: draft.calendarSourceId } });
-    const moscowDay = active && new Date(active.startAt.getTime()+10800000).toISOString().slice(0,10);
-    if (fresh.stale || !active || moscowDay !== meetingDateYmd) throw new Error("Calendar event no longer matches invite");
-    const bound = await calendarDb.event.updateMany({ where: { id: active.id, broadcastId: null, bookingClosed: false,
-      startAt: { equals: active.startAt, gt: new Date() }, status: "published" }, data: { broadcastId,
-      ...(draft.requiresPayment ? { price: 40000, feeMode: "transfer" } : {}) } });
-    if (!bound.count) throw new Error("Calendar event unavailable or already linked");
+  // A unique schedule entry can receive poll bookings without an organizer picking it.
+  if (draft.meetingStart && audienceMode === "all" && miniAppUrl()) {
+    const startAt = new Date(draft.meetingStart);
+    const matches = await calendarDb.event.findMany({
+      where: { sourceId: { not: null }, startAt, status: "published" },
+      select: { id: true, feeMode: true }, take: 2,
+    });
+    const event = matches.length === 1 ? matches[0] : undefined;
+    if (event && (draft.requiresPayment || event.feeMode !== "transfer")) {
+      await calendarDb.event.updateMany({
+        where: { id: event.id, startAt, status: "published", bookingClosed: false, broadcastId: null },
+        data: { broadcastId, ...(draft.requiresPayment ? { price: 40000, feeMode: "transfer" } : {}) },
+      });
+    }
   }
   const audienceLabel = formatInviteAudienceModeRu(audienceMode);
   await ctx.reply(
@@ -439,26 +443,9 @@ async function showInvitePreview(ctx: Context, draft: InviteDraft, env: EnvShape
   const audienceMode = await getInviteAudienceMode();
   const recipients = await listInviteRecipients(draft.adminUserId, { username: ctx.from?.username, firstName: ctx.from?.first_name }, { mode: audienceMode, env });
   const audienceNote = `\n📬 Аудитория этого превью: <b>${formatInviteAudienceModeRu(audienceMode)}</b>, получателей: ${recipients.length}. При изменении аудитории потребуется новое превью.\n`;
-  draft.calendarSourceId = audienceMode === "all" && miniAppUrl() ? nextInvite.get(draft.adminUserId) : undefined;
-  if (miniAppUrl() && audienceMode === "all") {
-    const fresh = await refreshCalendar(calendarDb, true);
-    if (fresh.stale) { await ctx.reply("Не удалось проверить афишу. Повторите превью после обновления расписания."); return; }
-    const day = new Date(initialFreshness.meetingDateYmd + "T00:00:00+03:00");
-    const candidates = await calendarDb.event.findMany({ where: { sourceId: { not: null }, status: "published",
-      startAt: { gte: day, lt: new Date(day.getTime()+86400000) } } });
-    const selected = candidates.find(e => e.sourceId === draft.calendarSourceId);
-    if ((draft.calendarSourceId || candidates.length) && (!selected || selected.bookingClosed || selected.broadcastId)) {
-      await ctx.reply(["Выберите доступную встречу для этой рассылки и повторите превью.",
-        ...candidates.slice(0,15).map(e => e.title + " · /calendar_invite " + e.sourceId)].join("\n"));
-      return;
-    }
-    if (selected?.feeMode === "transfer" && !draft.requiresPayment) {
-      await ctx.reply("Для этой встречи включена предоплата. Выберите рассылку с оплатой."); return;
-    }
-  }
   const footerNote =
     `\n\n+ опрос «${INVITE_MEETING_POLL_QUESTION}» (${INVITE_MEETING_POLL_OPTIONS[0]} / ${INVITE_MEETING_POLL_OPTIONS[1]})` +
-    (draft.calendarSourceId ? "\nАфиша · ID: " + draft.calendarSourceId + "\n" : "") + payNote +
+    payNote +
     audienceNote +
     `\nНажмите «Отправить всем» — разошлю по выбранной аудитории.`;
   const fullCaption =
@@ -494,31 +481,17 @@ async function showInvitePreview(ctx: Context, draft: InviteDraft, env: EnvShape
   draft.approvedRecipients = recipients;
 }
 
-async function resolveLastMeetingAnnounceForInvite(
-  prisma: PrismaClient,
-): Promise<Awaited<ReturnType<typeof loadLastMeetingAnnounce>>> {
-  const fromFile = await loadLastMeetingAnnounce();
-  if (fromFile) return fromFile;
-
-  const cached = await readLessonAnnounceReady(prisma);
-  if (!cached?.text?.trim() || !cached.fileId?.trim()) return null;
-  return {
-    announceText: cached.text.trim(),
-    photoFileId: cached.fileId.trim(),
-    localImagePath: null,
-    publishedAt: "",
-  };
-}
-
 function setInviteDraftFromLoaded(
   uid: number,
-  loaded: { announceText: string; photoFileId: string | null; localImagePath: string | null },
+  loaded: NonNullable<Awaited<ReturnType<typeof loadNextPublishedAnnounce>>>,
   requiresPayment: boolean,
 ): InviteDraft {
   const draft: InviteDraft = {
     adminUserId: uid,
     photoFileId: loaded.photoFileId ?? "",
     announceText: loaded.announceText,
+    photoBytes: loaded.photoBytes,
+    meetingStart: loaded.meetingStart,
     requiresPayment,
   };
   if (loaded.localImagePath) draft.localImagePath = loaded.localImagePath;
@@ -669,14 +642,14 @@ export function registerBroadcasterModule(
 
   async function startLastAnnounceInviteFlow(
     ctx: Context,
-    prisma: PrismaClient,
     uid: number,
     requiresPayment: boolean,
   ): Promise<void> {
-    const loaded = await resolveLastMeetingAnnounceForInvite(prisma);
+    clearInviteDraft(uid);
+    const loaded = await loadNextPublishedAnnounce();
     if (!loaded) {
       await ctx.reply(
-        "Пока нет сохранённого анонса встречи.\n\n" +
+        "Пока нет опубликованного анонса предстоящей встречи.\n\n" +
           "Сначала опубликуйте анонс через «📋 Анонс» (/draft_post) или /lesson_announce_send — " +
           "после публикации он появится здесь.",
       );
@@ -695,17 +668,6 @@ export function registerBroadcasterModule(
     });
     clearInviteDraft(uid);
     const draft = setInviteDraftFromLoaded(uid, loaded, requiresPayment);
-    const modeLabel = requiresPayment ? "💳 с оплатой (400 ₽)" : "🆓 без оплаты";
-    await ctx.reply(
-      `📨 <b>Последний опубликованный анонс</b> · ${modeLabel}\n\n` +
-        "Ниже превью. К каждому получателю уйдёт «Բարև, @username ❤️ Лови анонс нашей встречи!» + текст, " +
-        `затем опрос «${INVITE_MEETING_POLL_QUESTION}».` +
-        (requiresPayment
-          ? "\nПосле ответа «приду» — реквизиты оплаты и кнопка «Готово!»."
-          : "") +
-        "\n\nНажмите «Отправить всем» или «Отменить».",
-      { parse_mode: "HTML" },
-    );
     await showInvitePreview(ctx, draft, env);
   }
 
@@ -764,7 +726,7 @@ export function registerBroadcasterModule(
     }
     pendingInviteIntent.delete(uid);
     /** Сразу превью последнего анонса — без повторного выбора оплаты. */
-    await startLastAnnounceInviteFlow(ctx, prisma, uid, false);
+    await startLastAnnounceInviteFlow(ctx, uid, false);
   });
 
   bot.action(CB_INVITE_SEND_PAID, async (ctx) => {
@@ -780,7 +742,7 @@ export function registerBroadcasterModule(
       return;
     }
     pendingInviteIntent.delete(uid);
-    await startLastAnnounceInviteFlow(ctx, prisma, uid, true);
+    await startLastAnnounceInviteFlow(ctx, uid, true);
   });
 
   /** Устаревшая кнопка «Пригласить на встречу» — тот же поток, что «Отправить анонс…». */
@@ -820,7 +782,7 @@ export function registerBroadcasterModule(
     }
     const existing = inviteDrafts.get(uid);
     const requiresPayment = existing?.requiresPayment === true;
-    await startLastAnnounceInviteFlow(ctx, prisma, uid, requiresPayment);
+    await startLastAnnounceInviteFlow(ctx, uid, requiresPayment);
   });
 
   bot.action(CB_INVITE_SEND_ALL, async (ctx) => {
@@ -856,7 +818,17 @@ export function registerBroadcasterModule(
       return;
     }
 
-    if (draft.calendarSourceId) nextInvite.delete(uid);
+    if (draft.meetingStart !== undefined) {
+      const next = await loadNextPublishedAnnounce();
+      if (inviteDrafts.get(uid) !== draft) return;
+      if (!next || next.meetingStart !== draft.meetingStart ||
+          (await captureInviteContent(next)).sourceFingerprint !== draft.sourceFingerprint) {
+        if (inviteDrafts.get(uid) === draft) clearInviteDraft(uid);
+        await ctx.reply("Анонс изменился или встреча уже началась. Откройте новое превью.");
+        return;
+      }
+      if (inviteDrafts.get(uid) !== draft) return;
+    }
     clearInviteDraft(uid);
     try {
       await ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
