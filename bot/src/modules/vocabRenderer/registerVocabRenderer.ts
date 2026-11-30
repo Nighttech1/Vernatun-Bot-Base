@@ -9,11 +9,11 @@ import { loadLastMeetingAnnounceText } from "../broadcaster/lastMeetingAnnounce.
 import { formatPublishDestinationsHint, resolvePublishDestinations } from "../shared/publishTargets.js";
 import { generateSubscriptionVocab } from "./subscriptionVocab.js";
 import { renderSubscriptionVocabCard } from "./renderSubscriptionVocabCard.js";
-import { publishSubscriptionVocabApproved } from "./publishVocab.js";
+import { publishSubscriptionVocabApproved, vocabPhotoOptions } from "./publishVocab.js";
 import { resolveAnnouncementTopic } from "../broadcaster/announcementTopic.js";
 
 export const CB_VOCAB_CARD = "pf_vocab_start";
-type Draft = { id: string; png: Buffer; caption: string; topicTitle: string };
+type Draft = { id: string; png: Buffer; caption: string };
 type Active = { id: string; controller: AbortController };
 type FlowDependencies = { load: typeof loadLastMeetingAnnounceText; generate: typeof generateSubscriptionVocab; render: typeof renderSubscriptionVocabCard; publish: typeof publishSubscriptionVocabApproved };
 const defaults: FlowDependencies = { load: loadLastMeetingAnnounceText, generate: generateSubscriptionVocab, render: renderSubscriptionVocabCard, publish: publishSubscriptionVocabApproved };
@@ -37,7 +37,8 @@ export function createSubscriptionVocabFlow(bot: Telegraf, env: EnvShape, deps: 
       if (!source) { await bot.telegram.sendMessage(uid, "Сначала опубликуйте анонс встречи. Карточка создаётся по последнему опубликованному анонсу."); return; }
       const topicTitle = resolveAnnouncementTopic(source.announceText, source.topicTitle);
       if (!topicTitle) { await bot.telegram.sendMessage(uid, "Не найдено точное название темы опубликованного анонса. Опубликуйте анонс с явной строкой «Тема: …». Придумывать или переименовывать тему карточка не будет."); return; }
-      await bot.telegram.sendMessage(uid, "🎓 Создаю одну карточку по последнему опубликованному анонсу: 4 слова и 4 короткие фразы с произношением русскими буквами и переводом. Фон и лексику готовит Codex по подписке ChatGPT. Это может занять несколько минут.", Markup.inlineKeyboard([[Markup.button.callback("❌ Отменить", `pf_vocab_cancel:${current.id}`)]]));
+      const hint = formatPublishDestinationsHint(resolvePublishDestinations(env));
+      await bot.telegram.sendMessage(uid, `🎓 Создаю одну карточку по последнему опубликованному анонсу: 4 слова и 4 короткие фразы с произношением русскими буквами и переводом. Фон и лексику готовит Codex по подписке ChatGPT. Это может занять несколько минут.\n\nПосле одобрения: ${hint}`, Markup.inlineKeyboard([[Markup.button.callback("❌ Отменить", `pf_vocab_cancel:${current.id}`)]]));
       if (cancelled()) return;
       const generated = await deps.generate(source.announceText, source.publishedAt, { topicTitle, signal: current.controller.signal });
       if (cancelled()) return;
@@ -47,11 +48,8 @@ export function createSubscriptionVocabFlow(bot: Telegraf, env: EnvShape, deps: 
       if (cancelled()) return;
       if (!rendered.ok) { await bot.telegram.sendMessage(uid, rendered.error); return; }
       const caption = generated.postIntro;
-      const hint = formatPublishDestinationsHint(resolvePublishDestinations(env));
-      await bot.telegram.sendMessage(uid, caption);
-      if (cancelled()) return;
-      await bot.telegram.sendPhoto(uid, Input.fromBuffer(rendered.png, "vocab-card.png"), { caption: `«${topicTitle}»\n\nПосле одобрения: ${hint}`, ...keyboard(current.id) });
-      if (!cancelled()) drafts.set(uid, { id: current.id, png: rendered.png, caption, topicTitle });
+      await bot.telegram.sendPhoto(uid, Input.fromBuffer(rendered.png, "vocab-card.png"), { ...vocabPhotoOptions(caption), ...keyboard(current.id) });
+      if (!cancelled()) drafts.set(uid, { id: current.id, png: rendered.png, caption });
     } catch {
       if (!cancelled()) await bot.telegram.sendMessage(uid, "Не удалось создать карточку. Публикация не выполнялась; попробуйте снова.").catch(() => {});
     } finally { if (active.get(uid) === current) active.delete(uid); }
@@ -61,7 +59,7 @@ export function createSubscriptionVocabFlow(bot: Telegraf, env: EnvShape, deps: 
     if (!draft || draft.id !== id || active.has(uid) || publishing.has(uid)) return false;
     drafts.delete(uid); publishing.add(uid);
     try {
-      const result = await deps.publish(bot.telegram, env, { imagePng: draft.png, postIntro: draft.caption, topicTitle: draft.topicTitle });
+      const result = await deps.publish(bot.telegram, env, { imagePng: draft.png, postIntro: draft.caption });
       await bot.telegram.sendMessage(uid, result.ok ? `✅ Карточка опубликована: ${result.sent}.${result.warnings ? `\n${result.warnings}` : ""}` : `Не удалось подтвердить публикацию: ${result.error}\nАвтоматического повтора нет. Проверьте назначения перед новой отправкой.`);
       return true;
     } finally { publishing.delete(uid); }

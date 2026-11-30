@@ -12,11 +12,15 @@ export type VocabPublishImages = {
   postIntro: string;
 };
 
+export function vocabPhotoOptions(postIntro: string) {
+  return { caption: postIntro, show_caption_above_media: true };
+}
+
 /** Publishes the already approved single PNG. Never regenerates or retries an ambiguous timeout. */
 export async function publishSubscriptionVocabApproved(
   telegram: Telegram,
   env: EnvShape,
-  payload: { imagePng: Buffer; postIntro: string; topicTitle?: string },
+  payload: { imagePng: Buffer; postIntro: string },
 ): Promise<{ ok: true; sent: number; warnings?: string } | { ok: false; error: string }> {
   const dest = resolvePublishDestinations(env);
   const targets: { chatId: string | number; thread: { message_thread_id?: number } }[] = [];
@@ -28,20 +32,18 @@ export async function publishSubscriptionVocabApproved(
   let sent = 0;
   const warnings: string[] = [];
   for (const target of targets) {
-    let thread = target.thread;
-    let introSent = false;
+    const photo = Input.fromBuffer(payload.imagePng, "vocab-card.png");
+    const options = vocabPhotoOptions(payload.postIntro);
     try {
-      try { await telegram.sendMessage(target.chatId, payload.postIntro, thread); }
-      catch (error) {
-        if (thread.message_thread_id == null || !isMissingThreadError(error instanceof Error ? error.message : String(error))) throw error;
-        thread = {};
-        await telegram.sendMessage(target.chatId, payload.postIntro, thread);
+      try {
+        await telegram.sendPhoto(target.chatId, photo, { ...options, ...target.thread });
+      } catch (error) {
+        if (target.thread.message_thread_id == null || !isMissingThreadError(error instanceof Error ? error.message : String(error))) throw error;
+        await telegram.sendPhoto(target.chatId, photo, options);
       }
-      introSent = true;
-      await telegram.sendPhoto(target.chatId, Input.fromBuffer(payload.imagePng, "vocab-card.png"), { ...thread, caption: payload.topicTitle });
       sent++;
     } catch {
-      warnings.push(`${target.chatId}: ${introSent ? "подводка отправлена, доставка картинки не подтверждена" : "доставка подводки не подтверждена"}; автоматического повтора нет`);
+      warnings.push(`${target.chatId}: доставка карточки не подтверждена; автоматического повтора нет`);
     }
   }
   if (!sent) return { ok: false, error: warnings.join("; ") };
