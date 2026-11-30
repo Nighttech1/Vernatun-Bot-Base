@@ -1,7 +1,8 @@
 name: Deploy Vernatun bot safely
 on:
   push:
-    branches: [release/vocab-single-post-20261130]
+    branches: ['release/vocab-single-post-20261130']
+    paths: [.github/workflows/vps-deploy.yml]
 permissions:
   contents: read
 concurrency:
@@ -15,7 +16,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Deploy vocabulary cards with introductions above the image
+      - name: Stage, test and deploy full-frame vocabulary backgrounds
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
@@ -40,8 +41,13 @@ jobs:
           remote_script="/home/Infinity/vernatun-deploy-$GITHUB_SHA.sh"
           scp -P 22 "${options[@]}" release.tgz "$SSH_USER@$SSH_HOST:$remote_archive"
           scp -P 22 "${options[@]}" scripts/deploy-bot-safe.sh "$SSH_USER@$SSH_HOST:$remote_script"
+          ssh -T -p 22 "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n grep -Fxq 42a0d452c7e6a22248b87387551267b52aba1f03 /opt/vernatun-bot/bot/.deployed-revision"
           result=0
           ssh -T -p 22 "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n env VERNATUN_DEPLOY_STAGE_ONLY=0 VERNATUN_SCHEDULE_ASR_SMOKE=0 bash '$remote_script' '$remote_archive' '$GITHUB_SHA'" || result=$?
+          if (( result == 0 )); then
+            worker_sha="$(sha256sum bot/scripts/announce-subscription-worker.mjs | cut -d' ' -f1)"
+            ssh -T -p 22 "${options[@]}" "$SSH_USER@$SSH_HOST" "echo '$worker_sha  /opt/vernatun-announce/worker.mjs' | sudo -n sha256sum -c -"
+          fi
           mkdir -p evidence
           scp -P 22 "${options[@]}" "$SSH_USER@$SSH_HOST:/home/Infinity/vernatun-deploy-evidence/*" evidence/ || true
           exit "$result"
