@@ -1,3 +1,4 @@
+import { referral } from "../growth/feed.js";
 import { miniAppUrl } from "../calendar/url.js";
 import type { Context, Telegraf } from "telegraf";
 import type { PrismaClient } from "@prisma/client";
@@ -37,6 +38,15 @@ export function registerPrivateGuestGate(bot: Telegraf, prisma: PrismaClient, en
 
     if (chat?.type !== "private" || uid == null || from?.is_bot) {
       return next();
+    }
+
+    const sourceCard = ctx.message && "text" in ctx.message ? referral(ctx.message.text) : undefined;
+    if (sourceCard && from) {
+      await prisma.user.upsert({
+        where: { tgId: BigInt(uid) },
+        create: { tgId: BigInt(uid), growthContentId: sourceCard, username: from.username, displayName: from.first_name },
+        update: { growthContentId: sourceCard },
+      });
     }
 
     if (miniAppUrl() && ctx.message && "text" in ctx.message && /^\/start(?:@vernatunbot)?\s+schedule$/i.test(ctx.message.text.trim())) {

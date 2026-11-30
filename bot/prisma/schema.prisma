@@ -47,6 +47,7 @@ model User {
   writeAccessAt      DateTime? @map("write_access_at")
   role               UserRole  @default(member)
 
+  growthContentId String? @map("growth_content_id")
   bookings   Booking[]
   userTags   UserTag[]
   clubPasses ClubPass[]
@@ -468,4 +469,16 @@ model RegistrationAction {
   @@index([action, createdAt])
   @@index([eventId, createdAt])
   @@map("registration_actions")
+}
+
+model GrowthEvent {
+  id          String @id
+  userId      String @map("user_id")
+  kind        String
+  occurredAt  DateTime @map("occurred_at")
+  contentId   String? @map("content_id")
+  deliveredAt DateTime? @map("delivered_at")
+
+  @@index([deliveredAt, occurredAt, id], map: "growth_events_pending")
+  @@map("growth_events")
 }

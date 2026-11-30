@@ -139,6 +139,7 @@ export function registerCalendarAdmin(
         e.title,
         `Записаны: ${total} · из ig_bio: ${ig} · пришли: ${attended} · отменили: ${cancelled}`,
         ...lines,
+        "/attendance " + sourceId + " — отметить голосом или списком",
         ...(page * 15 < total ? [`Ещё: /roster ${sourceId} ${page + 1}`] : []),
       ].join("\n"),
     );

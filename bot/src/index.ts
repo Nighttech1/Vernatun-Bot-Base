@@ -103,6 +103,8 @@ import {
 } from "./telegram/forumTopicCommandsConfig.js";
 import { registerForumGateTapHandler, isForumTopicCommandGateEnabled } from "./telegram/forumGateToggle.js";
 import { registerCreatorConversation } from "./organizer/creatorConversation.js";
+import { registerGrowthAttendance } from "./modules/growth/attendance.js";
+import { startGrowthDelivery } from "./modules/growth/feed.js";
 import { registerSchedule } from "./modules/schedule/registerSchedule.js";
 
 const telegramProxyAgent = createTelegramProxyAgent(env.telegramProxyUrl);
@@ -127,6 +129,7 @@ if (resolveBotCreatorTelegramUserId(env) == null) {
 /** Переключатель строгого режима тем — до общего tap_*, иначе tap_forum_gate попадёт в симуляцию команды. */
 registerForumGateTapHandler(bot, prisma, env);
 /** Личка для не-Картеля: только /start, «Вступить в семью» и опросы — до tap_* и команд. */
+registerGrowthAttendance(bot, prisma, env, buildAiKeys(env));
 registerPrivateGuestGate(bot, prisma, env);
 /** Расписание: личный ввод Картеля и голосовые — до остальных режимов захвата. */
 registerSchedule(bot, prisma, env, buildAiKeys(env));
@@ -394,6 +397,7 @@ bot.catch((err, ctx) => {
 async function main() {
   await prisma.$connect();
   await prisma.$queryRaw`SELECT 1`;
+  startGrowthDelivery(prisma);
   console.log("PostgreSQL: подключение установлено");
 
   const usersForLevel = await prisma.user.findMany({ select: { id: true, xp: true, level: true } });
