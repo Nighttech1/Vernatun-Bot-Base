@@ -6,8 +6,9 @@ import { randomUUID } from 'node:crypto';
 import { cleanCodexEnvironment, validateJob, validateVocabularyText, generateSubscriptionVocabulary, vocabularyBackgroundPrompt, chooseVocabularyComposition, VOCAB_COMPOSITIONS, readVocabularyHistory, commitVocabularyHistory, vocabularyTopicAllowsCafe } from './announce-subscription-worker.mjs';
 
 const words = [ ['տուն','дом'], ['սենյակ','комната'], ['դուռ','дверь'], ['պատուհան','окно'], ['Իմ տունը','Мой дом'], ['Բարի գալուստ','Добро пожаловать'], ['Ես տանն եմ','Я дома'], ['Արի ներս','Заходи'] ].map(([armenian_word,russian_translation],i) => ({armenian_word,russian_translation,transcription:['тун','сеняк','дур','патухан','им тунэ','бари галуст','ес танн эм','ари нерс'][i]}));
-const text = { topicTitle: 'Дом', words, backgroundPrompt: 'A warm home interior, quiet center, no text.' };
+const text = { postIntro: 'Ловите слова для встречи — заходите в разговор как к себе домой!', topicTitle: 'Дом', words, backgroundPrompt: 'A warm home interior, quiet center, no text.' };
 assert.equal(validateVocabularyText(text,'Дом').words.length,8);
+assert.equal(validateVocabularyText(text,'Дом').postIntro,text.postIntro);
 for(const title of ['Случайные знакомства','Замечая хорошее','Честность против вежливости','Путешествия по Армении']) assert.equal(vocabularyTopicAllowsCafe(title),false);
 for(const title of ['Культура кофе','Кофейные традиции','Чай и общение','Armenian coffee']) assert.equal(vocabularyTopicAllowsCafe(title),true);
 assert.throws(()=>validateVocabularyText({...text,topicTitle:'Дом и семья'},'Дом'));

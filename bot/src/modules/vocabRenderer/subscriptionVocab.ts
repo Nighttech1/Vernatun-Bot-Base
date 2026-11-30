@@ -2,11 +2,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
+import { VOCAB_POST_INTRO_DEFAULT_PROMPT } from "../../llm/vocabPostIntroPrompt.js";
 import type { VocabWordEntry } from "./vocabWord.js";
 import { resolveAnnouncementTopic } from "../broadcaster/announcementTopic.js";
 
 const KIND = "vocab-generation";
-export type SubscriptionVocabResult = { ok: true; jobId: string; topicTitle: string; words: VocabWordEntry[]; photo: Buffer } | { ok: false; error: string };
+export type SubscriptionVocabResult = { ok: true; jobId: string; topicTitle: string; postIntro: string; words: VocabWordEntry[]; photo: Buffer } | { ok: false; error: string };
 export type SubscriptionVocabOptions = { topicTitle?: string | null; queueRoot?: string; timeoutMs?: number; pollMs?: number; signal?: AbortSignal };
 
 export function validCyrillicPronunciation(value: unknown): value is string {
@@ -41,7 +42,7 @@ export async function generateSubscriptionVocab(announceText: string, publishedA
     if (status.version !== 1 || status.ready !== true || !Number.isFinite(status.updatedAt) || Date.now() - status.updatedAt > 45_000 || status.updatedAt > Date.now() + 5000) return { ok: false, error: "Генератор по подписке ChatGPT не готов. Платный API не используется." };
     const queue = path.join(root, "queue");
     if ((await fs.readdir(queue)).filter(x => x.endsWith(".json")).length >= 10) return { ok: false, error: "Очередь генератора заполнена. Попробуйте позже." };
-    const job = { version: 1, id, kind: KIND, createdAt: Date.now(), announceText, publishedAt, topicTitle };
+    const job = { version: 1, id, kind: KIND, createdAt: Date.now(), announceText, publishedAt, topicTitle, introPrompt: VOCAB_POST_INTRO_DEFAULT_PROMPT };
     const temporary = path.join(queue, `.${id}.tmp`);
     await fs.writeFile(temporary, JSON.stringify(job), { flag: "wx", mode: 0o660 });
     await fs.rename(temporary, path.join(queue, `${id}.json`)); queued = true;
@@ -64,7 +65,12 @@ export async function generateSubscriptionVocab(announceText: string, publishedA
         const photo = await fs.readFile(photoPath), meta = await sharp(photo, { limitInputPixels: 40_000_000 }).metadata();
         if (meta.format !== "png" || (meta.width ?? 0) < 512 || (meta.height ?? 0) < 512) throw new Error("invalid_photo");
         if (options.signal?.aborted) return { ok: false, error: "Создание карточки отменено." };
-        return { ok: true, jobId: id, topicTitle: result.topicTitle, words: result.words, photo };
+        // Older workers may return an image without copy. Keep that card usable.
+        const intro = result.postIntro;
+        const postIntro = typeof intro === "string" && intro.length >= 12 && intro.length <= 220 &&
+          /[А-Яа-яЁё]/u.test(intro) && /^[^.!?…\r\n<>]+[.!?]$/u.test(intro) && !/https?:\/\//iu.test(intro)
+          ? intro : "Ловите слова к нашей встрече — выбирайте любимое и пускайте в разговор!";
+        return { ok: true, jobId: id, topicTitle: result.topicTitle, postIntro, words: result.words, photo };
       }
       await new Promise(resolve => setTimeout(resolve, options.pollMs ?? 1000));
     }

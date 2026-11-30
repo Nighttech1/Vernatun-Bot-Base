@@ -13,7 +13,7 @@ import { publishSubscriptionVocabApproved } from "./publishVocab.js";
 import { resolveAnnouncementTopic } from "../broadcaster/announcementTopic.js";
 
 export const CB_VOCAB_CARD = "pf_vocab_start";
-type Draft = { id: string; png: Buffer; caption: string };
+type Draft = { id: string; png: Buffer; caption: string; topicTitle: string };
 type Active = { id: string; controller: AbortController };
 type FlowDependencies = { load: typeof loadLastMeetingAnnounceText; generate: typeof generateSubscriptionVocab; render: typeof renderSubscriptionVocabCard; publish: typeof publishSubscriptionVocabApproved };
 const defaults: FlowDependencies = { load: loadLastMeetingAnnounceText, generate: generateSubscriptionVocab, render: renderSubscriptionVocabCard, publish: publishSubscriptionVocabApproved };
@@ -46,10 +46,12 @@ export function createSubscriptionVocabFlow(bot: Telegraf, env: EnvShape, deps: 
       const rendered = await deps.render(generated.words, generated.photo, topicTitle);
       if (cancelled()) return;
       if (!rendered.ok) { await bot.telegram.sendMessage(uid, rendered.error); return; }
-      const caption = `Слова и фразы по теме «${generated.topicTitle}».`;
+      const caption = generated.postIntro;
       const hint = formatPublishDestinationsHint(resolvePublishDestinations(env));
-      await bot.telegram.sendPhoto(uid, Input.fromBuffer(rendered.png, "vocab-card.png"), { caption: `${caption}\n\nПосле одобрения: ${hint}`, ...keyboard(current.id) });
-      if (!cancelled()) drafts.set(uid, { id: current.id, png: rendered.png, caption });
+      await bot.telegram.sendMessage(uid, caption);
+      if (cancelled()) return;
+      await bot.telegram.sendPhoto(uid, Input.fromBuffer(rendered.png, "vocab-card.png"), { caption: `«${topicTitle}»\n\nПосле одобрения: ${hint}`, ...keyboard(current.id) });
+      if (!cancelled()) drafts.set(uid, { id: current.id, png: rendered.png, caption, topicTitle });
     } catch {
       if (!cancelled()) await bot.telegram.sendMessage(uid, "Не удалось создать карточку. Публикация не выполнялась; попробуйте снова.").catch(() => {});
     } finally { if (active.get(uid) === current) active.delete(uid); }
@@ -59,7 +61,7 @@ export function createSubscriptionVocabFlow(bot: Telegraf, env: EnvShape, deps: 
     if (!draft || draft.id !== id || active.has(uid) || publishing.has(uid)) return false;
     drafts.delete(uid); publishing.add(uid);
     try {
-      const result = await deps.publish(bot.telegram, env, { imagePng: draft.png, postIntro: draft.caption });
+      const result = await deps.publish(bot.telegram, env, { imagePng: draft.png, postIntro: draft.caption, topicTitle: draft.topicTitle });
       await bot.telegram.sendMessage(uid, result.ok ? `✅ Карточка опубликована: ${result.sent}.${result.warnings ? `\n${result.warnings}` : ""}` : `Не удалось подтвердить публикацию: ${result.error}\nАвтоматического повтора нет. Проверьте назначения перед новой отправкой.`);
       return true;
     } finally { publishing.delete(uid); }

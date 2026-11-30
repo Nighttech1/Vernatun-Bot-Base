@@ -46,7 +46,7 @@ try {
     checked(names.length === 1, "caller writes one filesystem job");
     const job = JSON.parse(await fs.readFile(path.join(queueRoot, "queue", names[0]!), "utf8"));
     assert.equal(job.kind, "vocab-generation"); assert.equal(job.announceText, source.announceText); assert.equal(job.publishedAt, source.publishedAt);
-    assert.deepEqual(Object.keys(job).sort(), ["version", "id", "kind", "createdAt", "announceText", "publishedAt", "topicTitle"].sort()); assertions += 4;
+    assert.deepEqual(Object.keys(job).sort(), ["version", "id", "kind", "createdAt", "announceText", "publishedAt", "topicTitle", "introPrompt"].sort()); assertions += 4;
     if (options.cancel) controller.abort();
     else if (!options.timeout) {
       await fs.writeFile(path.join(queueRoot, "results", `${job.id}.photo.png`), image);
@@ -83,7 +83,7 @@ try {
     generate: async (_text: string, _date: string, opts: any) => {
       generations++;
       if (generationGate) await generationGate;
-      return opts.signal.aborted ? { ok: false as const, error: "cancelled" } : { ok: true as const, jobId: "job", topicTitle: "Дом и уют", words: cloneWords(), photo: image };
+      return opts.signal.aborted ? { ok: false as const, error: "cancelled" } : { ok: true as const, jobId: "job", postIntro: "Ловите слова для нашей встречи!", topicTitle: "Дом и уют", words: cloneWords(), photo: image };
     },
     render: async () => ({ ok: true as const, png: image, html: "<html></html>" }),
     publish: async (_telegram: any, _env: any, payload: any) => { publications++; assert.deepEqual(payload.imagePng, image); return { ok: true as const, sent: 1 }; },

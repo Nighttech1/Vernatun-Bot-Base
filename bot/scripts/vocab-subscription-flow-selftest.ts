@@ -8,9 +8,11 @@ import type { EnvShape } from "../src/env.js";
 import { createSubscriptionVocabFlow } from "../src/modules/vocabRenderer/registerVocabRenderer.js";
 import { generateSubscriptionVocab, validSubscriptionWords } from "../src/modules/vocabRenderer/subscriptionVocab.js";
 import sharp from "sharp";
+import { publishSubscriptionVocabApproved } from "../src/modules/vocabRenderer/publishVocab.js";
 
 const words = [ ["տուն","дом"], ["սենյակ","комната"], ["դուռ","дверь"], ["պատուհան","окно"], ["Իմ տունը","Мой дом"], ["Բարի գալուստ","Добро пожаловать"], ["Ես տանն եմ","Я дома"], ["Արի ներս","Заходи"] ].map(([armenian_word,russian_translation],i) => ({armenian_word:armenian_word!,russian_translation:russian_translation!,transcription:["тун","сеняк","дур","патухан","им тунэ","бари галуст","ес танн эм","ари нерс"][i]!}));
 assert.ok(validSubscriptionWords(words));
+const intro = "Ловите слова для нашей встречи — заходите в разговор как к себе домой!";
 const photos: any[] = [], messages: any[] = [];
 const bot={telegram:{sendPhoto:async (...args:any[])=>{photos.push(args);return {};},sendMessage:async (...args:any[])=>{messages.push(args);return {};}}} as unknown as Telegraf;
 const env={testChatId:"-1001",mainChatId:"-1002",telegramChannelId:"-1003"} as EnvShape;
@@ -19,13 +21,13 @@ let published=0, generated=0, renderFail=false;
 let hold: Promise<void>|undefined, release: (()=>void)|undefined;
 const deps={
   load:async()=>source,
-  generate:async (text:string,_date:string,options:any)=>{generated++;assert.equal(text,source.announceText);assert.equal(options.topicTitle,"Дом");if(hold) await hold;return {ok:true as const,jobId:randomUUID(),words,topicTitle:"Дом",photo:Buffer.from("background")};},
+  generate:async (text:string,_date:string,options:any)=>{generated++;assert.equal(text,source.announceText);assert.equal(options.topicTitle,"Дом");if(hold) await hold;return {ok:true as const,jobId:randomUUID(),words,postIntro:intro,topicTitle:"Дом",photo:Buffer.from("background")};},
   render:async(_words:any,_photo:any,topicTitle:string)=>{assert.equal(topicTitle,"Дом");return renderFail?{ok:false as const,error:"overflow"}:{ok:true as const,png:Buffer.from("finished-card"),html:""};},
-  publish:async()=>{published++;return {ok:true as const,sent:1};},
+  publish:async(_telegram:unknown,_env:unknown,payload:{postIntro:string})=>{assert.equal(payload.postIntro,intro);published++;return {ok:true as const,sent:1};},
 };
 const flow=createSubscriptionVocabFlow(bot,env,deps);
 const previewId=()=>photos.at(-1)[2].reply_markup.inline_keyboard[0][0].callback_data.split(":")[1] as string;
-await flow.start(1); assert.equal(photos.length,1); assert.equal(published,0);
+await flow.start(1); assert.equal(messages.at(-1)[1],intro); assert.equal(photos.length,1); assert.equal(published,0);
 const first=previewId(); await flow.start(1); const second=previewId(); assert.notEqual(first,second);
 assert.equal(await flow.approve(1,first),false); assert.equal(published,0);
 const approved=await Promise.all([flow.approve(1,second),flow.approve(1,second)]);
@@ -39,6 +41,21 @@ assert.ok(flow.cancel(1,cancelId)); const photoCount=photos.length; release!(); 
 await flow.start(1); const fourth=previewId(); assert.equal(flow.cancel(1,fourth),true); assert.equal(await flow.approve(1,fourth),false);
 const noSource=createSubscriptionVocabFlow(bot,env,{...deps,load:async()=>null}); const count=generated; await noSource.start(1); assert.equal(generated,count);
 
+// Exercise real publication routing with an in-memory Telegram transport.
+const deliveries: unknown[][] = [];
+const transport = {
+  sendMessage: async (id: unknown, text: string) => { deliveries.push([id,"text",text]); },
+  sendPhoto: async (id: unknown) => { deliveries.push([id,"photo"]); },
+};
+const delivery = await publishSubscriptionVocabApproved(transport as any, env, { imagePng: Buffer.from("card"), postIntro: intro, topicTitle: "Дом" });
+assert.ok(delivery.ok);
+assert.ok(delivery.sent > 0);
+assert.equal(deliveries.length, delivery.sent * 2);
+for (let i = 0; i < deliveries.length; i += 2) {
+  assert.deepEqual(deliveries[i], [deliveries[i+1]![0],"text",intro]);
+  assert.equal(deliveries[i+1]![1], "photo");
+}
+
 const dir=await fs.mkdtemp(path.join(os.tmpdir(),"vocab-caller-test-"));
 try {
   await fs.mkdir(path.join(dir,"queue")); await fs.mkdir(path.join(dir,"results"));
@@ -50,8 +67,8 @@ try {
   assert.equal(job.kind,"vocab-generation"); assert.equal(job.announceText,source.announceText); assert.equal(job.topicTitle,"Дом"); assert.equal("apiKey" in job,false);
   const photo=await sharp({create:{width:600,height:800,channels:3,background:{r:30,g:60,b:90}}}).png().toBuffer();
   await fs.writeFile(path.join(dir,"results",`${job.id}.photo.png`),photo);
-  await fs.writeFile(path.join(dir,"results",file!),JSON.stringify({version:1,id:job.id,kind:"vocab-generation",ok:true,builtInImageGeneration:true,photoFile:`${job.id}.photo.png`,words,topicTitle:"Дом"}));
-  const result=await pending;assert.ok(result.ok);
+  await fs.writeFile(path.join(dir,"results",file!),JSON.stringify({version:1,id:job.id,kind:"vocab-generation",ok:true,builtInImageGeneration:true,photoFile:`${job.id}.photo.png`,words,postIntro:intro,topicTitle:"Дом"}));
+  const result=await pending;assert.ok(result.ok);assert.equal(result.postIntro,intro);
   const controller=new AbortController(); const cancelPending=generateSubscriptionVocab(source.announceText,source.publishedAt,{queueRoot:dir,pollMs:2,timeoutMs:2000,signal:controller.signal});
   let other:string|undefined;
   for(let i=0;i<100&&!other;i++){other=(await fs.readdir(path.join(dir,"queue"))).find(f=>f.endsWith(".json")&&f!==file);if(!other)await new Promise(r=>setTimeout(r,2));}
