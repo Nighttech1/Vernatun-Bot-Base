@@ -27,7 +27,7 @@ const deps={
 };
 const flow=createSubscriptionVocabFlow(bot,env,deps);
 const previewId=()=>photos.at(-1)[2].reply_markup.inline_keyboard[0][0].callback_data.split(":")[1] as string;
-await flow.start(1); assert.equal(messages.at(-1)[1],intro); assert.equal(photos.length,1); assert.equal(published,0);
+await flow.start(1); assert.ok(!messages.some(message => message[1] === intro)); assert.equal(photos[0][2].caption, intro); assert.equal(photos[0][2].show_caption_above_media, true); assert.equal(photos.length,1); assert.equal(published,0);
 const first=previewId(); await flow.start(1); const second=previewId(); assert.notEqual(first,second);
 assert.equal(await flow.approve(1,first),false); assert.equal(published,0);
 const approved=await Promise.all([flow.approve(1,second),flow.approve(1,second)]);
@@ -45,16 +45,14 @@ const noSource=createSubscriptionVocabFlow(bot,env,{...deps,load:async()=>null})
 const deliveries: unknown[][] = [];
 const transport = {
   sendMessage: async (id: unknown, text: string) => { deliveries.push([id,"text",text]); },
-  sendPhoto: async (id: unknown) => { deliveries.push([id,"photo"]); },
+  sendPhoto: async (id: unknown, _photo: unknown, options: any) => { deliveries.push([id, "photo", options.caption, options.show_caption_above_media]); },
 };
-const delivery = await publishSubscriptionVocabApproved(transport as any, env, { imagePng: Buffer.from("card"), postIntro: intro, topicTitle: "Дом" });
+const delivery = await publishSubscriptionVocabApproved(transport as any, env, { imagePng: Buffer.from("card"), postIntro: intro });
 assert.ok(delivery.ok);
 assert.ok(delivery.sent > 0);
-assert.equal(deliveries.length, delivery.sent * 2);
-for (let i = 0; i < deliveries.length; i += 2) {
-  assert.deepEqual(deliveries[i], [deliveries[i+1]![0],"text",intro]);
-  assert.equal(deliveries[i+1]![1], "photo");
-}
+assert.equal(deliveries.length, delivery.sent);
+assert.equal(new Set(deliveries.map(([id]) => id)).size, delivery.sent);
+for (const [, ...post] of deliveries) assert.deepEqual(post, ["photo", intro, true]);
 
 const dir=await fs.mkdtemp(path.join(os.tmpdir(),"vocab-caller-test-"));
 try {

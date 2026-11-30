@@ -12,6 +12,7 @@ backup="/var/backups/vernatun-bot/actions-$revision"
 old="$base/.rollback-$revision"
 exec 9>/var/lock/vernatun-bot-deploy.lock
 flock -n 9 || { echo 'Another deployment is running'; exit 1; }
+test "$(cat "$live/.deployed-revision")" = "5a9445a2290505b0b8f5200c2fa39ae18b01416d" || { echo 'Live revision changed; stopping before deployment'; exit 1; }
 test -s "$base/.env"
 test ! -e "$work"
 mkdir -p "$work" "$backup" "$old"
