@@ -50,6 +50,28 @@ jobs:
           systemctl show vernatun-bot.service -p ActiveState -p SubState -p MainPID -p NRestarts -p ExecMainStatus -p User -p SupplementaryGroups
           systemctl show vernatun-announce.service -p ActiveState -p SubState -p MainPID -p NRestarts -p ExecMainStatus
           test ! -f /opt/vernatun-bot/bot/.deployed-revision || cat /opt/vernatun-bot/bot/.deployed-revision
+          cd /opt/vernatun-bot/bot
+          sha256sum src/index.ts prisma/schema.prisma package.json package-lock.json
+          find prisma/migrations -maxdepth 2 -name migration.sql -type f -exec sha256sum {} \;
+          ./node_modules/.bin/dotenv -e ../.env -- ./node_modules/.bin/prisma migrate status | tail -3
+          node --input-type=module <<'ARTICLE_READONLY'
+          import dotenv from "dotenv";
+          import {Telegram} from "telegraf";
+          dotenv.config({path:"../.env"});
+          try {
+            let agent;
+            if (process.env.TELEGRAM_PROXY_URL) {
+              const {SocksProxyAgent} = await import("socks-proxy-agent");
+              agent = new SocksProxyAgent(process.env.TELEGRAM_PROXY_URL);
+            }
+            const tg = new Telegram(process.env.BOT_TOKEN, agent ? {agent} : {});
+            const me = await tg.getMe();
+            const chat = await tg.getChat("@mosarmclub");
+            const member = await tg.getChatMember(chat.id,me.id);
+            console.log("ARTICLE_PERMISSION", "bot=@"+me.username,"chat="+chat.type,"member="+member.status,
+              "can_post="+(chat.type==="channel" && (member.status==="creator" || member.can_post_messages===true)));
+          } catch(error) { console.log("ARTICLE_PERMISSION_UNCONFIRMED", Number(error?.response?.error_code)||0); }
+          ARTICLE_READONLY
           stat -c '%a %U %G %n' /var/lib/vernatun-announce/queue /var/lib/vernatun-announce/results
           python3 <<'PY'
           import json,pathlib
