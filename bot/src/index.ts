@@ -6,6 +6,7 @@ import { Telegraf } from "telegraf";
 import { createTelegramProxyAgent } from "./telegram/proxy.js";
 import { pingAi } from "./aiPing.js";
 import { formatBroadcastTargetsHint, resolveBroadcastTargets } from "./content/targetChat.js";
+import { startArticleAnnouncements } from "./content/articleAnnouncements.js";
 import { startContentScheduler } from "./content/scheduler.js";
 import {
   registerContentPanel,
@@ -382,6 +383,7 @@ registerContentPanel(bot, prisma, env, () => ({
 /** Lowest-priority private conversation: existing commands and admin captures run first. */
 registerCreatorConversation(bot, env, buildAiKeys(env), "private");
 
+let articleAnnouncementTimer: NodeJS.Timeout | undefined;
 let contentSchedulerTimer: NodeJS.Timeout | undefined;
 
 bot.catch((err, ctx) => {
@@ -493,6 +495,8 @@ async function main() {
       } catch (e) {
         console.error("Одноразовая очистка админок под звания:", e);
       }
+      const articleChannel = process.env.VERNATUN_ARTICLE_CHANNEL?.trim();
+      if (articleChannel) articleAnnouncementTimer = startArticleAnnouncements(prisma, bot.telegram, articleChannel);
       contentSchedulerTimer = startContentScheduler({
         prisma,
         telegram: bot.telegram,
@@ -523,6 +527,7 @@ void main().catch((e) => {
 });
 
 async function shutdown(signal: string) {
+  if (articleAnnouncementTimer) clearInterval(articleAnnouncementTimer);
   if (contentSchedulerTimer) clearInterval(contentSchedulerTimer);
   bot.stop(signal);
   await prisma.$disconnect();

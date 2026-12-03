@@ -469,3 +469,16 @@ model RegistrationAction {
   @@index([eventId, createdAt])
   @@map("registration_actions")
 }
+
+/// Website announcement delivery. An ambiguous send is retained for operator review.
+model ArticleAnnouncement {
+  url       String
+  channel   String
+  sha       String
+  state     String
+  messageId Int?
+  updatedAt DateTime @updatedAt
+
+  @@id([channel, url])
+  @@map("article_announcement")
+}
