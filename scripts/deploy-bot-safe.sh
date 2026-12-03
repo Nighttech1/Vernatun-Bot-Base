@@ -25,15 +25,24 @@ ln -s "$live/assets" "$stage/assets"
 export STAGE_BOT="$stage" LIVE_BOT="$live" BACKUP_DIR="$backup"
 cd "$live"
 node --input-type=module <<'NODE'
-import {config} from 'dotenv'; import {spawnSync} from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
+import {createHash} from 'node:crypto'; import {config} from 'dotenv'; import {spawnSync} from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
 config({path:'../.env'});
 const url=new URL(process.env.DATABASE_URL);
 const env={...process.env,PGHOST:url.hostname,PGPORT:url.port||'5432',PGUSER:decodeURIComponent(url.username),PGPASSWORD:decodeURIComponent(url.password),PGDATABASE:decodeURIComponent(url.pathname.slice(1))};
 const r=spawnSync('pg_dump',['--format=custom','--file='+path.join(process.env.BACKUP_DIR,'database.dump')],{env,stdio:['ignore','ignore','pipe']});
 if(r.error||r.status!==0) throw Error('Database backup failed; no deployment performed');
 function migrations(root){const p=path.join(root,'prisma/migrations');return fs.readdirSync(p).filter(n=>fs.existsSync(path.join(p,n,'migration.sql'))).sort().map(n=>[n,fs.readFileSync(path.join(p,n,'migration.sql'),'utf8').replace(/\r\n/g,'\n')]);}
-if(JSON.stringify(migrations(process.env.STAGE_BOT))!==JSON.stringify(migrations(process.env.LIVE_BOT))) throw Error('Migration source delta requires inspection; no database or service changes made');
-console.log('DATABASE_BACKUP_OK; MIGRATION_FILES_IDENTICAL');
+const liveMigrations=migrations(process.env.LIVE_BOT),stageMigrations=migrations(process.env.STAGE_BOT);
+if(JSON.stringify(stageMigrations)!==JSON.stringify(liveMigrations)){
+  const added=stageMigrations.filter(([name])=>!liveMigrations.some(([existing])=>existing===name));
+  const kept=stageMigrations.filter(([name])=>liveMigrations.some(([existing])=>existing===name));
+  if(JSON.stringify(kept)!==JSON.stringify(liveMigrations)||added.length!==1||
+     added[0][0]!=='20261203203000_article_announcement'||
+     createHash('sha256').update(added[0][1]).digest('hex')!=='e0d5bc4b29e300814edb820365d8e56587e1e5ae26b92f2c5a09a251cee6416e')
+    throw Error('Unexpected migration delta requires inspection; no database or service changes made');
+  fs.writeFileSync(path.join(process.env.BACKUP_DIR,'apply-article-migration'),'1',{flag:'wx'});
+}
+console.log('DATABASE_BACKUP_OK; MIGRATION_DELTA_CHECKED');
 NODE
 tar --exclude=bot/node_modules --exclude=bot/data --exclude=bot/memory --exclude=bot/logs --exclude=bot/assets -czf "$backup/code-and-env.tgz" -C "$base" .env bot
 # Export only the browser cache path to the build/test subprocesses.
@@ -45,7 +54,13 @@ npm ci --no-audit --no-fund
 npm run build
 node scripts/announce-worker-selftest.mjs
 ./node_modules/.bin/tsx scripts/announce-poster-review-selftest.ts
-./node_modules/.bin/dotenv -e "$base/.env" -- ./node_modules/.bin/prisma migrate status
+if test -e "$backup/apply-article-migration"; then
+  # Verify the previous schema before allowing the one reviewed, additive table.
+  (cd "$live" && ./node_modules/.bin/dotenv -e "$base/.env" -- ./node_modules/.bin/prisma migrate status)
+else
+  ./node_modules/.bin/dotenv -e "$base/.env" -- ./node_modules/.bin/prisma migrate status
+fi
+./node_modules/.bin/tsx --test scripts/article-announcement-selftest.ts
 ./node_modules/.bin/tsx scripts/announce-sheet-fetch-selftest.ts
 node scripts/announcement-sheet-health-selftest.mjs
 ./node_modules/.bin/tsx scripts/schedule-selftest.ts
@@ -125,6 +140,10 @@ NODE
   exit "$result"
 }
 trap 'rollback "$?" "$LINENO"' ERR
+if test -e "$backup/apply-article-migration"; then
+  (cd "$stage" && ./node_modules/.bin/dotenv -e "$base/.env" -- ./node_modules/.bin/prisma migrate deploy &&
+    ./node_modules/.bin/dotenv -e "$base/.env" -- ./node_modules/.bin/prisma migrate status)
+fi
 systemctl stop vernatun-bot.service
 swapped=1
 # With callers stopped, recheck the worker to avoid interrupting a request that arrived during staging.
