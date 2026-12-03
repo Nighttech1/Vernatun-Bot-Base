@@ -482,3 +482,16 @@ model GrowthEvent {
   @@index([deliveredAt, occurredAt, id], map: "growth_events_pending")
   @@map("growth_events")
 }
+
+/// Website announcement delivery. An ambiguous send is retained for operator review.
+model ArticleAnnouncement {
+  url       String
+  channel   String
+  sha       String
+  state     String
+  messageId Int?
+  updatedAt DateTime @updatedAt
+
+  @@id([channel, url])
+  @@map("article_announcement")
+}

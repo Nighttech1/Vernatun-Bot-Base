@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Stage, test and deploy vocabulary card introductions
+      - name: Stage, test and deploy the article announcement worker
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
@@ -42,7 +42,7 @@ jobs:
           scp -P 22 "${options[@]}" release.tgz "$SSH_USER@$SSH_HOST:$remote_archive"
           scp -P 22 "${options[@]}" scripts/deploy-bot-safe.sh "$SSH_USER@$SSH_HOST:$remote_script"
           result=0
-          ssh -T -p 22 "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n env VERNATUN_DEPLOY_STAGE_ONLY=0 VERNATUN_SCHEDULE_ASR_SMOKE=0 bash '$remote_script' '$remote_archive' '$GITHUB_SHA'" || result=$?
+          ssh -T -p 22 "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n env VERNATUN_DEPLOY_STAGE_ONLY=0 VERNATUN_SCHEDULE_ASR_SMOKE=0 VERNATUN_DEPLOY_ARTICLE_CHANNEL=@mosarmclub bash '$remote_script' '$remote_archive' '$GITHUB_SHA'" || result=$?
           mkdir -p evidence
           scp -P 22 "${options[@]}" "$SSH_USER@$SSH_HOST:/home/Infinity/vernatun-deploy-evidence/*" evidence/ || true
           exit "$result"
