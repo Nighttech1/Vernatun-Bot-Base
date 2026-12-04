@@ -1,3 +1,5 @@
+BEGIN;
+
 ALTER TABLE "events" ADD COLUMN "meeting_chat_url" TEXT;
 
 CREATE TABLE "calendar_links" (
@@ -6,3 +8,5 @@ CREATE TABLE "calendar_links" (
     "chat_url" TEXT,
     CONSTRAINT "calendar_links_pkey" PRIMARY KEY ("id")
 );
+
+COMMIT;

@@ -1,25 +1,39 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 umask 077
-archive=$1; revision=$2; expected=$3
-[[ $revision =~ ^[a-f0-9]{40}$ && $expected =~ ^[a-f0-9]{40}$ ]]
+archive=$1; revision=$2
+runtime="$(dirname "$0")/runtime.cjs"
+[[ $revision =~ ^[a-f0-9]{40}$ ]]
 exec 9>/var/lock/vernatun-bot-deploy.lock
 flock -w 90 9
 live=/opt/vernatun-bot/bot
 app=/opt/vernatun-miniapp
 prev=$(readlink -e "$app/current")
 test -d "$prev/miniapp"
-deployed=$(cat "$live/.deployed-revision")
-# The first family release was rolled back after the Sheets download failed.
-if [[ "$expected" == 8425e9d502c10b9eadd7eb257f7bef1ba5e2583f && "$deployed" == fbe396340684ca00bdcb4e31779ce75eeb911577 ]]; then
-  expected=$deployed
-fi
-test "$deployed" = "$expected"
 systemctl is-active --quiet vernatun-miniapp vernatun-bot
 stage=$(mktemp -d /opt/.vernatun-calendar-XXXXXXXX)
 backup=$(mktemp -d /var/backups/vernatun-calendar-XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 tar xf "$archive" -C "$stage"
+expected=$(cat "$stage/base")
+deployed=$(cat "$live/.deployed-revision")
+if [[ "$deployed" == "$revision" ]]; then
+  curl -fsS http://127.0.0.1:91/club-app/api/health
+  exit 0
+fi
+test "$deployed" = "$expected"
+cmp "$live/prisma/schema.prisma" "$stage/base-schema.prisma"
+migration=20261204130000_calendar_links
+# A release rolled back after applying its additive migration can be retried.
+diff -qr --exclude="$migration" "$live/prisma/migrations" "$stage/base-migrations"
+if [[ -e "$live/prisma/migrations/$migration" ]]; then
+  diff -qr "$live/prisma/migrations/$migration" "$stage/prisma/migrations/$migration"
+fi
+node "$runtime" backup "$backup/database.dump"
+pg_restore --list "$backup/database.dump" >/dev/null
+cp -a "$live/node_modules/.prisma/client" "$backup/client"
+cp -a "$live/prisma/schema.prisma" "$backup/schema.prisma"
+cp -a "$live/.deployed-revision" "$backup/revision"
 (cd "$stage/patch" && find . -type f) > "$backup/paths"
 mkdir -p "$backup/bot"
 while IFS= read -r p; do
@@ -38,6 +52,10 @@ rollback() {
   while IFS= read -r p; do
     if test -f "$backup/bot/$p"; then cp -a "$backup/bot/$p" "$live/$p"; else rm -f "$live/$p"; fi
   done < "$backup/paths"
+  rm -rf "$live/node_modules/.prisma/client"
+  cp -a "$backup/client" "$live/node_modules/.prisma/client"
+  cp -a "$backup/schema.prisma" "$live/prisma/schema.prisma"
+  cp -a "$backup/revision" "$live/.deployed-revision"
   if [[ -f "$backup/family.conf" ]]; then cp -p "$backup/family.conf" "$dropin"; else rm -f "$dropin"; fi
   systemctl daemon-reload
   switch_app "$prev"; systemctl restart vernatun-miniapp
@@ -45,7 +63,13 @@ rollback() {
   exit "$rc"
 }
 trap rollback ERR
+install -Dm644 "$stage/prisma/migrations/$migration/migration.sql" "$live/prisma/migrations/$migration/migration.sql"
+node "$runtime" migrate "$stage/prisma/schema.prisma"
 systemctl stop vernatun-bot
+install -m644 "$stage/prisma/schema.prisma" "$live/prisma/schema.prisma"
+rm -rf "$live/node_modules/.prisma/client"
+cp -a "$stage/client" "$live/node_modules/.prisma/client"
+chmod -R a+rX "$live/node_modules/.prisma/client"
 install -d -m 755 "$unitdir"
 printf '%s\n' '[Service]' 'RuntimeDirectory=vernatun-family' 'RuntimeDirectoryMode=0755' 'Environment=VERNATUN_FAMILY_SOCKET_ENABLED=1' > "$dropin"
 chmod 644 "$dropin"
@@ -78,6 +102,7 @@ for (let attempt=0; attempt<20; attempt++) {
 if (!reachable) throw Error('Family invitation service unavailable');
 const db = new PrismaClient();
 try {
+  await db.calendarLinks.findUnique({where:{id:1}});
   const sync = await refreshCalendar(db, true);
   if (sync.stale) throw Error('Live schedule sync failed');
   const count = await db.event.count({where:{sourceId:{not:null},status:'published',startAt:{gt:new Date()}}});

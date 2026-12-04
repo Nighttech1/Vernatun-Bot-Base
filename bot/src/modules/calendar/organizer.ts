@@ -148,7 +148,6 @@ ID: ${event.sourceId}`;
       [
         e.title,
         `ID встречи: ${e.sourceId}`,
-        `/attendance ${e.sourceId} — отметить голосом или списком`,
         `Записаны: ${total} · из ig_bio: ${ig} · пришли: ${attended} · отменили: ${cancelled}`,
         ...(lines.length ? lines : ["На этой странице нет активных записей."]),
       ].join("\n"),
