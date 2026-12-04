@@ -3,6 +3,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { assertScheduleEvent, validateScheduleOperations, formatScheduleDiff, type ScheduleSnapshot, type ScheduleEvent } from "../src/modules/schedule/types.js";
 import { createScheduleEnvelope, prepareScheduleApply, applyScheduleChange } from "../src/modules/schedule/client.js";
+import { meetingFormatDescription } from "../src/modules/calendar/meetingFormats.js";
 import { planScheduleChange } from "../src/modules/schedule/planner.js";
 import { transcribeScheduleVoice, validateScheduleVoice } from "../src/modules/schedule/voice.js";
 import { createScheduleFlow, registerSchedule, type ScheduleDependencies } from "../src/modules/schedule/registerSchedule.js";
@@ -45,6 +46,15 @@ const ambiguous = await planScheduleChange(keys, "Перенеси встреч�
 const unsafe = await planScheduleChange(keys, "Используй формулу", snapshot, undefined, completion({ operations: [{ action: "update", id: event.id, changes: { title: "=BAD()" } }] }) as any); assert(!unsafe.ok);
 const invalidIdentity = await planScheduleChange(keys, "Добавь", snapshot, undefined, completion({ operations: [{ action: "add", event: { ...event, id: randomUUID() } }] }) as any); assert(!invalidIdentity.ok);
 
+const previousDescription = "На встрече говорим по-армянски в мини-группах и периодически меняемся собеседниками. Ведущие предлагают вопросы и задания для разговора и помогают подобрать слова, если нужно.";
+const meetingDetails = "Вход по регистрации. Оплата площадке по её тарифу.\nhttps://example.com";
+const updatedDescription = meetingFormatDescription("conversation", previousDescription + "\n\n" + meetingDetails);
+assert.match(updatedDescription, /обсуждаем заданную тему по-армянски в мини-группах/);
+assert.doesNotMatch(updatedDescription, /Ведущие/);
+assert(updatedDescription.endsWith(meetingDetails));
+assert.equal(meetingFormatDescription("conversation", updatedDescription), updatedDescription);
+assert.equal(meetingFormatDescription("dance", "Танцевальная практика"), "Танцевальная практика");
+
 const voice = { file_id: "voice-id", duration: 5, file_size: 64, mime_type: "audio/ogg" };
 for (const invalid of [{ ...voice, duration: 91 }, { ...voice, file_size: 10 * 1024 * 1024 + 1 }, { ...voice, mime_type: "application/octet-stream" }]) assert.throws(() => validateScheduleVoice(invalid));
 const ogg = Buffer.alloc(64, 1); ogg.write("OggS", 0, "ascii");
@@ -76,7 +86,7 @@ assert.equal(messages.length, beforeCancel, "cancel during planning cannot resur
 assert.equal(await flow.approve(1, lastId()), false);
 await flow.start(7);
 const middlewares: Array<(ctx: any, next: () => Promise<void>) => Promise<unknown>> = [];
-registerSchedule({ ...bot, action: () => {}, use: (middleware: any) => middlewares.push(middleware) } as unknown as Telegraf, {} as any, {} as EnvShape, keys, deps);
+registerSchedule({ ...bot, action: () => {}, command: () => {}, on: () => {}, use: (middleware: any) => middlewares.push(middleware) } as unknown as Telegraf, {} as any, {} as EnvShape, keys, deps);
 let groupPassed = false;
 await middlewares[0]!({ chat: { type: "supergroup", id: -1001 }, from: { id: 7 }, message: { text: "Обычное сообщение участникам", date: Math.floor(now / 1000) } }, async () => { groupPassed = true; });
 assert(groupPassed, "private schedule input session must never swallow the same admin's group messages");

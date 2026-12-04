@@ -6,6 +6,7 @@ import Image from "next/image";
 import { ChevronLeft, ChevronRight, Check } from "lucide-react";
 import FamilyInvites from "@/components/family/FamilyInvites";
 import { MonthCalendar, moscowDay } from "./month-calendar";
+import { MeetingGallery } from "./meeting-gallery";
 import "./schedule.css";
 
 type Meeting = {
@@ -29,6 +30,7 @@ type Meeting = {
 };
 type Calendar = {
   events: Meeting[];
+  galleries?: Record<string, string[]>;
   now: string;
   updatedAt: string;
   stale: boolean;
@@ -222,6 +224,7 @@ export default function Home() {
   }
 
   const event = calendar?.events.find((e) => e.id === selection);
+  const gallery = event ? calendar?.galleries?.[event.kindSlug] ?? [] : [];
   const current = calendar && monthKey(calendar.now);
   const upcoming =
     calendar?.events.filter(
@@ -328,6 +331,9 @@ export default function Home() {
                       <MeetingPhoto key={event.id} event={event} />
                       {event.description && (
                         <Description text={event.description} />
+                      )}
+                      {gallery.length > 0 && (
+                        <MeetingGallery key={event.id} ids={gallery} title={event.kind} />
                       )}
                       {event.chatUrl && event.status !== "cancelled" && (
                         <a className="secondary" href={event.chatUrl} target="_blank" rel="noopener noreferrer">

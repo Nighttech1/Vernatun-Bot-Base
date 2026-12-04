@@ -23,7 +23,7 @@ if [[ "$deployed" == "$revision" ]]; then
 fi
 test "$deployed" = "$expected" || { echo "Live bot revision $deployed differs from package base $expected"; exit 1; }
 cmp "$live/prisma/schema.prisma" "$stage/base-schema.prisma" || { echo "Live Prisma schema differs from package base"; exit 1; }
-migration=20261204130000_calendar_links
+migration=20261204180000_meeting_format_photos
 # A release rolled back after applying its additive migration can be retried.
 diff -qr --exclude="$migration" "$live/prisma/migrations" "$stage/base-migrations"
 if [[ -e "$live/prisma/migrations/$migration" ]]; then
@@ -103,6 +103,9 @@ if (!reachable) throw Error('Family invitation service unavailable');
 const db = new PrismaClient();
 try {
   await db.calendarLinks.findUnique({where:{id:1}});
+  await db.meetingFormatPhoto.count();
+  const missingPhoto = await fetch('http://127.0.0.1:91/club-app/api/meeting-photos/00000000-0000-0000-0000-000000000000');
+  if (missingPhoto.status !== 404) throw Error('Meeting photo route did not return 404');
   const sync = await refreshCalendar(db, true);
   if (sync.stale) throw Error('Live schedule sync failed');
   const count = await db.event.count({where:{sourceId:{not:null},status:'published',startAt:{gt:new Date()}}});

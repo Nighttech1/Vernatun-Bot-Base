@@ -453,6 +453,18 @@ model CalendarLinks {
   @@map("calendar_links")
 }
 
+model MeetingFormatPhoto {
+  id              String   @id @default(uuid()) @db.Uuid
+  formatSlug      String   @map("format_slug")
+  telegramFileKey String   @map("telegram_file_key")
+  image           Bytes
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@unique([formatSlug, telegramFileKey])
+  @@index([formatSlug, createdAt])
+  @@map("meeting_format_photos")
+}
+
 model CalendarSync {
   id        Int @id
   revision  String

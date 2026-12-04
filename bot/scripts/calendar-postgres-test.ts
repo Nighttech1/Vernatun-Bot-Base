@@ -41,6 +41,14 @@ async function run() {
   try {
     const header = "Дата,Время,Тип мероприятия,Описание,Название,Место,Ссылка,Статус,Изображение,_ID";
     const parse = (lines: string[]) => parseSnapshot(sheetSnapshot([",,,,,,,,,", header, ...lines].join("\r\n"), new Date().toISOString())).events;
+    const image = Buffer.from([0, 1, 2, 255]);
+    const photo = { formatSlug: "conversation", telegramFileKey: seed, image };
+    assert.equal((await db.meetingFormatPhoto.createMany({ data: [photo, photo], skipDuplicates: true })).count, 1);
+    await db.meetingFormatPhoto.create({ data: { ...photo, formatSlug: "dance" } });
+    const conversationPhotos = await db.meetingFormatPhoto.findMany({ where: { formatSlug: "conversation", telegramFileKey: seed } });
+    assert.equal(conversationPhotos.length, 1);
+    assert.deepEqual(conversationPhotos[0]?.image, image);
+    await db.meetingFormatPhoto.deleteMany({ where: { telegramFileKey: seed } });
     const first = parse(["28.11.26,18-00,Воллейбол,,,,,,,"])[0];
     const edited = parse(['28.11.26,18:00,Воллейбол,"Описание, с запятой\nи новой строкой",Матч,Зал,https://example.com,,,,'])[0];
     assert.equal(first.kind, "volleyball");

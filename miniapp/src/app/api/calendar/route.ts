@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { meetingFormatDescription } from "../../../../../bot/src/modules/calendar/meetingFormats";
 import { prisma } from "@/lib/db";
 import { refreshCalendar } from "@/lib/events/calendar";
 import { requireAuth } from "@/lib/telegram/require-auth";
@@ -52,9 +53,18 @@ export async function GET(request: Request) {
       select: { channelUrl: true, chatUrl: true },
     }),
   ]);
+  const photos = await prisma.meetingFormatPhoto.findMany({
+    where: { formatSlug: { in: [...new Set(rows.map((e) => e.department.slug))] } },
+    select: { id: true, formatSlug: true },
+    orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+  });
+  const galleries: Record<string, string[]> = {};
+  for (const { formatSlug, id } of photos) (galleries[formatSlug] ??= []).push(id);
+
   return Response.json(
     {
       ...sync,
+      galleries,
       now,
       links,
       events: rows.map((e) => ({
@@ -76,7 +86,7 @@ export async function GET(request: Request) {
         startAt: e.startAt,
         endAt: e.endAt,
         location: e.location,
-        description: e.description,
+        description: meetingFormatDescription(e.department.slug, e.description),
         status: e.status,
         closed: e.bookingClosed,
         booked: e.bookings.length > 0,
