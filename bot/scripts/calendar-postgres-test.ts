@@ -105,6 +105,7 @@ async function run() {
     const commands = new Map<string, Handler>();
     const testBot = {
       command: (key: string, handler: Handler) => commands.set(key, handler),
+      action: () => {},
       hears: (_: RegExp, handler: Handler) =>
         commands.set("attendance", handler),
     };
@@ -142,7 +143,7 @@ async function run() {
     rows.push({ ...fixture, id: laterId, title: "Субботний волейбол", startTime: "23:00" });
     await refreshCalendar(db, true, transport);
     const later = await db.event.findUniqueOrThrow({ where: { sourceId: laterId } });
-    assert.doesNotMatch((await upcomingGuestLists(db)).join("\n"), /Субботний волейбол/);
+    assert.match((await upcomingGuestLists(db)).join("\n"), /Субботний волейбол\nЗаписаны: 0/);
     await changeBooking(db, later.id, other.id, "book", "ig_bio");
     let guests = (await upcomingGuestLists(db)).join("\n");
     assert.match(guests, /Тестовая встреча/);
@@ -150,7 +151,15 @@ async function run() {
     assert.ok(guests.includes("Субботний волейбол\nЗаписаны: 1\n1. " + other.tgId));
     await changeBooking(db, later.id, other.id, "cancel", "telegram");
     guests = (await upcomingGuestLists(db)).join("\n");
-    assert.doesNotMatch(guests, /Субботний волейбол/);
+    assert.match(guests, /Субботний волейбол\nЗаписаны: 0/);
+    ctx.message.text = `/calendar_links ${laterId} https://t.me/+example`;
+    await commands.get("calendar_links")!(ctx);
+    assert.equal((await db.event.findUniqueOrThrow({ where: { id: later.id } })).meetingChatUrl, "https://t.me/+example");
+    await refreshCalendar(db, true, transport);
+    assert.equal((await db.event.findUniqueOrThrow({ where: { id: later.id } })).meetingChatUrl, "https://t.me/+example");
+    ctx.message.text = `/calendar_links ${laterId} off`;
+    await commands.get("calendar_links")!(ctx);
+    assert.equal((await db.event.findUniqueOrThrow({ where: { id: later.id } })).meetingChatUrl, null);
     failed = true;
     assert.equal((await refreshCalendar(db, true, transport)).stale, true);
     assert.equal(

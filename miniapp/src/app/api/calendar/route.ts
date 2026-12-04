@@ -28,25 +28,35 @@ export async function GET(request: Request) {
       { status: 503 },
     );
   const mine = { userId: auth.user.id, status: "confirmed" as const };
-  const rows = await prisma.event.findMany({
-    where: {
-      sourceId: { not: null },
-      OR: [
-        { startAt: { gte: new Date() }, status: "published" },
-        { bookings: { some: mine } },
-      ],
-    },
-    include: {
-      department: true,
-      bookings: { where: mine, select: { id: true } },
-      _count: { select: { bookings: { where: { status: "confirmed" } } } },
-    },
-    orderBy: [{ startAt: "asc" }, { id: "asc" }],
-  });
+  const now = new Date();
+  const moscow = new Date(now.getTime() + 3 * 3600000);
+  const monthStart = new Date(Date.UTC(moscow.getUTCFullYear(), moscow.getUTCMonth(), 1) - 3 * 3600000);
+  const [rows, links] = await Promise.all([
+    prisma.event.findMany({
+      where: {
+        sourceId: { not: null },
+        OR: [
+          { startAt: { gte: monthStart }, status: { in: ["published", "completed"] } },
+          { bookings: { some: mine } },
+        ],
+      },
+      include: {
+        department: true,
+        bookings: { where: mine, select: { id: true } },
+        _count: { select: { bookings: { where: { status: "confirmed" } } } },
+      },
+      orderBy: [{ startAt: "asc" }, { id: "asc" }],
+    }),
+    prisma.calendarLinks.findUnique({
+      where: { id: 1 },
+      select: { channelUrl: true, chatUrl: true },
+    }),
+  ]);
   return Response.json(
     {
       ...sync,
-      now: new Date(),
+      now,
+      links,
       events: rows.map((e) => ({
         id: e.id,
         title: e.title,
@@ -70,6 +80,7 @@ export async function GET(request: Request) {
         status: e.status,
         closed: e.bookingClosed,
         booked: e.bookings.length > 0,
+        chatUrl: e.bookings.length > 0 && e.status !== "cancelled" ? e.meetingChatUrl : null,
         remaining:
           e.maxCapacity === null
             ? null

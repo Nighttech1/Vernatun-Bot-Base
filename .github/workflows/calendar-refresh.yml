@@ -1,8 +1,9 @@
-name: Deploy calendar and family invitations
+name: Deploy Vernatun agenda
 on:
   push:
     branches: [bot-code]
     paths: [.github/workflows/calendar-refresh.yml]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -10,6 +11,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/bot-code'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -35,7 +37,7 @@ jobs:
           DATABASE_URL: postgresql://vern@127.0.0.1:5432/calendar_test
           NEXT_TELEMETRY_DISABLED: "1"
         run: bash scripts/calendar-refresh/build.sh
-      - name: Deploy nearest published invitation preview
+      - name: Deploy the agenda, bot and calendar links
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
@@ -57,9 +59,9 @@ jobs:
           options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
           remote_dir=$(ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" 'mktemp -d /home/Infinity/miniapp-release-XXXXXXXX')
           [[ "$remote_dir" =~ ^/home/Infinity/miniapp-release-[a-zA-Z0-9]+$ ]]
-          scp "${options[@]}" miniapp-release.tgz scripts/calendar-refresh/deploy.sh "$SSH_USER@$SSH_HOST:$remote_dir/"
+          scp "${options[@]}" miniapp-release.tgz scripts/calendar-refresh/deploy.sh scripts/miniapp-release/runtime.cjs "$SSH_USER@$SSH_HOST:$remote_dir/"
           result=0
-          ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash '$remote_dir/deploy.sh' '$remote_dir/miniapp-release.tgz' '$GITHUB_SHA' '${{ github.event.before }}'" || result=$?
+          ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash '$remote_dir/deploy.sh' '$remote_dir/miniapp-release.tgz' '$GITHUB_SHA'" || result=$?
           ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "rm -rf -- '$remote_dir'"
           exit "$result"
       - name: Verify from outside the VPS
