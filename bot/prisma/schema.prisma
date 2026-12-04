@@ -113,6 +113,7 @@ model Event {
   feeMode       String?     @map("fee_mode")
   broadcastId   String?     @unique @map("broadcast_id")
   coverImageUrl String?     @map("cover_image_url")
+  meetingChatUrl String?    @map("meeting_chat_url")
 
   department Department @relation(fields: [departmentId], references: [id])
   bookings   Booking[]
@@ -442,6 +443,14 @@ model LessonAnnouncePublishSlots {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   @@map("lesson_announce_publish_slots")
+}
+
+model CalendarLinks {
+  id         Int     @id
+  channelUrl String? @map("channel_url")
+  chatUrl    String? @map("chat_url")
+
+  @@map("calendar_links")
 }
 
 model CalendarSync {

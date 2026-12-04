@@ -5,7 +5,6 @@
     max(50px, env(safe-area-inset-bottom));
 }
 .agenda .mast,
-.agenda nav,
 .agenda .month,
 .agenda .month > div,
 .agenda .meeting {
@@ -15,7 +14,7 @@
 }
 .agenda .mast {
   padding: 4px 0 24px;
-  border-bottom: 1px solid #383635;
+  border-bottom: 1px solid var(--line);
 }
 .mast img {
   flex: none;
@@ -31,23 +30,14 @@
 }
 .mast .brand span {
   font-size: 13px;
-  color: #d4c8be;
+  color: var(--ink-mute);
 }
-.agenda nav {
-  margin: 24px 0 34px;
-  gap: 4px;
-}
-.agenda nav button,
 .agenda .month button,
 .agenda .secondary {
-  border: 1px solid #494443;
+  border: 1px solid var(--line);
   padding: 10px 15px;
   border-radius: 10px;
   min-height: 44px;
-}
-.agenda nav button[aria-pressed="true"] {
-  background: #f3e9df;
-  color: #201d1b;
 }
 .agenda .month {
   justify-content: space-between;
@@ -70,7 +60,7 @@
 }
 .agenda .category,
 .agenda .zone {
-  color: #e2ae90;
+  color: var(--accent);
   font-size: 13px;
 }
 .agenda .month button {
@@ -85,7 +75,7 @@
   width: 100%;
   text-align: left;
   padding: 18px 0;
-  border-top: 1px solid #393636;
+  border-top: 1px solid var(--line);
 }
 .summary {
   display: grid;
@@ -98,7 +88,7 @@
   font-size: 19px;
 }
 .summary span {
-  color: #d1c9c0;
+  color: var(--ink-mute);
   font-size: 14px;
 }
 .agenda .date {
@@ -109,15 +99,15 @@
   min-height: 54px;
   flex: none;
   border-radius: 12px;
-  background: #2e241f;
-  color: #ffcb9f;
+  background: #fff0e5;
+  color: var(--accent);
   font-size: 29px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 .agenda .booked-month {
   margin: 20px 0 8px;
-  color: #ecd0af;
+  color: var(--accent);
 }
 .booked-month::first-letter {
   text-transform: uppercase;
@@ -130,7 +120,7 @@
   margin-top: 5px;
 }
 .time-line b {
-  color: #fff;
+  color: var(--ink);
   font-size: 16px;
 }
 .time-line small {
@@ -141,8 +131,8 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  background: #b5edbd;
-  color: #10351d;
+  background: #ffe5d2;
+  color: #8f340b;
   border-radius: 999px;
   font-weight: 700;
 }
@@ -151,17 +141,17 @@
 }
 .disclose {
   flex: none;
-  color: #baa99b;
+  color: var(--ink-mute);
 }
 .agenda dl {
   margin: 22px 0;
   padding: 18px;
-  background: #211f20;
+  background: var(--bg-elev);
   border-radius: 14px;
 }
 .agenda dt {
   font-size: 13px;
-  color: #c9bbb2;
+  color: var(--ink-mute);
   margin-bottom: 3px;
 }
 .agenda dd + dt {
@@ -192,10 +182,10 @@
   gap: 5px;
   padding: 8px 14px 8px 9px;
   min-height: 44px;
-  border: 1px solid #56483d;
+  border: 1px solid var(--line);
   border-radius: 24px;
-  background: #25201e;
-  color: #f7e0cb;
+  background: var(--bg-elev);
+  color: var(--ink);
   font-size: 14px;
   font-weight: 700;
 }
@@ -203,18 +193,18 @@
   cursor: pointer;
 }
 .agenda .back:hover {
-  background: #342a25;
+  background: #e8f0ff;
 }
 .agenda .cta:hover:not(:disabled) {
   background: #b44108;
 }
 .agenda :is(a, button):focus-visible {
-  outline: 2px solid #ffc093;
+  outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
 .agenda .link,
 .agenda .aux {
-  color: #edb394;
+  color: var(--accent);
   min-height: 44px;
 }
 .agenda .cover {
@@ -233,10 +223,152 @@
 .description a {
   text-decoration: underline;
   text-underline-offset: 3px;
-  color: #ffc29a;
+  color: var(--accent);
 }
 .agenda .warning {
-  background: #382c21;
+  background: #fff0e5;
   padding: 12px;
   border-radius: 8px;
+}
+
+.agenda .mast {
+  gap: 8px;
+  margin-bottom: 28px;
+}
+.agenda .my-bookings,
+.agenda .view-toggle button {
+  min-height: 44px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 650;
+}
+.agenda .my-bookings {
+  flex: none;
+  margin-left: auto;
+  color: var(--accent);
+  border: 1px solid var(--line);
+}
+.agenda-heading,
+.club-links {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.view-toggle {
+  display: flex;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--bg-elev);
+}
+.view-toggle button[aria-pressed="true"] {
+  background: #fff;
+  color: var(--accent);
+  box-shadow: 0 1px 4px #12376725;
+}
+.agenda .month {
+  margin-top: 20px;
+}
+.month h2 {
+  font-size: 19px;
+  font-weight: 650;
+  text-transform: capitalize;
+}
+.calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.calendar-grid > * {
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  text-align: center;
+}
+.calendar-grid .weekday {
+  padding: 7px 0;
+  font-size: 12px;
+  color: var(--ink-mute);
+}
+.calendar-day {
+  display: flex;
+  min-height: 59px;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 2px;
+}
+.calendar-day[aria-pressed="true"],
+.calendar-blank {
+  background: var(--bg-elev);
+}
+.calendar-day:focus-visible {
+  outline-offset: -3px !important;
+}
+.day-number {
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+}
+.calendar-day[aria-current="date"] .day-number {
+  border-radius: 50%;
+  color: #fff;
+  background: var(--ink);
+}
+.day-marker {
+  display: inline-block;
+  width: min(19px, 80%);
+  height: 5px;
+  border-radius: 8px;
+}
+.day-marker.club {
+  background: #285d9d;
+}
+.day-marker.reserved {
+  background: #bf4d12;
+}
+.calendar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+.calendar-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.club-links {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 18px;
+  border-top: 1px solid var(--line);
+  margin-top: 28px;
+  padding-top: 10px;
+}
+.club-links a {
+  color: var(--accent);
+  padding: 9px 0;
+  text-decoration: underline;
+}
+@media (max-width: 360px) {
+  .agenda {
+    padding-inline: 12px;
+  }
+  .mast img {
+    width: 36px;
+    height: 36px;
+  }
+  .mast strong {
+    font-size: 20px;
+  }
+  .mast .brand span {
+    font-size: 11px;
+  }
 }

@@ -5,12 +5,10 @@ import { TelegramProvider } from "@/lib/telegram/provider";
 
 import "./globals.css";
 
-const glanz = localFont({
-  src: [
-    { path: "../../../bot/resources/fonts/Glanz.otf", weight: "400", style: "normal" },
-    { path: "../../../bot/resources/fonts/Glanz-Italic.otf", weight: "400", style: "italic" },
-  ],
-  variable: "--font-glanz",
+const notoDisplay = localFont({
+  src: "./fonts/NotoSerifDisplay.woff2",
+  weight: "100 900",
+  variable: "--font-noto-display",
   display: "swap",
 });
 const armenian = localFont({
@@ -29,7 +27,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#121316",
+  themeColor: "#ffffff",
 };
 
 export default function RootLayout({
@@ -38,7 +36,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="ru" className={`dark h-full ${glanz.variable} ${armenian.variable}`}>
+    <html lang="ru" className={`h-full ${notoDisplay.variable} ${armenian.variable}`}>
       <body className="min-h-dvh bg-[var(--bg)] font-sans text-[var(--ink)] antialiased">
         <TelegramProvider>{children}</TelegramProvider>
       </body>

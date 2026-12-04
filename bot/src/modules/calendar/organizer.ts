@@ -1,4 +1,4 @@
-import type { Context, Telegraf } from "telegraf";
+import { Markup, type Context, type Telegraf } from "telegraf";
 import type { PrismaClient } from "@prisma/client";
 import type { EnvShape } from "../../env.js";
 import { isBroadcasterAdmin } from "../broadcaster/broadcasterAdmin.js";
@@ -15,18 +15,17 @@ export async function upcomingGuestLists(db: PrismaClient, now = new Date()) {
       bookings: {
         where: { status: "confirmed" },
         orderBy: [{ reservedAt: "asc" }, { id: "asc" }],
-        select: { channel: true, user: { select: { tgId: true, displayName: true, username: true } } },
+        select: { user: { select: { tgId: true, displayName: true, username: true } } },
       },
     },
   });
-  const blocks = meetings.flatMap((meeting, index) => {
-    if (index > 0 && !meeting.bookings.some(b => b.channel === "telegram" || b.channel === "ig_bio")) return [];
+  const blocks = meetings.map((meeting) => {
     const date = meeting.startAt.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", dateStyle: "short", timeStyle: "short" });
     const names = meeting.bookings.map(({ user }, i) => {
       const handle = user.username ? "@" + user.username : "";
       return (i + 1) + ". " + ([user.displayName, handle].filter(Boolean).join(" · ") || String(user.tgId));
     });
-    return [[date + " МСК · " + meeting.title, "Записаны: " + names.length, ...names].join("\n")];
+    return [date + " МСК · " + meeting.title, "Записаны: " + names.length, ...names].join("\n");
   });
   return packInviteStatsMessages(["Запись на предстоящие встречи", ...(blocks.length ? blocks : ["В расписании пока нет будущих встреч."])]);
 }
@@ -61,6 +60,7 @@ export async function calendarReport(
   ]);
   await ctx.reply(
     `Афиша за ${days} дн.\nОткрытия ig_bio: ${visits}\nПодтверждения: ${confirmations} · отмены: ${cancellations}\nАктивные записи за период: ${booked}, из ig_bio: ${ig}\nОтмечено посещений: ${attendance}\n/calendar_events — список по встречам`,
+    Markup.inlineKeyboard([Markup.button.callback("Списки участников по встречам", "cal:events:1")]),
   );
 }
 
@@ -82,40 +82,50 @@ export function registerCalendarAdmin(
     }
     await calendarReport(ctx, db, days);
   });
+  async function showEvents(ctx: Context, page: number) {
+    const pageSize = 8;
+    const events = await db.event.findMany({
+      where: { sourceId: { not: null } },
+      orderBy: [{ startAt: "desc" }, { id: "asc" }],
+      skip: (page - 1) * pageSize,
+      take: pageSize + 1,
+      select: { id: true, title: true, startAt: true, sourceId: true },
+    });
+    if (!events.length) {
+      await ctx.reply("На этой странице нет встреч.");
+      return;
+    }
+    const buttons = events.slice(0, pageSize).map((event) => {
+      const date = event.startAt.toLocaleString("ru-RU", {
+        timeZone: "Europe/Moscow", day: "numeric", month: "short",
+        hour: "2-digit", minute: "2-digit",
+      });
+      return [Markup.button.callback(`${date} · ${event.title.slice(0, 40)}`, `cal:roster:${event.id}:1`)];
+    });
+    const pagination = [];
+    if (page > 1) pagination.push(Markup.button.callback("← Назад", `cal:events:${page - 1}`));
+    if (events.length > pageSize) pagination.push(Markup.button.callback("Далее →", `cal:events:${page + 1}`));
+    if (pagination.length) buttons.push(pagination);
+    const rows = events.slice(0, pageSize).map((event, index) => {
+      const date = event.startAt.toLocaleDateString("ru-RU", { timeZone: "Europe/Moscow" });
+      return `${index + 1}. ${date} · ${event.title.slice(0, 80)}
+ID: ${event.sourceId}`;
+    });
+    await ctx.reply(["Выберите встречу", ...rows, "Ссылки: /calendar_links"].join("\n\n"), Markup.inlineKeyboard(buttons));
+  }
   bot.command("calendar_events", async (ctx) => {
     if (!(await allowed(ctx))) return;
     const sync = await refreshCalendar(db);
-    const events = await db.event.findMany({
-      where: {
-        sourceId: { not: null },
-        startAt: { gte: new Date(Date.now() - 30 * 86400000) },
-      },
-      orderBy: { startAt: "asc" },
-    });
-    if (sync.stale)
-      await ctx.reply(
-        "Источник временно недоступен. Показываю сохранённое расписание.",
-      );
-    if (!events.length) await ctx.reply("В расписании пока нет встреч.");
-    for (const e of events)
-      await ctx.reply(
-        `${e.startAt.toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} · ${e.title}\n/roster ${e.sourceId}`,
-      );
+    if (sync.stale) await ctx.reply("Источник временно недоступен. Показываю сохранённое расписание.");
+    await showEvents(ctx, 1);
   });
-  bot.command("roster", async (ctx) => {
+  bot.action(/^cal:events:(\d{1,4})$/, async (ctx) => {
+    await ctx.answerCbQuery();
     if (!(await allowed(ctx))) return;
-    const [, sourceId, rawPage] = ctx.message.text.trim().split(/\s+/);
-    if (!sourceId) {
-      await ctx.reply("/roster ID [страница]");
-      return;
-    }
-    const page = Math.max(1, Number(rawPage || 1));
-    if (!Number.isSafeInteger(page) || page > 10000) return;
-    const e = await db.event.findUnique({ where: { sourceId } });
-    if (!e) {
-      await ctx.reply("Встреча не найдена.");
-      return;
-    }
+    if (ctx.match[1] === "1") await refreshCalendar(db);
+    await showEvents(ctx, Math.max(1, Number(ctx.match[1])));
+  });
+  async function showRoster(ctx: Context, e: { id: string; sourceId: string | null; title: string }, page: number) {
     const where = { eventId: e.id, status: "confirmed" as const };
     const [rows, total, ig, attended, cancelled] = await Promise.all([
       db.booking.findMany({
@@ -137,12 +147,69 @@ export function registerCalendarAdmin(
     await ctx.reply(
       [
         e.title,
+        `ID встречи: ${e.sourceId}`,
+        `/attendance ${e.sourceId} — отметить голосом или списком`,
         `Записаны: ${total} · из ig_bio: ${ig} · пришли: ${attended} · отменили: ${cancelled}`,
-        ...lines,
-        "/attendance " + sourceId + " — отметить голосом или списком",
-        ...(page * 15 < total ? [`Ещё: /roster ${sourceId} ${page + 1}`] : []),
+        ...(lines.length ? lines : ["На этой странице нет активных записей."]),
       ].join("\n"),
+      Markup.inlineKeyboard([
+        ...(page * 15 < total ? [[Markup.button.callback("Ещё участники", `cal:roster:${e.id}:${page + 1}`)]] : []),
+        ...(page > 1 ? [[Markup.button.callback("← Предыдущая страница", `cal:roster:${e.id}:${page - 1}`)]] : []),
+        [Markup.button.callback("К списку встреч", "cal:events:1")],
+      ]),
     );
+  }
+  bot.command("roster", async (ctx) => {
+    if (!(await allowed(ctx))) return;
+    const [, sourceId, rawPage] = ctx.message.text.trim().split(/\s+/);
+    if (!sourceId) {
+      await ctx.reply("/roster ID [страница]");
+      return;
+    }
+    const page = Math.max(1, Number(rawPage || 1));
+    if (!Number.isSafeInteger(page) || page > 10000) return;
+    const event = await db.event.findUnique({ where: { sourceId } });
+    if (!event) {
+      await ctx.reply("Встреча не найдена.");
+      return;
+    }
+    await showRoster(ctx, event, page);
+  });
+  bot.action(/^cal:roster:([a-z0-9]+):(\d{1,5})$/, async (ctx) => {
+    await ctx.answerCbQuery();
+    if (!(await allowed(ctx))) return;
+    const event = await db.event.findUnique({ where: { id: ctx.match[1] } });
+    if (!event?.sourceId) {
+      await ctx.reply("Встреча не найдена.");
+      return;
+    }
+    await showRoster(ctx, event, Math.max(1, Number(ctx.match[2])));
+  });
+  bot.command("calendar_links", async (ctx) => {
+    if (!(await allowed(ctx))) return;
+    const [, target, value, extra] = ctx.message.text.trim().split(/\s+/);
+    const help = [
+      "Канал: /calendar_links channel https://t.me/…",
+      "Общий чат: /calendar_links chat https://t.me/…",
+      "Чат встречи: /calendar_links ID https://t.me/…",
+      "ID есть в списке встреч. Для удаления вместо ссылки укажите off.",
+    ].join("\n");
+    if (!target || !value || extra || (value !== "off" && !/^https:\/\/t\.me\/(?:\+|joinchat\/)?[A-Za-z0-9_-]{1,128}$/.test(value))) {
+      await ctx.reply(help);
+      return;
+    }
+    const url = value === "off" ? null : value;
+    if (target === "channel" || target === "chat") {
+      const data = target === "channel" ? { channelUrl: url } : { chatUrl: url };
+      await db.calendarLinks.upsert({ where: { id: 1 }, create: { id: 1, ...data }, update: data });
+    } else {
+      const result = await db.event.updateMany({ where: { sourceId: target }, data: { meetingChatUrl: url } });
+      if (!result.count) {
+        await ctx.reply("Встреча не найдена. Откройте /calendar_events и проверьте её ID.");
+        return;
+      }
+    }
+    await ctx.reply(url ? "Ссылка сохранена." : "Ссылка удалена.");
   });
   bot.hears(/^\/attend_([a-z0-9]+)$/, async (ctx) => {
     if (!(await allowed(ctx))) return;

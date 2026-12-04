@@ -5,6 +5,7 @@ import { retrieveRawInitData } from "@telegram-apps/sdk-react";
 import Image from "next/image";
 import { ChevronLeft, ChevronRight, Check } from "lucide-react";
 import FamilyInvites from "@/components/family/FamilyInvites";
+import { MonthCalendar, moscowDay } from "./month-calendar";
 import "./schedule.css";
 
 type Meeting = {
@@ -21,6 +22,7 @@ type Meeting = {
   terms: string;
   transfer: boolean;
   booked: boolean;
+  chatUrl: string | null;
   status: string;
   closed: boolean;
   remaining: number | null;
@@ -30,11 +32,12 @@ type Calendar = {
   now: string;
   updatedAt: string;
   stale: boolean;
+  links?: { channelUrl: string | null; chatUrl: string | null } | null;
 };
 const base = process.env.NEXT_PUBLIC_BASE_PATH || "";
 const zone = "Europe/Moscow";
 const monthKey = (date: string) =>
-  new Date(Date.parse(date) + 3 * 3600000).toISOString().slice(0, 7);
+  moscowDay(date).slice(0, 7);
 function shiftMonth(key: string, offset: number) {
   const [year, month] = key.split("-").map(Number);
   return new Date(Date.UTC(year, month - 1 + offset, 1, 12))
@@ -117,6 +120,8 @@ function bookingLabel(e: Meeting) {
 export default function Home() {
   const [calendar, setCalendar] = useState<Calendar | null>(null);
   const [month, setMonth] = useState("");
+  const [view, setView] = useState<"list" | "calendar">("list");
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [mine, setMine] = useState(false);
   const [selection, select] = useState<string | null>(null);
   const [external, setExternal] = useState(false);
@@ -199,7 +204,7 @@ export default function Home() {
           prev && {
             ...prev,
             events: prev.events.map((row) =>
-              row.id === e.id ? { ...row, booked: data.booked } : row,
+              row.id === e.id ? { ...row, booked: data.booked, chatUrl: data.booked ? row.chatUrl : null } : row,
             ),
           },
       );
@@ -222,15 +227,25 @@ export default function Home() {
     calendar?.events.filter(
       (e) => e.status === "published" && e.startAt > calendar.now,
     ) ?? [];
+  const monthMeetings = (view === "calendar"
+    ? (calendar?.events.filter((e) => e.status === "published" || e.status === "completed" || e.booked) ?? [])
+    : upcoming
+  ).filter((e) => monthKey(e.startAt) === month);
   const filtered = mine
     ? (calendar?.events.filter((e) => e.booked) ?? [])
-    : upcoming.filter((e) => monthKey(e.startAt) === month);
+    : view === "calendar" && selectedDay
+      ? monthMeetings.filter((e) => moscowDay(e.startAt) === selectedDay)
+      : monthMeetings;
   const next = upcoming.find((e) => monthKey(e.startAt) > month);
   const inactive =
     event &&
     (event.status !== "published" ||
       event.closed ||
       event.startAt <= calendar!.now);
+  function changeMonth(value: string) {
+    setMonth(value);
+    setSelectedDay(null);
+  }
   function switchTab(tab: boolean) {
     setMine(tab);
     select(null);
@@ -251,15 +266,12 @@ export default function Home() {
           <strong>Вернатун</strong>
           <span>Армянский разговорный клуб</span>
         </div>
+        {!external && calendar && (
+          <button className="my-bookings" aria-pressed={mine} onClick={() => switchTab(!mine)}>
+            {mine ? "К афише" : "Мои записи"}
+          </button>
+        )}
       </header>
-      <nav aria-label="Разделы">
-        <button aria-pressed={!mine} onClick={() => switchTab(false)}>
-          Афиша
-        </button>
-        <button aria-pressed={mine} onClick={() => switchTab(true)}>
-          Мои записи
-        </button>
-      </nav>
       {external ? (
         <section>
           <h1>Афиша клуба</h1>
@@ -317,6 +329,11 @@ export default function Home() {
                       {event.description && (
                         <Description text={event.description} />
                       )}
+                      {event.chatUrl && event.status !== "cancelled" && (
+                        <a className="secondary" href={event.chatUrl} target="_blank" rel="noopener noreferrer">
+                          Чат встречи ↗
+                        </a>
+                      )}
                       <dl>
                         <dt>Где</dt>
                         <dd>{event.location || "Место уточняется"}</dd>
@@ -343,7 +360,6 @@ export default function Home() {
                           <Check size={19} aria-hidden /> Вы записаны
                         </p>
                       )}
-                      {event.booked && event.status === "published" && <FamilyInvites />}
                       {inactive ? (
                         <p>
                           {event.status === "cancelled"
@@ -375,30 +391,49 @@ export default function Home() {
                   ) : (
                     <h1>Встреча снята с афиши</h1>
                   )}
+                  {event?.booked && event.status === "published" && <FamilyInvites />}
                   <p role="status">{notice}</p>
                 </section>
               ) : (
                 <section>
-                  <div className="month">
-                    <h1>{mine ? "Мои записи" : monthName(month)}</h1>
+                  <div className="agenda-heading">
+                    <h1>{mine ? "Мои записи" : "Афиша"}</h1>
                     {!mine && (
+                      <div className="view-toggle" role="group" aria-label="Вид афиши">
+                        <button aria-pressed={view === "list"} onClick={() => setView("list")}>Список</button>
+                        <button aria-pressed={view === "calendar"} onClick={() => setView("calendar")}>Календарь</button>
+                      </div>
+                    )}
+                  </div>
+                  {!mine && (
+                    <div className="month">
+                      <h2>{monthName(month)}</h2>
                       <div>
                         <button
                           aria-label="Предыдущий месяц"
                           disabled={month <= (current || month)}
-                          onClick={() => setMonth(shiftMonth(month, -1))}
+                          onClick={() => changeMonth(shiftMonth(month, -1))}
                         >
                           ‹
                         </button>
                         <button
                           aria-label="Следующий месяц"
-                          onClick={() => setMonth(shiftMonth(month, 1))}
+                          onClick={() => changeMonth(shiftMonth(month, 1))}
                         >
                           ›
                         </button>
                       </div>
-                    )}
-                  </div>
+                    </div>
+                  )}
+                  {!mine && view === "calendar" && (
+                    <MonthCalendar
+                      month={month}
+                      today={moscowDay(calendar.now)}
+                      selected={selectedDay}
+                      events={monthMeetings}
+                      onSelect={setSelectedDay}
+                    />
+                  )}
                   {filtered.length > 0 ? (
                     <>
                       <p className="zone">Время московское</p>
@@ -466,13 +501,15 @@ export default function Home() {
                     <p>
                       {mine
                         ? "Здесь появятся встречи, на которые вы запишетесь."
-                        : "На этот месяц пока нет предстоящих встреч."}
+                        : view === "calendar" && selectedDay
+                          ? "На этот день нет встреч."
+                          : "На этот месяц пока нет встреч."}
                     </p>
                   )}
-                  {!mine && !filtered.length && next && (
+                  {!mine && !monthMeetings.length && next && (
                     <button
                       className="secondary"
-                      onClick={() => setMonth(monthKey(next.startAt))}
+                      onClick={() => changeMonth(monthKey(next.startAt))}
                     >
                       Ближайшая встреча ·{" "}
                       {format(next.startAt, { day: "numeric", month: "long" })}{" "}
@@ -484,6 +521,12 @@ export default function Home() {
             </>
           )}
         </>
+      )}
+      {!external && (calendar?.links?.channelUrl || calendar?.links?.chatUrl) && (
+        <footer className="club-links" aria-label="Вернатун в Telegram">
+          {calendar.links.channelUrl && <a href={calendar.links.channelUrl} target="_blank" rel="noopener noreferrer">Канал клуба ↗</a>}
+          {calendar.links.chatUrl && <a href={calendar.links.chatUrl} target="_blank" rel="noopener noreferrer">Общий чат ↗</a>}
+        </footer>
       )}
     </main>
   );
