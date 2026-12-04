@@ -74,6 +74,7 @@ export function cartelQuickInlineKeyboard(options: { meetingQuestions?: boolean 
     ...(options.meetingQuestions ? [[Markup.button.callback("🗣 Сформировать вопросы", CB_MEETING_QUESTIONS)]] : []),
     [Markup.button.callback("Карточка слов", "pf_vocab_start")],
     [Markup.button.callback("🗓 Расписание", "schedule_start")],
+    [Markup.button.callback("📷 Фото форматов встреч", "format_photos")],
     [Markup.button.callback("📸 Отчёт о встрече", "pf_report_start")],
     [
       Markup.button.callback("▶️ Старт", "tap_start"),

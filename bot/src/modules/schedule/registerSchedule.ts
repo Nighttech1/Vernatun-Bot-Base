@@ -9,6 +9,8 @@ import { planScheduleChange } from "./planner.js";
 import { transcribeScheduleVoice, type ScheduleVoice } from "./voice.js";
 import { formatScheduleDiff, type ScheduleSnapshot, type ScheduleOperation } from "./types.js";
 
+import { registerMeetingFormatPhotos } from "../calendar/registerMeetingFormatPhotos.js";
+
 type Draft = { id: string; expiresAt: number; snapshot: ScheduleSnapshot; operations: ScheduleOperation[]; envelope: ScheduleEnvelope };
 type Clarification = { original: string; receivedAt: number; turns: Array<{ question: string; answer: string }>; pendingQuestion: string };
 export type ScheduleDependencies = {
@@ -92,6 +94,7 @@ export function createScheduleFlow(bot: Telegraf, env: EnvShape, keys: AiEnvKeys
 
 /** Register before older admin captures; it consumes only its own private Cartel input session. */
 export function registerSchedule(bot: Telegraf, prisma: PrismaClient, env: EnvShape, keys: AiEnvKeys, deps: ScheduleDependencies = defaults): void {
+  registerMeetingFormatPhotos(bot, prisma, env);
   const flow = createScheduleFlow(bot, env, keys, deps);
   const allowed = async (ctx: Context) => ctx.chat?.type === "private" && ctx.from?.id && await requirePrivateCartelMember(ctx, prisma, env) ? ctx.from.id : null;
   bot.action("schedule_start", async ctx => { const uid = await allowed(ctx); await ctx.answerCbQuery().catch(() => {}); if (uid) await flow.start(uid); });
