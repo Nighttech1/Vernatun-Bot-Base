@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 out=$(mktemp -d)
 # The deployed bot predates unrelated growth and article changes on bot-code.
-base=751e8f527eed7670c36691e4b4b735d31791b703
+base=33bf764573ccae841c4367630692aa7c284ddcb3
 git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags origin "$base"
 cp bot/prisma/schema.prisma "$out/branch-schema.prisma"
 trap 'cp "$out/branch-schema.prisma" bot/prisma/schema.prisma; rm -rf "$out"' EXIT

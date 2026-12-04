@@ -2,7 +2,7 @@ name: Deploy Vernatun agenda
 on:
   push:
     branches: [bot-code]
-    paths: [.github/workflows/calendar-refresh.yml]
+    paths: [.github/workflows/calendar-refresh.yml, scripts/calendar-refresh/build.sh, scripts/calendar-refresh/deploy.sh]
   workflow_dispatch:
 permissions:
   contents: read

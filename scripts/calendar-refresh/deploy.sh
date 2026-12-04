@@ -9,8 +9,8 @@ flock -w 90 9
 live=/opt/vernatun-bot/bot
 app=/opt/vernatun-miniapp
 prev=$(readlink -e "$app/current")
-test -d "$prev/miniapp"
-systemctl is-active --quiet vernatun-miniapp vernatun-bot
+test -d "$prev/miniapp" || { echo "Active Mini App release missing"; exit 1; }
+systemctl is-active vernatun-miniapp vernatun-bot
 stage=$(mktemp -d /opt/.vernatun-calendar-XXXXXXXX)
 backup=$(mktemp -d /var/backups/vernatun-calendar-XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
@@ -21,8 +21,8 @@ if [[ "$deployed" == "$revision" ]]; then
   curl -fsS http://127.0.0.1:91/club-app/api/health
   exit 0
 fi
-test "$deployed" = "$expected"
-cmp "$live/prisma/schema.prisma" "$stage/base-schema.prisma"
+test "$deployed" = "$expected" || { echo "Live bot revision $deployed differs from package base $expected"; exit 1; }
+cmp "$live/prisma/schema.prisma" "$stage/base-schema.prisma" || { echo "Live Prisma schema differs from package base"; exit 1; }
 migration=20261204130000_calendar_links
 # A release rolled back after applying its additive migration can be retried.
 diff -qr --exclude="$migration" "$live/prisma/migrations" "$stage/base-migrations"
