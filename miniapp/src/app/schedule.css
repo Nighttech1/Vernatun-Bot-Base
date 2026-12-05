@@ -3,6 +3,8 @@
   margin: auto;
   padding: max(20px, env(safe-area-inset-top)) 20px
     max(50px, env(safe-area-inset-bottom));
+  font-size: 12px;
+  line-height: 1.45;
   font-weight: 450;
 }
 .agenda .mast,
@@ -14,7 +16,7 @@
   gap: 12px;
 }
 .agenda .mast {
-  padding: 4px 0 24px;
+  padding: 0 0 10px;
   border-bottom: 1px solid var(--line);
 }
 .mast img {
@@ -25,12 +27,12 @@
   gap: 2px;
 }
 .mast strong {
-  font-size: 24px;
+  font-size: 16px;
   line-height: 1.15;
   letter-spacing: -0.6px;
 }
 .mast .brand span {
-  font-size: 13px;
+  font-size: 12px;
   color: var(--ink-mute);
 }
 .agenda .month button,
@@ -41,13 +43,13 @@
   min-height: 44px;
 }
 .agenda .month {
-  justify-content: space-between;
+  justify-content: flex-end;
 }
 .agenda .month > div {
   gap: 5px;
 }
 .agenda h1 {
-  font-size: clamp(30px, 7vw, 42px);
+  font-size: 16px;
   line-height: 1.12;
   font-weight: 725;
   letter-spacing: -0.045em;
@@ -57,17 +59,13 @@
   text-transform: uppercase;
 }
 .agenda p {
-  margin: 16px 0;
-}
-.agenda .category,
-.agenda .zone {
-  color: var(--accent);
-  font-size: 13px;
+  margin: 8px 0;
 }
 .agenda .month button {
-  font-size: 23px;
-  line-height: 1;
-  padding: 8px 13px;
+  display: grid;
+  width: 44px;
+  place-items: center;
+  padding: 0;
 }
 .agenda button:disabled {
   opacity: 0.45;
@@ -75,7 +73,7 @@
 .agenda .meeting {
   width: 100%;
   text-align: left;
-  padding: 18px 0;
+  padding: 10px 0;
   border-top: 1px solid var(--line);
 }
 .summary {
@@ -86,23 +84,23 @@
   overflow-wrap: anywhere;
 }
 .summary strong {
-  font-size: 19px;
+  font-size: 16px;
 }
 .summary span {
   color: var(--ink-mute);
-  font-size: 14px;
+  font-size: 12px;
 }
 .agenda .date {
   display: grid;
   place-items: center;
   align-self: flex-start;
-  width: 50px;
-  min-height: 54px;
+  width: 40px;
+  min-height: 40px;
   flex: none;
   border-radius: 12px;
   background: #fff0e5;
   color: var(--accent);
-  font-size: 29px;
+  font-size: 16px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -145,13 +143,13 @@
   color: var(--ink-mute);
 }
 .agenda dl {
-  margin: 22px 0;
-  padding: 18px;
+  margin: 12px 0;
+  padding: 12px;
   background: var(--bg-elev);
   border-radius: 14px;
 }
 .agenda dt {
-  font-size: 13px;
+  font-size: 12px;
   color: var(--ink-mute);
   margin-bottom: 3px;
 }
@@ -178,6 +176,7 @@
   margin: 4px 0;
 }
 .agenda .back {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -187,7 +186,7 @@
   border-radius: 24px;
   background: var(--bg-elev);
   color: var(--ink);
-  font-size: 14px;
+  font-size: 12px;
   font-weight: 725;
 }
 .agenda button:not(:disabled) {
@@ -214,9 +213,10 @@
   aspect-ratio: 16 / 10;
   object-fit: cover;
   border-radius: 16px;
-  margin: 16px 0;
+  margin: 8px 0;
 }
 .agenda .description {
+  font-size: 12px;
   white-space: pre-line;
   overflow-wrap: anywhere;
   line-height: 1.6;
@@ -234,14 +234,14 @@
 
 .agenda .mast {
   gap: 8px;
-  margin-bottom: 28px;
+  margin-bottom: 12px;
 }
 .agenda .my-bookings,
 .agenda .view-toggle button {
   min-height: 44px;
   padding: 6px 9px;
   border-radius: 8px;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 675;
 }
 .agenda .my-bookings {
@@ -251,6 +251,7 @@
   border: 1px solid var(--line);
 }
 .agenda-heading,
+.event-heading,
 .club-links {
   display: flex;
   align-items: center;
@@ -269,10 +270,10 @@
   box-shadow: 0 1px 4px #12376725;
 }
 .agenda .month {
-  margin-top: 20px;
+  margin: 4px 0 6px;
 }
 .month h2 {
-  font-size: 19px;
+  font-size: 16px;
   font-weight: 650;
   text-transform: capitalize;
 }
@@ -292,7 +293,7 @@
 }
 .calendar-grid .weekday {
   padding: 7px 0;
-  font-size: 12px;
+  font-size: 10px;
   color: var(--ink-mute);
 }
 .calendar-day {
@@ -366,12 +367,6 @@
     width: 36px;
     height: 36px;
   }
-  .mast strong {
-    font-size: 20px;
-  }
-  .mast .brand span {
-    font-size: 11px;
-  }
 }
 
 .agenda .meeting-gallery {
@@ -379,7 +374,7 @@
 }
 
 .agenda .meeting-gallery h2 {
-  font-size: 1.15rem;
+  font-size: 16px;
   margin-bottom: 0.6rem;
 }
 

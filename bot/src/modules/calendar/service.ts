@@ -7,7 +7,7 @@ const scheduleSheet = "https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IG
 // This Google Sheets CSV endpoint serves the same tab without the export download redirect.
 const directScheduleCsv = "https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/gviz/tq?tqx=out:csv&gid=711315998&range=A2:K&headers=1";
 const legacyHeaders = ["Дата", "Время", "Тип мероприятия", "Описание", "Название", "Место", "Ссылка", "Статус", "Изображение", "_ID"];
-const scheduleHeaders = ["Дата", "Время", "Тип мероприятия", "Описание", "Место", "Ссылка на чат", "_ID"];
+const scheduleHeaders = ["Дата", "Время", "Тип мероприятия", "Описание", "Место"];
 const sheetKinds = new Map([
   ["разговорный клуб", "talk"], ["разговорный", "talk"], ["танцы", "dance"],
   ["волейбол", "volleyball"], ["воллейбол", "volleyball"], ["настольные игры", "tablegames"],
@@ -38,20 +38,31 @@ function csvRows(csv: string): string[][] {
   return rows;
 }
 
+function parsePrice(value = "") {
+  if (/^бесплатно$/iu.test(value)) return { amount: 0, perMinute: false };
+  const match = /^([0-9][0-9 \u00a0\u202f]*)(?:[.,]([0-9]{1,2}))?\s*(?:₽|руб\.?)?\s*(\/\s*мин\.?)?$/iu.exec(value);
+  if (!match) return undefined;
+  const amount = Number(match[1].replace(/\s/g, "")) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+  if (!Number.isSafeInteger(amount) || amount > 2_147_483_647) return undefined;
+  return { amount, perMinute: Boolean(match[3]) };
+}
+
 export function sheetSnapshot(csv: string, updatedAt: string) {
   if (Buffer.byteLength(csv) > 2_000_000) throw Error("Schedule too large");
   const rows = csvRows(csv.replace(/^\uFEFF/, ""));
   if (rows[0]?.every(cell => !cell)) rows.shift();
   const header = rows.shift();
   const legacy = legacyHeaders.every((name, i) => header?.[i] === name);
-  const compact = scheduleHeaders.every((name, i) => header?.[i] === name);
+  const idColumn = header?.indexOf("_ID") ?? -1;
+  const chatColumn = header?.indexOf("Ссылка на чат") ?? -1;
+  const priceColumn = header?.indexOf("Стоимость") ?? -1;
+  const compact = chatColumn >= 5 && idColumn >= 5 && scheduleHeaders.every((name, i) => header?.[i] === name);
   if (!legacy && !compact) throw Error("Invalid schedule headers");
-  const chatColumn = compact ? 5 : header?.indexOf("Ссылка на чат") ?? -1;
   const events = [];
   for (const row of rows) {
     const [rawDate, clock, type, description] = row;
     const [title, location, url, status, image, explicitId] = compact
-      ? ["", row[4], "", "", "", row[6]]
+      ? ["", row[4], "", "", "", row[idColumn]]
       : row.slice(4, 10);
     if (!type || (status && status.toLowerCase() !== "опубликовано")) continue;
     const dateParts = /^(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})$/.exec(rawDate);
@@ -72,6 +83,7 @@ export function sheetSnapshot(csv: string, updatedAt: string) {
       id, date, startTime, endTime, kind, title: (chatColumn < 0 && title) || type,
       location: location || "", description: details, image: chatColumn < 0 ? image : undefined,
       chatUrl: chatColumn >= 0 ? row[chatColumn] || "" : undefined,
+      ...(priceColumn >= 0 ? { price: parsePrice(row[priceColumn]) } : {}),
       timezone: "Europe/Moscow",
     });
   }
@@ -97,6 +109,7 @@ type FeedEvent = {
   timezone: string;
   image?: string;
   chatUrl?: string;
+  price?: { amount: number; perMinute: boolean };
 };
 type Snapshot = { revision: string; updatedAt: string; events: FeedEvent[] };
 const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
@@ -190,7 +203,7 @@ export async function refreshCalendar(
     if (!snap) throw Error("calendar_source_unavailable");
     const snapshot = snap;
     const stamp = new Date(snapshot.updatedAt);
-    const revision = "schedule-v2:" + snapshot.revision;
+    const revision = "schedule-v3:" + snapshot.revision;
     const updatedAt = await db.$transaction(
       async (tx) => {
         // Serialize full snapshots, including the first empty one, across all instances.
@@ -223,6 +236,12 @@ export async function refreshCalendar(
               create: { slug, title, icon: "" },
               update: {},
             });
+            const feeMode = e.price
+              ? (await tx.event.findUnique({ where: { sourceId: e.id }, select: { feeMode: true } }))?.feeMode
+              : undefined;
+            const priceFields = e.price && feeMode !== "transfer"
+              ? { price: e.price.amount, feeMode: e.price.perMinute ? "venue_minute" : feeMode === "venue" ? "venue" : null }
+              : {};
             const fields = {
               title: e.title,
               description: e.description,
@@ -242,9 +261,10 @@ export async function refreshCalendar(
                 ...fields,
                 sourceId: e.id,
                 price: null,
+                ...priceFields,
                 maxCapacity: null,
               },
-              update: fields,
+              update: { ...fields, ...priceFields },
             });
           }
           await tx.event.updateMany({
