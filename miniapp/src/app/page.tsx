@@ -422,36 +422,36 @@ export default function Home() {
                   <div className="agenda-heading">
                     <h1>{mine ? "Мои записи" : "Афиша"}</h1>
                     {!mine && (
-                      <div className="view-toggle" role="group" aria-label="Вид афиши">
-                        <button aria-label="Список" aria-pressed={view === "list"} onClick={() => setView("list")}>
-                          <List size={19} aria-hidden />
-                          <span>Список</span>
+                      <div className="month" role="group" aria-label="Месяц афиши">
+                        <button
+                          aria-label="Предыдущий месяц"
+                          disabled={month <= (current || month)}
+                          onClick={() => changeMonth(shiftMonth(month, -1))}
+                        >
+                          <ChevronLeft size={18} aria-hidden />
                         </button>
-                        <button aria-label="Календарь" aria-pressed={view === "calendar"} onClick={() => setView("calendar")}>
-                          <CalendarDays size={19} aria-hidden />
-                          <span>Календарь</span>
+                        <h2 aria-label={monthName(month)}>
+                          {format(month + "-15T12:00:00Z", { month: "long" })}
+                          <span className="month-year"> {month.slice(0, 4)}</span>
+                        </h2>
+                        <button
+                          aria-label="Следующий месяц"
+                          onClick={() => changeMonth(shiftMonth(month, 1))}
+                        >
+                          <ChevronRight size={18} aria-hidden />
                         </button>
                       </div>
                     )}
                   </div>
                   {!mine && (
-                    <div className="month" role="group" aria-label="Месяц афиши">
-                      <button
-                        aria-label="Предыдущий месяц"
-                        disabled={month <= (current || month)}
-                        onClick={() => changeMonth(shiftMonth(month, -1))}
-                      >
-                        <ChevronLeft size={18} aria-hidden />
+                    <div className="view-toggle" role="group" aria-label="Вид афиши">
+                      <button aria-label="Список" aria-pressed={view === "list"} onClick={() => setView("list")}>
+                        <List size={19} aria-hidden />
+                        <span>Список</span>
                       </button>
-                      <h2 aria-label={monthName(month)}>
-                        {format(month + "-15T12:00:00Z", { month: "long" })}
-                        <span className="month-year"> {month.slice(0, 4)}</span>
-                      </h2>
-                      <button
-                        aria-label="Следующий месяц"
-                        onClick={() => changeMonth(shiftMonth(month, 1))}
-                      >
-                        <ChevronRight size={18} aria-hidden />
+                      <button aria-label="Календарь" aria-pressed={view === "calendar"} onClick={() => setView("calendar")}>
+                        <CalendarDays size={19} aria-hidden />
+                        <span>Календарь</span>
                       </button>
                     </div>
                   )}
