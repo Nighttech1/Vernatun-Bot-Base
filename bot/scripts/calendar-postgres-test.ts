@@ -106,18 +106,6 @@ async function run() {
         db.user.create({ data: { tgId: BigInt(Date.now() * 10 + n) } }),
       ),
     );
-    await assert.rejects(
-      changeBooking(db, e.id, users[0].id, "book", "telegram", false, "miniapp"),
-      /подтвердите перевод/,
-    );
-    assert.equal(await db.booking.count({ where: { eventId: e.id } }), 0);
-    assert.equal(await changeBooking(db, e.id, users[0].id, "book", "telegram", true, "miniapp"), true);
-    await changeBooking(db, e.id, users[0].id, "cancel", "telegram");
-    await db.event.update({ where: { id: e.id }, data: { feeMode: "venue_minute", price: 450 } });
-    assert.equal(await changeBooking(db, e.id, users[0].id, "book", "telegram", false, "miniapp"), true);
-    await changeBooking(db, e.id, users[0].id, "cancel", "telegram");
-    await db.event.update({ where: { id: e.id }, data: { feeMode: null, price: null } });
-    await db.booking.delete({ where: { userId_eventId: { userId: users[0].id, eventId: e.id } } });
     const race = await Promise.allSettled(
       users.map((u) => changeBooking(db, e.id, u.id, "book", "telegram")),
     );
@@ -205,6 +193,17 @@ async function run() {
     await changeBooking(db, later.id, other.id, "cancel", "telegram");
     guests = (await upcomingGuestLists(db)).join("\n");
     assert.match(guests, /Субботний волейбол\nЗаписаны: 0/);
+    await assert.rejects(
+      changeBooking(db, later.id, winner.id, "book", "telegram", false, "miniapp"),
+      /подтвердите перевод/,
+    );
+    const miniAppBooking = { userId_eventId: { userId: winner.id, eventId: later.id } };
+    assert.equal(await db.booking.findUnique({ where: miniAppBooking }), null);
+    assert.equal(await changeBooking(db, later.id, winner.id, "book", "telegram", true, "miniapp"), true);
+    await changeBooking(db, later.id, winner.id, "cancel", "telegram");
+    await db.event.update({ where: { id: later.id }, data: { feeMode: "venue_minute", price: 450 } });
+    assert.equal(await changeBooking(db, later.id, winner.id, "book", "telegram", false, "miniapp"), true);
+    await changeBooking(db, later.id, winner.id, "cancel", "telegram");
     ctx.message.text = `/calendar_links ${laterId} https://t.me/+example`;
     await commands.get("calendar_links")!(ctx);
     assert.equal((await db.event.findUniqueOrThrow({ where: { id: later.id } })).meetingChatUrl, "https://t.me/+example");
