@@ -2,7 +2,10 @@ name: Deploy Vernatun Mini App update
 on:
   push:
     branches: [bot-code]
-    paths: [.github/workflows/miniapp-update.yml]
+    paths:
+      - .github/workflows/miniapp-update.yml
+      - miniapp/src/app/page.tsx
+      - miniapp/src/app/schedule.css
   workflow_dispatch:
 permissions:
   contents: read
