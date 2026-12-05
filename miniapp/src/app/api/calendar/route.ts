@@ -72,7 +72,7 @@ export async function GET(request: Request) {
           : e.price === 0
             ? "Бесплатно"
             : new Intl.NumberFormat("ru-RU").format(e.price / 100) + " ₽";
-        const fee = e.feeMode === "venue_minute" && price
+        const fee = e.department.slug === "volleyball" ? "До 2 000 ₽" : e.feeMode === "venue_minute" && price
           ? price + "/мин"
           : price ?? (e.feeMode === "transfer" ? `${INVITE_MEETING_ENTRY_FEE_RUB} ₽` : null);
         return {
@@ -89,7 +89,7 @@ export async function GET(request: Request) {
           status: e.status,
           closed: e.bookingClosed,
           booked: e.bookings.length > 0,
-          chatUrl: e.bookings.length > 0 && e.status !== "cancelled" ? e.meetingChatUrl : null,
+          chatUrl: e.status !== "cancelled" ? e.meetingChatUrl : null,
           remaining:
             e.maxCapacity === null
               ? null
