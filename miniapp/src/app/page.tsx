@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { retrieveRawInitData } from "@telegram-apps/sdk-react";
 import Image from "next/image";
-import { ChevronLeft, ChevronRight, Check } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, Check, List } from "lucide-react";
 import FamilyInvites from "@/components/family/FamilyInvites";
 import { MonthCalendar, moscowDay } from "./month-calendar";
 import { MeetingGallery } from "./meeting-gallery";
@@ -20,7 +20,6 @@ type Meeting = {
   endAt: string | null;
   location: string;
   description: string;
-  terms: string | null;
   transfer: boolean;
   booked: boolean;
   chatUrl: string | null;
@@ -61,6 +60,7 @@ const clock = (date: string) =>
   format(date, { hour: "2-digit", minute: "2-digit" });
 const timeRange = (e: Meeting) =>
   clock(e.startAt) + (e.endAt ? "–" + clock(e.endAt) : "");
+const paymentDetails = "8 977 557 0001 (Т-Банк)";
 const chat = "https://t.me/vernatunbot?start=schedule";
 
 const coverKinds = new Set([
@@ -130,6 +130,9 @@ export default function Home() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [bookingDialog, setBookingDialog] = useState<"payment" | "confirmed" | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const requestPending = useRef(false);
   const auth = useRef("");
   const sequence = useRef(0);
   const refresh = useCallback(async () => {
@@ -177,8 +180,15 @@ export default function Home() {
     };
   }, [refresh]);
 
-  async function change(e: Meeting) {
-    if (busy) return;
+  useEffect(() => {
+    const element = dialog.current;
+    if (!element || !bookingDialog) return;
+    if (!element.open) element.showModal();
+  }, [bookingDialog]);
+
+  async function change(e: Meeting, paymentAcknowledged = false) {
+    if (requestPending.current) return;
+    requestPending.current = true;
     setBusy(true);
     setNotice("");
     try {
@@ -192,7 +202,7 @@ export default function Home() {
           },
           body: e.booked
             ? undefined
-            : JSON.stringify({ paymentAcknowledged: e.transfer }),
+            : JSON.stringify({ paymentAcknowledged }),
         },
       );
       const data = await r.json();
@@ -210,7 +220,8 @@ export default function Home() {
             ),
           },
       );
-      setNotice(data.booked ? "" : "Запись отменена");
+      if (data.booked) setBookingDialog("confirmed");
+      else setNotice("Запись отменена");
     } catch (err) {
       setNotice(
         err instanceof Error
@@ -218,8 +229,9 @@ export default function Home() {
           : "Проверьте запись после обновления.",
       );
     } finally {
-      await refresh();
+      requestPending.current = false;
       setBusy(false);
+      void refresh();
     }
   }
 
@@ -304,7 +316,7 @@ export default function Home() {
             <>
               {calendar.stale && (
                 <p className="warning">
-                  Источник временно недоступен. Данные на{" "}
+                  Не удалось обновить расписание. Последнее обновление{" "}
                   {format(calendar.updatedAt, {
                     day: "numeric",
                     month: "long",
@@ -342,21 +354,9 @@ export default function Home() {
                         </a>
                       )}
                       <dl>
-                        <dt>Где</dt>
+                        <dt>Место</dt>
                         <dd>{event.location || "Место уточняется"}</dd>
-                        {event.terms && (
-                          <>
-                            <dt>Участие</dt>
-                            <dd>{event.terms}</dd>
-                          </>
-                        )}
-                        {event.remaining !== null && (
-                          <>
-                            <dt>Свободных мест</dt>
-                            <dd>{event.remaining}</dd>
-                          </>
-                        )}
-                        <dt>Когда</dt>
+                        <dt>Время</dt>
                         <dd>
                           {format(event.startAt, {
                             weekday: "long",
@@ -364,6 +364,17 @@ export default function Home() {
                             month: "long",
                           })}{" "}
                           · <strong>{timeRange(event)} МСК</strong>
+                        </dd>
+                        {event.remaining !== null && (
+                          <>
+                            <dt>Свободных мест</dt>
+                            <dd>{event.remaining}</dd>
+                          </>
+                        )}
+                        <dt>Стоимость</dt>
+                        <dd>
+                          {event.fee || "Уточняется"}
+                          {event.transfer && <> · {paymentDetails}</>}
                         </dd>
                       </dl>
                       {event.booked && event.status === "published" && (
@@ -385,7 +396,13 @@ export default function Home() {
                             calendar.stale ||
                             (!event.booked && event.remaining === 0)
                           }
-                          onClick={() => void change(event)}
+                          onClick={() => {
+                            if (event.booked || !event.transfer) void change(event);
+                            else {
+                              setNotice("");
+                              setBookingDialog("payment");
+                            }
+                          }}
                         >
                           {busy
                             ? "Проверяем запись…"
@@ -393,47 +410,52 @@ export default function Home() {
                               ? "Отменить запись"
                               : event.remaining === 0
                                 ? "Мест нет"
-                                : event.transfer
-                                  ? "Я перевёл оплату · записаться"
-                                  : "Записаться"}
+                                : "Записаться"}
                         </button>
                       )}
                     </>
                   ) : null}
                   {event?.booked && event.status === "published" && <FamilyInvites />}
-                  {notice && <p role="status">{notice}</p>}
+                  {notice && !bookingDialog && <p role="status">{notice}</p>}
                 </section>
               ) : (
                 <section>
                   <div className="agenda-heading">
                     <h1>{mine ? "Мои записи" : "Афиша"}</h1>
                     {!mine && (
-                      <div className="view-toggle" role="group" aria-label="Вид афиши">
-                        <button aria-pressed={view === "list"} onClick={() => setView("list")}>Список</button>
-                        <button aria-pressed={view === "calendar"} onClick={() => setView("calendar")}>Календарь</button>
-                      </div>
+                      <>
+                        <div className="view-toggle" role="group" aria-label="Вид афиши">
+                          <button aria-label="Список" aria-pressed={view === "list"} onClick={() => setView("list")}>
+                            <List size={19} aria-hidden />
+                            <span>Список</span>
+                          </button>
+                          <button aria-label="Календарь" aria-pressed={view === "calendar"} onClick={() => setView("calendar")}>
+                            <CalendarDays size={19} aria-hidden />
+                            <span>Календарь</span>
+                          </button>
+                        </div>
+                        <div className="month" role="group" aria-label="Месяц афиши">
+                          <button
+                            aria-label="Предыдущий месяц"
+                            disabled={month <= (current || month)}
+                            onClick={() => changeMonth(shiftMonth(month, -1))}
+                          >
+                            <ChevronLeft size={18} aria-hidden />
+                          </button>
+                          <h2 aria-label={monthName(month)}>
+                            {format(month + "-15T12:00:00Z", { month: "long" })}
+                            <span className="month-year"> {month.slice(0, 4)}</span>
+                          </h2>
+                          <button
+                            aria-label="Следующий месяц"
+                            onClick={() => changeMonth(shiftMonth(month, 1))}
+                          >
+                            <ChevronRight size={18} aria-hidden />
+                          </button>
+                        </div>
+                      </>
                     )}
                   </div>
-                  {!mine && (
-                    <div className="month">
-                      <h2>{monthName(month)}</h2>
-                      <div>
-                        <button
-                          aria-label="Предыдущий месяц"
-                          disabled={month <= (current || month)}
-                          onClick={() => changeMonth(shiftMonth(month, -1))}
-                        >
-                          <ChevronLeft size={16} aria-hidden />
-                        </button>
-                        <button
-                          aria-label="Следующий месяц"
-                          onClick={() => changeMonth(shiftMonth(month, 1))}
-                        >
-                          <ChevronRight size={16} aria-hidden />
-                        </button>
-                      </div>
-                    </div>
-                  )}
                   {!mine && view === "calendar" && (
                     <MonthCalendar
                       month={month}
@@ -530,6 +552,42 @@ export default function Home() {
           )}
         </>
       )}
+      <dialog
+        className="booking-dialog"
+        ref={dialog}
+        aria-labelledby="booking-dialog-title"
+        onCancel={(e) => { if (requestPending.current) e.preventDefault(); }}
+        onClose={() => {
+          setBookingDialog(null);
+          setNotice("");
+        }}
+      >
+        {bookingDialog === "payment" && event && (
+          <>
+            <h2 id="booking-dialog-title">Оплата встречи</h2>
+            <p>
+              {event.fee
+                ? <>Переведите <strong>{event.fee}</strong> по номеру:</>
+                : "Сумма уточняется у организатора. Номер для перевода:"}
+            </p>
+            <p className="payment-details">{paymentDetails}</p>
+            {notice && <p role="alert">{notice}</p>}
+            <button className="cta" disabled={busy} onClick={() => void change(event, true)}>
+              {busy ? "Записываем…" : "Готово"}
+            </button>
+            <button className="secondary" disabled={busy} onClick={() => dialog.current?.close()}>
+              Назад
+            </button>
+          </>
+        )}
+        {bookingDialog === "confirmed" && (
+          <>
+            <h2 id="booking-dialog-title">Вы записаны!</h2>
+            <p>Ждём вас на встрече.</p>
+            <button className="cta" onClick={() => dialog.current?.close()}>Закрыть</button>
+          </>
+        )}
+      </dialog>
       {!external && (calendar?.links?.channelUrl || calendar?.links?.chatUrl) && (
         <footer className="club-links" aria-label="Вернатун в Telegram">
           {calendar.links.channelUrl && <a href={calendar.links.channelUrl} target="_blank" rel="noopener noreferrer">Канал клуба ↗</a>}

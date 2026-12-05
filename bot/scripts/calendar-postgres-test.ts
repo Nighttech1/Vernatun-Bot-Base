@@ -61,6 +61,19 @@ async function run() {
     assert.equal(priced.id, "match");
     assert.equal(priced.chatUrl, "https://t.me/+meeting");
     assert.deepEqual(priced.price, { amount: 450, perMinute: true });
+    const compactHeader = "Дата,Время,Тип мероприятия,Описание,Место,Ссылка на чат,Стоимость,_ID";
+    const volleyballSlot = sheetSnapshot(
+      compactHeader + "\n19.12.26,18-00,Воллейбол,,,,400 ₽,",
+      new Date().toISOString(),
+    ).events[0].id;
+    const withCopiedId = parseSnapshot(sheetSnapshot([
+      compactHeader,
+      "19.12.26,18-00,Танцы,Армянская дискотека,,,400 рублей," + volleyballSlot,
+      "19.12.26,18-00,Воллейбол,,,,400 ₽," + volleyballSlot,
+    ].join("\n"), new Date().toISOString())).events;
+    assert.notEqual(withCopiedId[0].id, volleyballSlot);
+    assert.equal(withCopiedId[1].id, volleyballSlot);
+    assert.deepEqual(withCopiedId[0].price, { amount: 40000, perMinute: false });
     const image = Buffer.from([0, 1, 2, 255]);
     const photo = { formatSlug: "conversation", telegramFileKey: seed, image };
     assert.equal((await db.meetingFormatPhoto.createMany({ data: [photo, photo], skipDuplicates: true })).count, 1);
@@ -93,6 +106,18 @@ async function run() {
         db.user.create({ data: { tgId: BigInt(Date.now() * 10 + n) } }),
       ),
     );
+    await assert.rejects(
+      changeBooking(db, e.id, users[0].id, "book", "telegram", false, "miniapp"),
+      /подтвердите перевод/,
+    );
+    assert.equal(await db.booking.count({ where: { eventId: e.id } }), 0);
+    assert.equal(await changeBooking(db, e.id, users[0].id, "book", "telegram", true, "miniapp"), true);
+    await changeBooking(db, e.id, users[0].id, "cancel", "telegram");
+    await db.event.update({ where: { id: e.id }, data: { feeMode: "venue_minute", price: 450 } });
+    assert.equal(await changeBooking(db, e.id, users[0].id, "book", "telegram", false, "miniapp"), true);
+    await changeBooking(db, e.id, users[0].id, "cancel", "telegram");
+    await db.event.update({ where: { id: e.id }, data: { feeMode: null, price: null } });
+    await db.booking.delete({ where: { userId_eventId: { userId: users[0].id, eventId: e.id } } });
     const race = await Promise.allSettled(
       users.map((u) => changeBooking(db, e.id, u.id, "book", "telegram")),
     );

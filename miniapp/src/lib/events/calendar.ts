@@ -1,1 +1,1 @@
-export { refreshCalendar, BookingError, changeBooking } from "../../../../bot/src/modules/calendar/service";
+export { refreshCalendar, BookingError, changeBooking, needsMiniAppTransfer } from "../../../../bot/src/modules/calendar/service";
