@@ -43,7 +43,6 @@
 }
 .agenda .month {
   justify-content: flex-end;
-  margin-block: 3px 8px;
   gap: 4px;
 }
 .agenda h1 {
@@ -269,6 +268,8 @@
 }
 .view-toggle {
   display: flex;
+  width: fit-content;
+  margin: 3px 0 8px auto;
   padding: 3px;
   border-radius: 12px;
   background: var(--bg-elev);
