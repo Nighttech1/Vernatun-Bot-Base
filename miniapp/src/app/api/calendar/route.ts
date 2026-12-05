@@ -1,12 +1,11 @@
 import { createHash } from "node:crypto";
 import { meetingFormatDescription } from "../../../../../bot/src/modules/calendar/meetingFormats";
 import { prisma } from "@/lib/db";
-import { refreshCalendar } from "@/lib/events/calendar";
+import { needsMiniAppTransfer, refreshCalendar } from "@/lib/events/calendar";
 import { requireAuth } from "@/lib/telegram/require-auth";
 import { apiError } from "@/lib/api/api-error";
 import {
   INVITE_MEETING_ENTRY_FEE_RUB,
-  INVITE_PAYMENT_INSTRUCTIONS_TEXT,
 } from "../../../../../bot/src/modules/broadcaster/registerBroadcaster.constants";
 
 export async function GET(request: Request) {
@@ -73,11 +72,9 @@ export async function GET(request: Request) {
           : e.price === 0
             ? "Бесплатно"
             : new Intl.NumberFormat("ru-RU").format(e.price / 100) + " ₽";
-        const fee = e.feeMode === "transfer"
-          ? `${INVITE_MEETING_ENTRY_FEE_RUB} ₽ · предоплата`
-          : e.feeMode === "venue_minute" && price
-            ? price + "/мин"
-            : price ?? (e.feeMode === "venue" ? "По тарифу площадки" : null);
+        const fee = e.feeMode === "venue_minute" && price
+          ? price + "/мин"
+          : price ?? (e.feeMode === "transfer" ? `${INVITE_MEETING_ENTRY_FEE_RUB} ₽` : null);
         return {
           id: e.id,
           title: e.title,
@@ -97,8 +94,7 @@ export async function GET(request: Request) {
             e.maxCapacity === null
               ? null
               : Math.max(0, e.maxCapacity - e._count.bookings),
-          terms: e.feeMode === "transfer" ? INVITE_PAYMENT_INSTRUCTIONS_TEXT : fee,
-          transfer: e.feeMode === "transfer",
+          transfer: needsMiniAppTransfer(e),
         };
       }),
     },

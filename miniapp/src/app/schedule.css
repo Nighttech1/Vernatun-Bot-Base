@@ -3,13 +3,12 @@
   margin: auto;
   padding: max(20px, env(safe-area-inset-top)) 20px
     max(50px, env(safe-area-inset-bottom));
-  font-size: 12px;
+  font-size: 16px;
   line-height: 1.45;
   font-weight: 450;
 }
 .agenda .mast,
 .agenda .month,
-.agenda .month > div,
 .agenda .meeting {
   display: flex;
   align-items: center;
@@ -27,12 +26,12 @@
   gap: 2px;
 }
 .mast strong {
-  font-size: 16px;
+  font-size: 18px;
   line-height: 1.15;
   letter-spacing: -0.6px;
 }
 .mast .brand span {
-  font-size: 12px;
+  font-size: 14px;
   color: var(--ink-mute);
 }
 .agenda .month button,
@@ -44,15 +43,13 @@
 }
 .agenda .month {
   justify-content: flex-end;
-}
-.agenda .month > div {
-  gap: 5px;
+  gap: 4px;
 }
 .agenda h1 {
-  font-size: 16px;
+  font-size: 22px;
   line-height: 1.12;
   font-weight: 725;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.025em;
   overflow-wrap: anywhere;
 }
 .agenda h1::first-letter {
@@ -84,11 +81,11 @@
   overflow-wrap: anywhere;
 }
 .summary strong {
-  font-size: 16px;
+  font-size: 18px;
 }
 .summary span {
   color: var(--ink-mute);
-  font-size: 12px;
+  font-size: 14px;
 }
 .agenda .date {
   display: grid;
@@ -100,7 +97,7 @@
   border-radius: 12px;
   background: #fff0e5;
   color: var(--accent);
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -120,10 +117,10 @@
 }
 .time-line b {
   color: var(--ink);
-  font-size: 16px;
+  font-size: 18px;
 }
 .time-line small {
-  font-size: 12px;
+  font-size: 14px;
 }
 .time-line .booked,
 .agenda .confirmed {
@@ -149,7 +146,7 @@
   border-radius: 14px;
 }
 .agenda dt {
-  font-size: 12px;
+  font-size: 14px;
   color: var(--ink-mute);
   margin-bottom: 3px;
 }
@@ -186,7 +183,7 @@
   border-radius: 24px;
   background: var(--bg-elev);
   color: var(--ink);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 725;
 }
 .agenda button:not(:disabled) {
@@ -216,7 +213,7 @@
   margin: 8px 0;
 }
 .agenda .description {
-  font-size: 12px;
+  font-size: 16px;
   white-space: pre-line;
   overflow-wrap: anywhere;
   line-height: 1.6;
@@ -241,7 +238,7 @@
   min-height: 44px;
   padding: 6px 9px;
   border-radius: 8px;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 675;
 }
 .agenda .my-bookings {
@@ -264,16 +261,19 @@
   border-radius: 12px;
   background: var(--bg-elev);
 }
+.view-toggle button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
 .view-toggle button[aria-pressed="true"] {
   background: #fff;
   color: var(--accent);
   box-shadow: 0 1px 4px #12376725;
 }
-.agenda .month {
-  margin: 4px 0 6px;
-}
 .month h2 {
   font-size: 16px;
+  text-align: center;
   font-weight: 650;
   text-transform: capitalize;
 }
@@ -293,12 +293,13 @@
 }
 .calendar-grid .weekday {
   padding: 7px 0;
-  font-size: 10px;
+  font-size: 14px;
   color: var(--ink-mute);
 }
 .calendar-day {
   display: flex;
-  min-height: 59px;
+  min-height: 62px;
+  font-size: 18px;
   flex-direction: column;
   align-items: center;
   gap: 3px;
@@ -339,7 +340,7 @@
   flex-wrap: wrap;
   gap: 12px;
   margin-top: 10px;
-  font-size: 12px;
+  font-size: 14px;
 }
 .calendar-legend span {
   display: inline-flex;
@@ -359,6 +360,32 @@
   padding: 9px 0;
   text-decoration: underline;
 }
+@media (max-width: 570px) {
+  .agenda .view-toggle button {
+    justify-content: center;
+    min-width: 40px;
+    padding-inline: 6px;
+  }
+  .view-toggle button span {
+    display: none;
+  }
+}
+
+@media (max-width: 430px) {
+  .agenda-heading {
+    gap: 4px;
+  }
+  .agenda .month {
+    gap: 3px;
+  }
+  .agenda .month button {
+    width: 34px;
+  }
+  .month-year {
+    display: none;
+  }
+}
+
 @media (max-width: 360px) {
   .agenda {
     padding-inline: 12px;
@@ -374,7 +401,7 @@
 }
 
 .agenda .meeting-gallery h2 {
-  font-size: 16px;
+  font-size: 18px;
   margin-bottom: 0.6rem;
 }
 
@@ -464,4 +491,31 @@
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+
+.booking-dialog {
+  width: min(calc(100% - 32px), 400px);
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 22px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.booking-dialog::backdrop {
+  background: rgb(12 18 30 / 55%);
+}
+
+.booking-dialog h2 {
+  font-size: 20px;
+  font-weight: 725;
+}
+
+.booking-dialog .payment-details {
+  font-size: 18px;
+  font-weight: 700;
 }

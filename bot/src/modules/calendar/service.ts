@@ -40,7 +40,7 @@ function csvRows(csv: string): string[][] {
 
 function parsePrice(value = "") {
   if (/^бесплатно$/iu.test(value)) return { amount: 0, perMinute: false };
-  const match = /^([0-9][0-9 \u00a0\u202f]*)(?:[.,]([0-9]{1,2}))?\s*(?:₽|руб\.?)?\s*(\/\s*мин\.?)?$/iu.exec(value);
+  const match = /^([0-9][0-9 \u00a0\u202f]*)(?:[.,]([0-9]{1,2}))?\s*(?:₽|руб(?:\.|л(?:ь|я|ей))?)?\s*(?:(\/|в)\s*мин(?:\.|уту)?)?$/iu.exec(value);
   if (!match) return undefined;
   const amount = Number(match[1].replace(/\s/g, "")) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
   if (!Number.isSafeInteger(amount) || amount > 2_147_483_647) return undefined;
@@ -58,7 +58,7 @@ export function sheetSnapshot(csv: string, updatedAt: string) {
   const priceColumn = header?.indexOf("Стоимость") ?? -1;
   const compact = chatColumn >= 5 && idColumn >= 5 && scheduleHeaders.every((name, i) => header?.[i] === name);
   if (!legacy && !compact) throw Error("Invalid schedule headers");
-  const events = [];
+  const events: FeedEvent[] = [];
   for (const row of rows) {
     const [rawDate, clock, type, description] = row;
     const [title, location, url, status, image, explicitId] = compact
@@ -86,6 +86,17 @@ export function sheetSnapshot(csv: string, updatedAt: string) {
       ...(priceColumn >= 0 ? { price: parsePrice(row[priceColumn]) } : {}),
       timezone: "Europe/Moscow",
     });
+  }
+  const idCounts = new Map<string, number>();
+  for (const event of events) idCounts.set(event.id, (idCounts.get(event.id) ?? 0) + 1);
+  for (const event of events) {
+    if ((idCounts.get(event.id) ?? 0) < 2) continue;
+    // A copied generated ID belongs to the original slot. Recover the copied row
+    // without moving the original event or its bookings to another date or format.
+    const originalId = event.id;
+    if (!events.some((row) => row.id === originalId &&
+      slotId(row.date, row.startTime, row.kind) === originalId)) continue;
+    event.id = slotId(event.date, event.startTime, event.kind);
   }
   return { ok: true, source: "google_sheets", timezone: "Europe/Moscow", updatedAt, revision: createHash("sha256").update(csv).digest("hex"), events };
 }
@@ -136,11 +147,11 @@ export function parseSnapshot(raw: unknown): Snapshot {
     throw new Error("Invalid calendar feed");
   const seen = new Set<string>();
   for (const e of data.events) {
+    if (e && seen.has(e.id)) throw new Error("duplicate_schedule_id");
     if (
       !e ||
       typeof e.id !== "string" ||
       !/^[\w-]{1,80}$/.test(e.id) ||
-      seen.has(e.id) ||
       typeof e.title !== "string" ||
       !e.title.trim() ||
       typeof e.kind !== "string" ||
@@ -196,14 +207,14 @@ export async function refreshCalendar(
         break;
       } catch (error) {
         // Log only the class of failure. Do not log sheet contents or URLs.
-        const code = error instanceof Error && /^http_[0-9]{3}$/.test(error.message) ? error.message : error instanceof Error ? error.name : "error";
+        const code = error instanceof Error && /^(?:http_[0-9]{3}|duplicate_schedule_id)$/.test(error.message) ? error.message : error instanceof Error ? error.name : "error";
         console.warn("[calendar] CSV " + (url === scheduleSheet ? "export" : "direct") + ": " + code);
       }
     }
     if (!snap) throw Error("calendar_source_unavailable");
     const snapshot = snap;
     const stamp = new Date(snapshot.updatedAt);
-    const revision = "schedule-v3:" + snapshot.revision;
+    const revision = "schedule-v4:" + snapshot.revision;
     const updatedAt = await db.$transaction(
       async (tx) => {
         // Serialize full snapshots, including the first empty one, across all instances.
@@ -239,8 +250,13 @@ export async function refreshCalendar(
             const feeMode = e.price
               ? (await tx.event.findUnique({ where: { sourceId: e.id }, select: { feeMode: true } }))?.feeMode
               : undefined;
-            const priceFields = e.price && feeMode !== "transfer"
-              ? { price: e.price.amount, feeMode: e.price.perMinute ? "venue_minute" : feeMode === "venue" ? "venue" : null }
+            const priceFields = e.price
+              ? {
+                  price: e.price.amount,
+                  feeMode: e.price.perMinute
+                    ? "venue_minute"
+                    : feeMode === "transfer" || feeMode === "venue" ? feeMode : null,
+                }
               : {};
             const fields = {
               title: e.title,
@@ -294,6 +310,10 @@ export async function refreshCalendar(
 
 export class BookingError extends Error {}
 
+export function needsMiniAppTransfer(event: { feeMode: string | null; price: number | null }) {
+  return event.feeMode !== "venue_minute" && event.price !== 0;
+}
+
 export async function changeBooking(
   db: PrismaClient,
   eventId: string,
@@ -301,6 +321,7 @@ export async function changeBooking(
   action: "book" | "cancel",
   channel: string,
   paymentAcknowledged = false,
+  surface: "bot" | "miniapp" = "bot",
 ) {
   return db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM events WHERE id = ${eventId} FOR UPDATE`;
@@ -327,7 +348,8 @@ export async function changeBooking(
       return false;
     }
     if (existing?.status === "confirmed") return true;
-    if (event.feeMode === "transfer" && !paymentAcknowledged)
+    const transferRequired = surface === "miniapp" ? needsMiniAppTransfer(event) : event.feeMode === "transfer";
+    if (transferRequired && !paymentAcknowledged)
       throw new BookingError(
         "Для записи подтвердите перевод по правилам встречи.",
       );

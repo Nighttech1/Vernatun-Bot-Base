@@ -29,6 +29,7 @@ async function mutate(request: Request, ctx: Context) {
       request.method === "DELETE" ? "cancel" : "book",
       auth.initData.startParam === "ig_bio" ? "ig_bio" : "telegram",
       body?.paymentAcknowledged === true,
+      "miniapp",
     );
     return Response.json({ booked });
   } catch (error) {
