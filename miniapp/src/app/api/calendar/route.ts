@@ -67,47 +67,40 @@ export async function GET(request: Request) {
       galleries,
       now,
       links,
-      events: rows.map((e) => ({
-        id: e.id,
-        title: e.title,
-        kind: e.department.title,
-        kindSlug: e.department.slug,
-        cover: e.coverImageUrl,
-        fee:
-          e.feeMode === "transfer"
-            ? `${INVITE_MEETING_ENTRY_FEE_RUB} ₽ · предоплата`
-            : e.price === null
-              ? e.feeMode === "venue"
-                ? "По тарифу площадки"
-                : "Стоимость уточняется"
-              : e.price === 0
-                ? "Бесплатно"
-                : `${e.price / 100} ₽`,
-        startAt: e.startAt,
-        endAt: e.endAt,
-        location: e.location,
-        description: meetingFormatDescription(e.department.slug, e.description),
-        status: e.status,
-        closed: e.bookingClosed,
-        booked: e.bookings.length > 0,
-        chatUrl: e.bookings.length > 0 && e.status !== "cancelled" ? e.meetingChatUrl : null,
-        remaining:
-          e.maxCapacity === null
-            ? null
-            : Math.max(0, e.maxCapacity - e._count.bookings),
-        terms:
-          e.feeMode === "transfer"
-            ? INVITE_PAYMENT_INSTRUCTIONS_TEXT
-            : e.feeMode === "venue"
-              ? "Оплата площадке" +
-                (e.price ? " · " + e.price / 100 + " ₽" : "")
-              : e.price === null
-                ? "Стоимость уточняется"
-                : e.price === 0
-                  ? "Бесплатно"
-                  : e.price / 100 + " ₽",
-        transfer: e.feeMode === "transfer",
-      })),
+      events: rows.map((e) => {
+        const price = e.price === null
+          ? null
+          : e.price === 0
+            ? "Бесплатно"
+            : new Intl.NumberFormat("ru-RU").format(e.price / 100) + " ₽";
+        const fee = e.feeMode === "transfer"
+          ? `${INVITE_MEETING_ENTRY_FEE_RUB} ₽ · предоплата`
+          : e.feeMode === "venue_minute" && price
+            ? price + "/мин"
+            : price ?? (e.feeMode === "venue" ? "По тарифу площадки" : null);
+        return {
+          id: e.id,
+          title: e.title,
+          kind: e.department.title,
+          kindSlug: e.department.slug,
+          cover: e.coverImageUrl,
+          fee,
+          startAt: e.startAt,
+          endAt: e.endAt,
+          location: e.location,
+          description: meetingFormatDescription(e.department.slug, e.description),
+          status: e.status,
+          closed: e.bookingClosed,
+          booked: e.bookings.length > 0,
+          chatUrl: e.bookings.length > 0 && e.status !== "cancelled" ? e.meetingChatUrl : null,
+          remaining:
+            e.maxCapacity === null
+              ? null
+              : Math.max(0, e.maxCapacity - e._count.bookings),
+          terms: e.feeMode === "transfer" ? INVITE_PAYMENT_INSTRUCTIONS_TEXT : fee,
+          transfer: e.feeMode === "transfer",
+        };
+      }),
     },
     { headers: { "Cache-Control": "private, no-store" } },
   );

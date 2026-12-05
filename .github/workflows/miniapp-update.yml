@@ -31,7 +31,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Build deployable app and bot changes
+      - name: Build and test the Mini App and schedule reader
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
           DATABASE_URL: postgresql://vern@127.0.0.1:5432/calendar_test

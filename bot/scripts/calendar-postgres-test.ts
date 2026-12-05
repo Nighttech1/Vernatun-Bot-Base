@@ -54,6 +54,13 @@ async function run() {
       new Date().toISOString(),
     ).events[0];
     assert.deepEqual(transitional, compact);
+    const priced = sheetSnapshot(
+      'Дата,Время,Тип мероприятия,Описание,Место,Ссылка на чат,Стоимость,_ID\n12.12.26,18-00,Волейбол,Играем,Зал,https://t.me/+meeting,"4,5 ₽/мин",match',
+      new Date().toISOString(),
+    ).events[0];
+    assert.equal(priced.id, "match");
+    assert.equal(priced.chatUrl, "https://t.me/+meeting");
+    assert.deepEqual(priced.price, { amount: 450, perMinute: true });
     const image = Buffer.from([0, 1, 2, 255]);
     const photo = { formatSlug: "conversation", telegramFileKey: seed, image };
     assert.equal((await db.meetingFormatPhoto.createMany({ data: [photo, photo], skipDuplicates: true })).count, 1);

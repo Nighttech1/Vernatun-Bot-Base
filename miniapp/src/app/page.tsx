@@ -15,12 +15,12 @@ type Meeting = {
   kind: string;
   kindSlug: string;
   cover: string | null;
-  fee: string;
+  fee: string | null;
   startAt: string;
   endAt: string | null;
   location: string;
   description: string;
-  terms: string;
+  terms: string | null;
   transfer: boolean;
   booked: boolean;
   chatUrl: string | null;
@@ -314,20 +314,21 @@ export default function Home() {
               )}
               {selection ? (
                 <section>
-                  <button
-                    className="back"
-                    onClick={() => {
-                      select(null);
-                      setNotice("");
-                    }}
-                  >
-                    <ChevronLeft size={18} aria-hidden />{" "}
-                    {mine ? "К моим записям" : "К афише"}
-                  </button>
+                  <div className="event-heading">
+                    <h1>{event?.title ?? "Встреча снята с афиши"}</h1>
+                    <button
+                      className="back"
+                      onClick={() => {
+                        select(null);
+                        setNotice("");
+                      }}
+                    >
+                      <ChevronLeft size={16} aria-hidden />
+                      {mine ? "К моим записям" : "К афише"}
+                    </button>
+                  </div>
                   {event ? (
                     <>
-                      <p className="category">{event.kind}</p>
-                      <h1>{event.title}</h1>
                       <MeetingPhoto key={event.id} event={event} />
                       {event.description && (
                         <Description text={event.description} />
@@ -343,8 +344,12 @@ export default function Home() {
                       <dl>
                         <dt>Где</dt>
                         <dd>{event.location || "Место уточняется"}</dd>
-                        <dt>Участие</dt>
-                        <dd>{event.terms}</dd>
+                        {event.terms && (
+                          <>
+                            <dt>Участие</dt>
+                            <dd>{event.terms}</dd>
+                          </>
+                        )}
                         {event.remaining !== null && (
                           <>
                             <dt>Свободных мест</dt>
@@ -394,11 +399,9 @@ export default function Home() {
                         </button>
                       )}
                     </>
-                  ) : (
-                    <h1>Встреча снята с афиши</h1>
-                  )}
+                  ) : null}
                   {event?.booked && event.status === "published" && <FamilyInvites />}
-                  <p role="status">{notice}</p>
+                  {notice && <p role="status">{notice}</p>}
                 </section>
               ) : (
                 <section>
@@ -420,13 +423,13 @@ export default function Home() {
                           disabled={month <= (current || month)}
                           onClick={() => changeMonth(shiftMonth(month, -1))}
                         >
-                          ‹
+                          <ChevronLeft size={16} aria-hidden />
                         </button>
                         <button
                           aria-label="Следующий месяц"
                           onClick={() => changeMonth(shiftMonth(month, 1))}
                         >
-                          ›
+                          <ChevronRight size={16} aria-hidden />
                         </button>
                       </div>
                     </div>
@@ -442,7 +445,6 @@ export default function Home() {
                   )}
                   {filtered.length > 0 ? (
                     <>
-                      <p className="zone">Время московское</p>
                       <ul>
                         {filtered.map((e, index) => (
                           <li key={e.id}>
@@ -474,7 +476,7 @@ export default function Home() {
                               <span className="summary">
                                 <strong>{e.title}</strong>
                                 <span>{e.location || "Место уточняется"}</span>
-                                <span>{e.fee}</span>
+                                {e.fee && <span>{e.fee}</span>}
                                 <span className="time-line">
                                   <b>{timeRange(e)}</b>
                                   {bookingLabel(e) && (
