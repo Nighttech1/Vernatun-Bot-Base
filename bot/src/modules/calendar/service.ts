@@ -5,8 +5,9 @@ import type { PrismaClient } from "@prisma/client";
 
 const scheduleSheet = "https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/export?format=csv&gid=711315998";
 // This Google Sheets CSV endpoint serves the same tab without the export download redirect.
-const directScheduleCsv = "https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/gviz/tq?tqx=out:csv&gid=711315998&range=A2:J&headers=1";
-const headers = ["Дата", "Время", "Тип мероприятия", "Описание", "Название", "Место", "Ссылка", "Статус", "Изображение", "_ID"];
+const directScheduleCsv = "https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/gviz/tq?tqx=out:csv&gid=711315998&range=A2:K&headers=1";
+const legacyHeaders = ["Дата", "Время", "Тип мероприятия", "Описание", "Название", "Место", "Ссылка", "Статус", "Изображение", "_ID"];
+const scheduleHeaders = ["Дата", "Время", "Тип мероприятия", "Описание", "Место", "Ссылка на чат", "_ID"];
 const sheetKinds = new Map([
   ["разговорный клуб", "talk"], ["разговорный", "talk"], ["танцы", "dance"],
   ["волейбол", "volleyball"], ["воллейбол", "volleyball"], ["настольные игры", "tablegames"],
@@ -42,10 +43,16 @@ export function sheetSnapshot(csv: string, updatedAt: string) {
   const rows = csvRows(csv.replace(/^\uFEFF/, ""));
   if (rows[0]?.every(cell => !cell)) rows.shift();
   const header = rows.shift();
-  if (!header || !headers.every((name, i) => header[i] === name)) throw Error("Invalid schedule headers");
+  const legacy = legacyHeaders.every((name, i) => header?.[i] === name);
+  const compact = scheduleHeaders.every((name, i) => header?.[i] === name);
+  if (!legacy && !compact) throw Error("Invalid schedule headers");
+  const chatColumn = compact ? 5 : header?.indexOf("Ссылка на чат") ?? -1;
   const events = [];
   for (const row of rows) {
-    const [rawDate, clock, type, description, title, location, url, status, image, explicitId] = row;
+    const [rawDate, clock, type, description] = row;
+    const [title, location, url, status, image, explicitId] = compact
+      ? ["", row[4], "", "", "", row[6]]
+      : row.slice(4, 10);
     if (!type || (status && status.toLowerCase() !== "опубликовано")) continue;
     const dateParts = /^(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})$/.exec(rawDate);
     const date = dateParts
@@ -60,8 +67,13 @@ export function sheetSnapshot(csv: string, updatedAt: string) {
     if (endTime && endTime < startTime) continue;
     const kind = sheetKinds.get(type.toLowerCase()) || type;
     const id = explicitId || slotId(date, startTime, kind);
-    const details = [description, /^https:\/\/[^\s]+$/i.test(url || "") ? url : ""].filter(Boolean).join("\n");
-    events.push({ id, date, startTime, endTime, kind, title: title || type, location: location || "", description: details, image, timezone: "Europe/Moscow" });
+    const details = [description, chatColumn < 0 && /^https:\/\/[^\s]+$/i.test(url || "") ? url : ""].filter(Boolean).join("\n");
+    events.push({
+      id, date, startTime, endTime, kind, title: (chatColumn < 0 && title) || type,
+      location: location || "", description: details, image: chatColumn < 0 ? image : undefined,
+      chatUrl: chatColumn >= 0 ? row[chatColumn] || "" : undefined,
+      timezone: "Europe/Moscow",
+    });
   }
   return { ok: true, source: "google_sheets", timezone: "Europe/Moscow", updatedAt, revision: createHash("sha256").update(csv).digest("hex"), events };
 }
@@ -84,6 +96,7 @@ type FeedEvent = {
   description: string;
   timezone: string;
   image?: string;
+  chatUrl?: string;
 };
 type Snapshot = { revision: string; updatedAt: string; events: FeedEvent[] };
 const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
@@ -177,7 +190,7 @@ export async function refreshCalendar(
     if (!snap) throw Error("calendar_source_unavailable");
     const snapshot = snap;
     const stamp = new Date(snapshot.updatedAt);
-    const revision = "schedule-v1:" + snapshot.revision;
+    const revision = "schedule-v2:" + snapshot.revision;
     const updatedAt = await db.$transaction(
       async (tx) => {
         // Serialize full snapshots, including the first empty one, across all instances.
@@ -214,6 +227,7 @@ export async function refreshCalendar(
               title: e.title,
               description: e.description,
               coverImageUrl: coverUrl(e.image),
+              ...(e.chatUrl ? { meetingChatUrl: coverUrl(e.chatUrl) } : {}),
               departmentId: department.id,
               location: e.location,
               startAt: new Date(e.date + "T" + e.startTime + ":00+03:00"),

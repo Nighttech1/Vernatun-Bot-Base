@@ -37,12 +37,13 @@ jobs:
           DATABASE_URL: postgresql://vern@127.0.0.1:5432/calendar_test
           NEXT_TELEMETRY_DISABLED: "1"
         run: bash scripts/calendar-refresh/build.sh
-      - name: Package only the Mini App
+      - name: Package the Mini App and schedule reader
         run: |
           stage=$(mktemp -d)
           trap 'rm -rf "$stage"' EXIT
           tar -xzf miniapp-release.tgz -C "$stage" app
-          tar -czf miniapp-only.tgz -C "$stage" app
+          (cd bot && install -Dm644 src/modules/calendar/service.ts "$stage/bot/src/modules/calendar/service.ts" && install -Dm644 dist/modules/calendar/service.js "$stage/bot/dist/modules/calendar/service.js")
+          tar -czf miniapp-only.tgz -C "$stage" app bot
       - name: Deploy the Mini App
         shell: bash
         env:

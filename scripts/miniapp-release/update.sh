@@ -10,6 +10,7 @@ flock -w 90 9
 root=/opt/vernatun-miniapp
 previous=$(readlink -e "$root/current")
 release="$root/releases/$revision"
+bot=/opt/vernatun-bot/bot
 app=http://127.0.0.1:91/club-app
 test -s "$previous/miniapp/server.js"
 systemctl is-active --quiet vernatun-miniapp
@@ -25,6 +26,14 @@ tar -xzf "$archive" -C "$stage"
 test -s "$stage/app/miniapp/server.js"
 test -d "$stage/app/miniapp/.next/static"
 test -d "$stage/app/miniapp/node_modules/.prisma/client"
+reader_paths=(src/modules/calendar/service.ts dist/modules/calendar/service.js)
+mkdir "$stage/previous-bot"
+reader_update=0
+for path in "${reader_paths[@]}"; do
+  test -s "$stage/bot/$path"
+  cmp -s "$bot/$path" "$stage/bot/$path" || reader_update=1
+  (cd "$bot" && cp --parents -p "$path" "$stage/previous-bot")
+done
 
 if [[ -e $release ]]; then
   release=$(mktemp -d "$root/releases/$revision-XXXXXXXX")
@@ -42,11 +51,22 @@ rollback() {
   trap - ERR
   switch_release "$previous"
   systemctl restart vernatun-miniapp
+  if ((reader_update)); then
+    for path in "${reader_paths[@]}"; do cp -p "$stage/previous-bot/$path" "$bot/$path"; done
+    systemctl restart vernatun-bot
+  fi
   exit "$status"
 }
 
 switch_release "$release"
 trap rollback ERR
+if ((reader_update)); then
+  for path in "${reader_paths[@]}"; do
+    install -m 644 "$stage/bot/$path" "$bot/$path.new"
+    mv -f "$bot/$path.new" "$bot/$path"
+  done
+  systemctl restart vernatun-bot
+fi
 systemctl restart vernatun-miniapp
 curl -fsS --retry 10 --retry-connrefused --retry-delay 1 --max-time 4 "$app/api/health" |
   python3 -c 'import json,sys; assert json.load(sys.stdin)["ok"] is True'
@@ -62,5 +82,6 @@ for path in styles:
         assert response.read(), f"Empty stylesheet: {path}"
 '
 test "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$app/api/calendar")" = 401
+systemctl is-active --quiet vernatun-bot vernatun-miniapp
 trap - ERR
 echo "Mini App release active: $release"
