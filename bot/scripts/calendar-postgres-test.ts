@@ -200,6 +200,9 @@ async function run() {
     const miniAppBooking = { userId_eventId: { userId: winner.id, eventId: later.id } };
     assert.equal(await db.booking.findUnique({ where: miniAppBooking }), null);
     assert.equal(await changeBooking(db, later.id, winner.id, "book", "telegram", true, "miniapp"), true);
+    assert.ok((await upcomingGuestLists(db)).join("\n").includes(
+      "Субботний волейбол\nЗаписаны: 1\n1. " + winner.tgId,
+    ));
     await changeBooking(db, later.id, winner.id, "cancel", "telegram");
     await db.event.update({ where: { id: later.id }, data: { feeMode: "venue_minute", price: 450 } });
     assert.equal(await changeBooking(db, later.id, winner.id, "book", "telegram", false, "miniapp"), true);
@@ -229,6 +232,18 @@ async function run() {
       changeBooking(db, e.id, other.id, "book", "telegram"),
       /закрыта/,
     );
+    // A copied UUID placed above its original must keep existing guests on the original.
+    rows = [{ ...fixture, startTime: "18:30", location: "Новый адрес" }];
+    assert.equal((await refreshCalendar(db, true, transport)).stale, false);
+    const original = rows[0];
+    rows = [{ ...fixture, kind: "dance", title: "Танцы", startTime: "17:00" }, original, original];
+    assert.equal((await refreshCalendar(db, true, transport)).stale, false);
+    const copiedEvents = await db.event.findMany({
+      where: { status: "published" }, include: { bookings: { where: { status: "confirmed" } } },
+    });
+    assert.equal(copiedEvents.length, 2);
+    assert.deepEqual(copiedEvents.find(row => row.sourceId === seed)?.bookings.map(b => b.userId), [winner.id]);
+    assert.equal(copiedEvents.find(row => row.sourceId !== seed)?.bookings.length, 0);
     console.log(
       "PASS: race, retry across channels, ownership, cancel, rebook, move, stale read, withdrawal.",
     );

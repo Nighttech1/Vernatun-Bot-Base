@@ -3,7 +3,7 @@
   margin: auto;
   padding: max(20px, env(safe-area-inset-top)) 20px
     max(50px, env(safe-area-inset-bottom));
-  font-size: 16px;
+  font-size: 20px;
   line-height: 1.45;
   font-weight: 450;
 }
@@ -26,12 +26,12 @@
   gap: 2px;
 }
 .mast strong {
-  font-size: 18px;
+  font-size: 22px;
   line-height: 1.15;
   letter-spacing: -0.6px;
 }
 .mast .brand span {
-  font-size: 14px;
+  font-size: 18px;
   color: var(--ink-mute);
 }
 .agenda .month button,
@@ -43,14 +43,18 @@
 }
 .agenda .month {
   justify-content: flex-end;
+  margin-block: 3px 8px;
   gap: 4px;
 }
 .agenda h1 {
-  font-size: 22px;
+  font-size: 26px;
   line-height: 1.12;
   font-weight: 725;
   letter-spacing: -0.025em;
   overflow-wrap: anywhere;
+}
+.agenda .agenda-heading h1 {
+  font-size: 28px;
 }
 .agenda h1::first-letter {
   text-transform: uppercase;
@@ -61,6 +65,7 @@
 .agenda .month button {
   display: grid;
   width: 44px;
+  min-height: 36px;
   place-items: center;
   padding: 0;
 }
@@ -81,11 +86,11 @@
   overflow-wrap: anywhere;
 }
 .summary strong {
-  font-size: 18px;
+  font-size: 22px;
 }
 .summary span {
   color: var(--ink-mute);
-  font-size: 14px;
+  font-size: 18px;
 }
 .agenda .date {
   display: grid;
@@ -97,7 +102,7 @@
   border-radius: 12px;
   background: #fff0e5;
   color: var(--accent);
-  font-size: 18px;
+  font-size: 22px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -117,10 +122,10 @@
 }
 .time-line b {
   color: var(--ink);
-  font-size: 18px;
+  font-size: 22px;
 }
 .time-line small {
-  font-size: 14px;
+  font-size: 18px;
 }
 .time-line .booked,
 .agenda .confirmed {
@@ -146,9 +151,16 @@
   border-radius: 14px;
 }
 .agenda dt {
-  font-size: 14px;
+  font-size: 18px;
   color: var(--ink-mute);
   margin-bottom: 3px;
+}
+.agenda dd {
+  overflow-wrap: anywhere;
+}
+.agenda dd a {
+  color: var(--accent);
+  text-decoration: underline;
 }
 .agenda dd + dt {
   margin-top: 13px;
@@ -183,7 +195,7 @@
   border-radius: 24px;
   background: var(--bg-elev);
   color: var(--ink);
-  font-size: 14px;
+  font-size: 18px;
   font-weight: 725;
 }
 .agenda button:not(:disabled) {
@@ -213,7 +225,7 @@
   margin: 8px 0;
 }
 .agenda .description {
-  font-size: 16px;
+  font-size: 20px;
   white-space: pre-line;
   overflow-wrap: anywhere;
   line-height: 1.6;
@@ -238,7 +250,7 @@
   min-height: 44px;
   padding: 6px 9px;
   border-radius: 8px;
-  font-size: 14px;
+  font-size: 18px;
   font-weight: 675;
 }
 .agenda .my-bookings {
@@ -272,7 +284,7 @@
   box-shadow: 0 1px 4px #12376725;
 }
 .month h2 {
-  font-size: 16px;
+  font-size: 20px;
   text-align: center;
   font-weight: 650;
   text-transform: capitalize;
@@ -293,13 +305,13 @@
 }
 .calendar-grid .weekday {
   padding: 7px 0;
-  font-size: 14px;
+  font-size: 18px;
   color: var(--ink-mute);
 }
 .calendar-day {
   display: flex;
   min-height: 62px;
-  font-size: 18px;
+  font-size: 22px;
   flex-direction: column;
   align-items: center;
   gap: 3px;
@@ -315,8 +327,8 @@
 .day-number {
   display: grid;
   place-items: center;
-  min-width: 24px;
-  height: 24px;
+  min-width: 30px;
+  height: 30px;
 }
 .calendar-day[aria-current="date"] .day-number {
   border-radius: 50%;
@@ -340,7 +352,7 @@
   flex-wrap: wrap;
   gap: 12px;
   margin-top: 10px;
-  font-size: 14px;
+  font-size: 18px;
 }
 .calendar-legend span {
   display: inline-flex;
@@ -381,9 +393,6 @@
   .agenda .month button {
     width: 34px;
   }
-  .month-year {
-    display: none;
-  }
 }
 
 @media (max-width: 360px) {
@@ -401,7 +410,7 @@
 }
 
 .agenda .meeting-gallery h2 {
-  font-size: 18px;
+  font-size: 22px;
   margin-bottom: 0.6rem;
 }
 
@@ -511,11 +520,11 @@
 }
 
 .booking-dialog h2 {
-  font-size: 20px;
+  font-size: 24px;
   font-weight: 725;
 }
 
 .booking-dialog .payment-details {
-  font-size: 18px;
+  font-size: 22px;
   font-weight: 700;
 }

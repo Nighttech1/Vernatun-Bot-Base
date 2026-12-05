@@ -47,7 +47,7 @@ function parsePrice(value = "") {
   return { amount, perMinute: Boolean(match[3]) };
 }
 
-export function sheetSnapshot(csv: string, updatedAt: string) {
+function readSheetSnapshot(csv: string, updatedAt: string) {
   if (Buffer.byteLength(csv) > 2_000_000) throw Error("Schedule too large");
   const rows = csvRows(csv.replace(/^\uFEFF/, ""));
   if (rows[0]?.every(cell => !cell)) rows.shift();
@@ -87,18 +87,53 @@ export function sheetSnapshot(csv: string, updatedAt: string) {
       timezone: "Europe/Moscow",
     });
   }
-  const idCounts = new Map<string, number>();
-  for (const event of events) idCounts.set(event.id, (idCounts.get(event.id) ?? 0) + 1);
-  for (const event of events) {
-    if ((idCounts.get(event.id) ?? 0) < 2) continue;
-    // A copied generated ID belongs to the original slot. Recover the copied row
-    // without moving the original event or its bookings to another date or format.
-    const originalId = event.id;
-    if (!events.some((row) => row.id === originalId &&
-      slotId(row.date, row.startTime, row.kind) === originalId)) continue;
-    event.id = slotId(event.date, event.startTime, event.kind);
-  }
   return { ok: true, source: "google_sheets", timezone: "Europe/Moscow", updatedAt, revision: createHash("sha256").update(csv).digest("hex"), events };
+}
+
+function groupSheetRows(events: FeedEvent[]) {
+  const groups = new Map<string, FeedEvent[]>();
+  for (const event of events) {
+    const group = groups.get(event.id);
+    if (group) group.push(event);
+    else groups.set(event.id, [event]);
+  }
+  return groups;
+}
+
+type SlotOwner = { sourceId: string | null; startAt: Date; title: string };
+
+function uniqueSheetEvents(groups: Map<string, FeedEvent[]>, owners: SlotOwner[] = []) {
+  const ownerById = new Map(owners.map((owner) => [owner.sourceId, owner]));
+  const usedIds = new Set(groups.keys());
+  const result: FeedEvent[] = [];
+  for (const [id, group] of groups) {
+    const slot = (row: FeedEvent) => slotId(row.date, row.startTime, row.kind);
+    const owner = ownerById.get(id);
+    const original = group.find((row) => owner?.title === row.title &&
+      owner.startAt.getTime() === Date.parse(row.date + "T" + row.startTime + ":00+03:00"))
+      ?? group.find((row) => slot(row) === id)
+      ?? group[0];
+    result.push(original);
+    const slots = new Set([slot(original)]);
+    for (const row of group) {
+      const slotKey = slot(row);
+      // An unchanged pasted row represents the same event until its slot changes.
+      if (slots.has(slotKey)) continue;
+      slots.add(slotKey);
+      let newId = slotKey;
+      while (usedIds.has(newId)) {
+        newId = "copy-" + createHash("sha256").update(id + "|" + newId).digest("hex").slice(0, 24);
+      }
+      usedIds.add(newId);
+      result.push({ ...row, id: newId });
+    }
+  }
+  return result;
+}
+
+export function sheetSnapshot(csv: string, updatedAt: string) {
+  const snapshot = readSheetSnapshot(csv, updatedAt);
+  return { ...snapshot, events: uniqueSheetEvents(groupSheetRows(snapshot.events)) };
 }
 
 const kinds: Record<string, [string, string]> = {
@@ -200,7 +235,14 @@ export async function refreshCalendar(
         const options = { cache: "no-store" as const, signal: AbortSignal.timeout(9000) };
         const res = await transport(url, options);
         if (!res.ok) throw Error("http_" + res.status);
-        const candidate = parseSnapshot(sheetSnapshot(await res.text(), requestedAt));
+        const source = readSheetSnapshot(await res.text(), requestedAt);
+        const groups = groupSheetRows(source.events);
+        const copiedIds = [...groups].filter(([, rows]) => rows.length > 1).map(([id]) => id);
+        const owners = copiedIds.length ? await db.event.findMany({
+          where: { sourceId: { in: copiedIds } },
+          select: { sourceId: true, startAt: true, title: true },
+        }) : [];
+        const candidate = parseSnapshot({ ...source, events: uniqueSheetEvents(groups, owners) });
         // A secondary export must not cancel every existing booking due to an empty response.
         if (url === directScheduleCsv && !candidate.events.length) throw Error("empty_secondary");
         snap = candidate;
@@ -214,7 +256,7 @@ export async function refreshCalendar(
     if (!snap) throw Error("calendar_source_unavailable");
     const snapshot = snap;
     const stamp = new Date(snapshot.updatedAt);
-    const revision = "schedule-v4:" + snapshot.revision;
+    const revision = "schedule-v5:" + snapshot.revision;
     const updatedAt = await db.$transaction(
       async (tx) => {
         // Serialize full snapshots, including the first empty one, across all instances.
@@ -262,7 +304,7 @@ export async function refreshCalendar(
               title: e.title,
               description: e.description,
               coverImageUrl: coverUrl(e.image),
-              ...(e.chatUrl ? { meetingChatUrl: coverUrl(e.chatUrl) } : {}),
+              ...(e.chatUrl !== undefined ? { meetingChatUrl: coverUrl(e.chatUrl) } : {}),
               departmentId: department.id,
               location: e.location,
               startAt: new Date(e.date + "T" + e.startTime + ":00+03:00"),

@@ -60,7 +60,7 @@ const clock = (date: string) =>
   format(date, { hour: "2-digit", minute: "2-digit" });
 const timeRange = (e: Meeting) =>
   clock(e.startAt) + (e.endAt ? "–" + clock(e.endAt) : "");
-const paymentDetails = "8 977 557 0001 (Т-Банк)";
+const paymentDetails = "8 977 557 00 01 (Т-Банк)";
 const chat = "https://t.me/vernatunbot?start=schedule";
 
 const coverKinds = new Set([
@@ -196,6 +196,7 @@ export default function Home() {
         base + "/api/events/" + encodeURIComponent(e.id) + "/booking",
         {
           method: e.booked ? "DELETE" : "POST",
+          signal: AbortSignal.timeout(10000),
           headers: {
             Authorization: "tma " + auth.current,
             "Content-Type": "application/json",
@@ -205,10 +206,10 @@ export default function Home() {
             : JSON.stringify({ paymentAcknowledged }),
         },
       );
-      const data = await r.json();
-      if (!r.ok)
+      const data = await r.json().catch(() => null);
+      if (!r.ok || typeof data?.booked !== "boolean")
         throw new Error(
-          data.message || data.error?.message || "Попробуйте ещё раз.",
+          data?.message || data?.error?.message || "Попробуйте ещё раз.",
         );
       ++sequence.current;
       setCalendar(
@@ -216,7 +217,7 @@ export default function Home() {
           prev && {
             ...prev,
             events: prev.events.map((row) =>
-              row.id === e.id ? { ...row, booked: data.booked, chatUrl: data.booked ? row.chatUrl : null } : row,
+              row.id === e.id ? { ...row, booked: data.booked } : row,
             ),
           },
       );
@@ -224,7 +225,7 @@ export default function Home() {
       else setNotice("Запись отменена");
     } catch (err) {
       setNotice(
-        err instanceof Error
+        err instanceof Error && !["TimeoutError", "AbortError", "TypeError"].includes(err.name)
           ? err.message
           : "Проверьте запись после обновления.",
       );
@@ -348,14 +349,9 @@ export default function Home() {
                       {gallery.length > 0 && (
                         <MeetingGallery key={event.id} ids={gallery} title={event.kind} />
                       )}
-                      {event.chatUrl && event.status !== "cancelled" && (
-                        <a className="secondary" href={event.chatUrl} target="_blank" rel="noopener noreferrer">
-                          Чат встречи ↗
-                        </a>
-                      )}
                       <dl>
                         <dt>Место</dt>
-                        <dd>{event.location || "Место уточняется"}</dd>
+                        <dd>{event.location || "Будет известно позже"}</dd>
                         <dt>Время</dt>
                         <dd>
                           {format(event.startAt, {
@@ -371,11 +367,14 @@ export default function Home() {
                             <dd>{event.remaining}</dd>
                           </>
                         )}
-                        <dt>Стоимость</dt>
+                        <dt>Ссылка на чат</dt>
                         <dd>
-                          {event.fee || "Уточняется"}
-                          {event.transfer && <> · {paymentDetails}</>}
+                          {event.chatUrl ? (
+                            <a href={event.chatUrl} target="_blank" rel="noopener noreferrer">Открыть чат</a>
+                          ) : "Будет известно позже"}
                         </dd>
+                        <dt>Стоимость</dt>
+                        <dd>{event.fee || "Будет известно позже"}</dd>
                       </dl>
                       {event.booked && event.status === "published" && (
                         <p className="confirmed" role="status">
@@ -423,39 +422,39 @@ export default function Home() {
                   <div className="agenda-heading">
                     <h1>{mine ? "Мои записи" : "Афиша"}</h1>
                     {!mine && (
-                      <>
-                        <div className="view-toggle" role="group" aria-label="Вид афиши">
-                          <button aria-label="Список" aria-pressed={view === "list"} onClick={() => setView("list")}>
-                            <List size={19} aria-hidden />
-                            <span>Список</span>
-                          </button>
-                          <button aria-label="Календарь" aria-pressed={view === "calendar"} onClick={() => setView("calendar")}>
-                            <CalendarDays size={19} aria-hidden />
-                            <span>Календарь</span>
-                          </button>
-                        </div>
-                        <div className="month" role="group" aria-label="Месяц афиши">
-                          <button
-                            aria-label="Предыдущий месяц"
-                            disabled={month <= (current || month)}
-                            onClick={() => changeMonth(shiftMonth(month, -1))}
-                          >
-                            <ChevronLeft size={18} aria-hidden />
-                          </button>
-                          <h2 aria-label={monthName(month)}>
-                            {format(month + "-15T12:00:00Z", { month: "long" })}
-                            <span className="month-year"> {month.slice(0, 4)}</span>
-                          </h2>
-                          <button
-                            aria-label="Следующий месяц"
-                            onClick={() => changeMonth(shiftMonth(month, 1))}
-                          >
-                            <ChevronRight size={18} aria-hidden />
-                          </button>
-                        </div>
-                      </>
+                      <div className="view-toggle" role="group" aria-label="Вид афиши">
+                        <button aria-label="Список" aria-pressed={view === "list"} onClick={() => setView("list")}>
+                          <List size={19} aria-hidden />
+                          <span>Список</span>
+                        </button>
+                        <button aria-label="Календарь" aria-pressed={view === "calendar"} onClick={() => setView("calendar")}>
+                          <CalendarDays size={19} aria-hidden />
+                          <span>Календарь</span>
+                        </button>
+                      </div>
                     )}
                   </div>
+                  {!mine && (
+                    <div className="month" role="group" aria-label="Месяц афиши">
+                      <button
+                        aria-label="Предыдущий месяц"
+                        disabled={month <= (current || month)}
+                        onClick={() => changeMonth(shiftMonth(month, -1))}
+                      >
+                        <ChevronLeft size={18} aria-hidden />
+                      </button>
+                      <h2 aria-label={monthName(month)}>
+                        {format(month + "-15T12:00:00Z", { month: "long" })}
+                        <span className="month-year"> {month.slice(0, 4)}</span>
+                      </h2>
+                      <button
+                        aria-label="Следующий месяц"
+                        onClick={() => changeMonth(shiftMonth(month, 1))}
+                      >
+                        <ChevronRight size={18} aria-hidden />
+                      </button>
+                    </div>
+                  )}
                   {!mine && view === "calendar" && (
                     <MonthCalendar
                       month={month}
@@ -497,7 +496,7 @@ export default function Home() {
                               </time>
                               <span className="summary">
                                 <strong>{e.title}</strong>
-                                <span>{e.location || "Место уточняется"}</span>
+                                <span>{e.location || "Будет известно позже"}</span>
                                 {e.fee && <span>{e.fee}</span>}
                                 <span className="time-line">
                                   <b>{timeRange(e)}</b>
@@ -562,17 +561,19 @@ export default function Home() {
           setNotice("");
         }}
       >
-        {bookingDialog === "payment" && event && (
+        {bookingDialog === "payment" && (
           <>
             <h2 id="booking-dialog-title">Оплата встречи</h2>
-            <p>
-              {event.fee
+            {event ? <p>
+              {event.kindSlug === "volleyball"
+                ? "Стоимость до 2 000 ₽. Уточните точную сумму у организатора перед переводом."
+                : event.fee
                 ? <>Переведите <strong>{event.fee}</strong> по номеру:</>
                 : "Сумма уточняется у организатора. Номер для перевода:"}
-            </p>
-            <p className="payment-details">{paymentDetails}</p>
+            </p> : <p>Встреча снята с афиши.</p>}
+            {event && <p className="payment-details">{paymentDetails}</p>}
             {notice && <p role="alert">{notice}</p>}
-            <button className="cta" disabled={busy} onClick={() => void change(event, true)}>
+            <button className="cta" disabled={busy || !event} onClick={() => event && void change(event, true)}>
               {busy ? "Записываем…" : "Готово"}
             </button>
             <button className="secondary" disabled={busy} onClick={() => dialog.current?.close()}>
