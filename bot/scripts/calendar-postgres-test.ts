@@ -71,9 +71,9 @@ async function run() {
       "19.12.26,18-00,Танцы,Армянская дискотека,,,400 рублей," + volleyballSlot,
       "19.12.26,18-00,Воллейбол,,,,400 ₽," + volleyballSlot,
     ].join("\n"), new Date().toISOString())).events;
-    assert.notEqual(withCopiedId[0].id, volleyballSlot);
-    assert.equal(withCopiedId[1].id, volleyballSlot);
-    assert.deepEqual(withCopiedId[0].price, { amount: 40000, perMinute: false });
+    assert.notEqual(withCopiedId.find(row => row.kind === "dance")?.id, volleyballSlot);
+    assert.equal(withCopiedId.find(row => row.kind === "volleyball")?.id, volleyballSlot);
+    assert.deepEqual(withCopiedId.find(row => row.kind === "dance")?.price, { amount: 40000, perMinute: false });
     const image = Buffer.from([0, 1, 2, 255]);
     const photo = { formatSlug: "conversation", telegramFileKey: seed, image };
     assert.equal((await db.meetingFormatPhoto.createMany({ data: [photo, photo], skipDuplicates: true })).count, 1);
