@@ -41,6 +41,19 @@ async function run() {
   try {
     const header = "Дата,Время,Тип мероприятия,Описание,Название,Место,Ссылка,Статус,Изображение,_ID";
     const parse = (lines: string[]) => parseSnapshot(sheetSnapshot([",,,,,,,,,", header, ...lines].join("\r\n"), new Date().toISOString())).events;
+    const compact = sheetSnapshot(
+      "Дата,Время,Тип мероприятия,Описание,Место,Ссылка на чат,_ID\n12.12.26,18-00,Волейбол,Играем,Зал,https://t.me/+meeting,match",
+      new Date().toISOString(),
+    ).events[0];
+    assert.equal(compact.title, "Волейбол");
+    assert.equal(compact.chatUrl, "https://t.me/+meeting");
+    assert.equal(compact.description, "Играем");
+    assert.equal(compact.image, undefined);
+    const transitional = sheetSnapshot(
+      header + ",Ссылка на чат\n12.12.26,18-00,Волейбол,Играем,Старая тема,Зал,https://example.com,,https://example.com/cover,match,https://t.me/+meeting",
+      new Date().toISOString(),
+    ).events[0];
+    assert.deepEqual(transitional, compact);
     const image = Buffer.from([0, 1, 2, 255]);
     const photo = { formatSlug: "conversation", telegramFileKey: seed, image };
     assert.equal((await db.meetingFormatPhoto.createMany({ data: [photo, photo], skipDuplicates: true })).count, 1);
