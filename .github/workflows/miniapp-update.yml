@@ -76,3 +76,4 @@ jobs:
           curl -fsS --retry 3 https://vernatunspeakclub.com/club-app/api/health | jq -e '.ok == true'
           test "$(curl -s -o /dev/null -w '%{http_code}' https://vernatunspeakclub.com/club-app/api/calendar)" = 401
           test "$(curl -s -o /dev/null -w '%{http_code}' https://vernatunspeakclub.com/club-app/api/family-invites)" = 401
+          test "$(curl -s -X POST -o /dev/null -w '%{http_code}' https://vernatunspeakclub.com/club-app/api/family-invites)" = 401

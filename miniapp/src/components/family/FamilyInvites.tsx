@@ -16,16 +16,32 @@ async function membership(method: "GET" | "POST", signal?: AbortSignal) {
   return body.subscribed as boolean;
 }
 
+function canMessageUser() {
+  const initData = new URLSearchParams(retrieveRawInitData());
+  const user = JSON.parse(initData.get("user") || "{}");
+  return user.allows_write_to_pm === true;
+}
+
 export default function FamilyInvites() {
   const [subscribed, setSubscribed] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const [notice, setNotice] = useState("");
-  const [fallback, setFallback] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    void membership("GET", controller.signal).then((value) => {
-      if (value && !controller.signal.aborted) setSubscribed(true);
-    }).catch(() => {});
+    const { signal } = controller;
+    async function syncMembership() {
+      try {
+        const joined = await membership("GET", signal);
+        if (signal.aborted) return;
+        const saved = joined || (canMessageUser() && await membership("POST", signal));
+        if (!signal.aborted) setSubscribed(saved);
+      } catch {
+        if (!signal.aborted) setNotice("Подключить анонсы можно в чате бота.");
+      } finally {
+        if (!signal.aborted) setBusy(false);
+      }
+    }
+    void syncMembership();
     return () => controller.abort();
   }, []);
   async function subscribe() {
@@ -33,9 +49,7 @@ export default function FamilyInvites() {
     setBusy(true);
     setNotice("");
     try {
-      const raw = new URLSearchParams(retrieveRawInitData());
-      const user = JSON.parse(raw.get("user") || "{}");
-      if (user.allows_write_to_pm !== true) {
+      if (!canMessageUser()) {
         if (!requestWriteAccess.isAvailable()) throw new Error("unsupported");
         const status = await requestWriteAccess({ timeout: 30000 });
         if (status !== "allowed") {
@@ -46,8 +60,7 @@ export default function FamilyInvites() {
       if (!await membership("POST")) throw new Error("not_saved");
       setSubscribed(true);
     } catch {
-      setNotice("Подключить приглашения можно в чате бота кнопкой «Вступить в семью».");
-      setFallback(true);
+      setNotice("Подключить анонсы можно в чате бота.");
     } finally {
       setBusy(false);
     }
@@ -58,6 +71,6 @@ export default function FamilyInvites() {
       {busy ? "Подключаем…" : "Получать приглашения на следующие встречи"}
     </button>
     {notice && <p role="status">{notice}</p>}
-    {fallback && <a className="aux" href="https://t.me/vernatunbot?start=schedule">Открыть чат бота</a>}
+    <a className="aux" href="https://t.me/vernatunbot?start=schedule">Открыть чат бота</a>
   </div>;
 }
