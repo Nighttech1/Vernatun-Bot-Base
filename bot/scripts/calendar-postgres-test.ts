@@ -222,8 +222,26 @@ async function run() {
       "published",
     );
     failed = false;
+    assert.equal((await refreshCalendar(db, true, transport)).stale, false);
+    // A normal calendar read must apply a deletion once the short freshness
+    // window expires, and concurrent views should share the same Sheets read.
     rows = [];
-    await refreshCalendar(db, true, transport);
+    await db.calendarSync.update({
+      where: { id: 1 },
+      data: { updatedAt: new Date(Date.now() - 4500) },
+    });
+    let reads = 0;
+    const withdrawn = async () => {
+      reads++;
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return transport();
+    };
+    const refreshed = await Promise.all([
+      refreshCalendar(db, false, withdrawn),
+      refreshCalendar(db, false, withdrawn),
+    ]);
+    assert.equal(reads, 1);
+    assert.ok(refreshed.every(result => !result.stale));
     assert.equal(
       (await db.event.findUniqueOrThrow({ where: { id: e.id } })).status,
       "cancelled",

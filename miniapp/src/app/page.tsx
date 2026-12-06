@@ -135,15 +135,20 @@ export default function Home() {
   const requestPending = useRef(false);
   const auth = useRef("");
   const sequence = useRef(0);
+  const pendingRefresh = useRef<number | null>(null);
   const refresh = useCallback(async () => {
+    if (!auth.current || pendingRefresh.current === sequence.current) return;
     const version = ++sequence.current;
+    pendingRefresh.current = version;
     try {
       const r = await fetch(base + "/api/calendar", {
         cache: "no-store",
+        signal: AbortSignal.timeout(55000),
         headers: { Authorization: "tma " + auth.current },
       });
       if (version !== sequence.current) return;
       if (r.status === 401) {
+        auth.current = "";
         setExternal(true);
         return;
       }
@@ -156,6 +161,8 @@ export default function Home() {
     } catch {
       if (version === sequence.current)
         setError("Не удалось обновить афишу. Проверьте соединение.");
+    } finally {
+      if (pendingRefresh.current === version) pendingRefresh.current = null;
     }
   }, []);
   useEffect(() => {
@@ -172,11 +179,16 @@ export default function Home() {
     const visible = () => {
       if (!document.hidden) void refresh();
     };
-    const timer = setInterval(visible, 60000);
+    const timer = setInterval(visible, 5000);
     document.addEventListener("visibilitychange", visible);
+    window.addEventListener("focus", visible);
+    window.addEventListener("online", visible);
     return () => {
+      sequence.current += 1;
       clearInterval(timer);
       document.removeEventListener("visibilitychange", visible);
+      window.removeEventListener("focus", visible);
+      window.removeEventListener("online", visible);
     };
   }, [refresh]);
 
@@ -244,7 +256,7 @@ export default function Home() {
       (e) => e.status === "published" && e.startAt > calendar.now,
     ) ?? [];
   const monthMeetings = (view === "calendar"
-    ? (calendar?.events.filter((e) => e.status === "published" || e.status === "completed" || e.booked) ?? [])
+    ? (calendar?.events.filter((e) => e.status === "published" || e.status === "completed") ?? [])
     : upcoming
   ).filter((e) => monthKey(e.startAt) === month);
   const filtered = mine
@@ -258,6 +270,7 @@ export default function Home() {
     (event.status !== "published" ||
       event.closed ||
       event.startAt <= calendar!.now);
+  const payableEvent = event && !inactive && !calendar?.stale ? event : null;
   function changeMonth(value: string) {
     setMonth(value);
     setSelectedDay(null);
@@ -564,16 +577,16 @@ export default function Home() {
         {bookingDialog === "payment" && (
           <>
             <h2 id="booking-dialog-title">Оплата встречи</h2>
-            {event ? <p>
-              {event.kindSlug === "volleyball"
+            {payableEvent ? <p>
+              {payableEvent.kindSlug === "volleyball"
                 ? "Стоимость до 2 000 ₽. Уточните точную сумму у организатора перед переводом."
-                : event.fee
-                ? <>Переведите <strong>{event.fee}</strong> по номеру:</>
+                : payableEvent.fee
+                ? <>Переведите <strong>{payableEvent.fee}</strong> по номеру:</>
                 : "Сумма уточняется у организатора. Номер для перевода:"}
-            </p> : <p>Встреча снята с афиши.</p>}
-            {event && <p className="payment-details">{paymentDetails}</p>}
+            </p> : <p>{calendar?.stale ? "Уточняем расписание." : "Запись на встречу закрыта."}</p>}
+            {payableEvent && <p className="payment-details">{paymentDetails}</p>}
             {notice && <p role="alert">{notice}</p>}
-            <button className="cta" disabled={busy || !event} onClick={() => event && void change(event, true)}>
+            <button className="cta" disabled={busy || !payableEvent} onClick={() => payableEvent && void change(payableEvent, true)}>
               {busy ? "Записываем…" : "Готово"}
             </button>
             <button className="secondary" disabled={busy} onClick={() => dialog.current?.close()}>
