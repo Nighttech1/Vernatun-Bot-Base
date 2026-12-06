@@ -219,14 +219,42 @@ function coverUrl(value?: string) {
   }
 }
 
+const calendarFreshMs = 4000;
+const calendarRetryMs = 5000;
+type CalendarRefresh = { updatedAt: Date | null; stale: boolean };
+const refreshes = new WeakMap<PrismaClient, Promise<CalendarRefresh>>();
+const lastFailure = new WeakMap<PrismaClient, number>();
+
 export async function refreshCalendar(
   db: PrismaClient,
   force = false,
   transport = fetch,
-) {
+): Promise<CalendarRefresh> {
   const last = await db.calendarSync.findUnique({ where: { id: 1 } });
-  if (!force && last && Date.now() - last.updatedAt.getTime() < 60000)
+  const pending = refreshes.get(db);
+  if (pending) return pending;
+  const now = Date.now();
+  if (!force && last && now - last.updatedAt.getTime() < calendarFreshMs)
     return { updatedAt: last.updatedAt, stale: false };
+  if (!force && now - (lastFailure.get(db) ?? -Infinity) < calendarRetryMs)
+    return { updatedAt: last?.updatedAt ?? null, stale: true };
+  const refresh = readCalendar(db, last?.updatedAt ?? null, transport);
+  refreshes.set(db, refresh);
+  try {
+    const result = await refresh;
+    if (result.stale) lastFailure.set(db, Date.now());
+    else lastFailure.delete(db);
+    return result;
+  } finally {
+    refreshes.delete(db);
+  }
+}
+
+async function readCalendar(
+  db: PrismaClient,
+  lastUpdatedAt: Date | null,
+  transport: typeof fetch,
+): Promise<CalendarRefresh> {
   try {
     const requestedAt = new Date().toISOString();
     let snap: Snapshot | undefined;
@@ -346,7 +374,7 @@ export async function refreshCalendar(
   } catch (error) {
     console.warn("[calendar] Refresh failed:", error instanceof Error ? error.name : "error",
       error && typeof error === "object" && "code" in error && /^P[0-9]{4}$/.test(String(error.code)) ? error.code : "");
-    return { updatedAt: last?.updatedAt ?? null, stale: true };
+    return { updatedAt: lastUpdatedAt, stale: true };
   }
 }
 
