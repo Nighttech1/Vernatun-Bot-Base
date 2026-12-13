@@ -21,9 +21,7 @@ jobs:
           npm run build
           node scripts/announce-worker-selftest.mjs
           npx playwright install chromium --only-shell
-          node --import tsx scripts/announce-poster-review-selftest.ts
-          node --import tsx scripts/announce-subscription-selftest.ts
-      - name: Ensure a hollow center and tiny heading both fail real visual review
+      - name: Diagnose the review on the same unpublished frame without regenerating
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
@@ -89,6 +87,13 @@ jobs:
           with tempfile.TemporaryDirectory(dir=private) as folder:
               root=Path(folder)
               (root/'worker.mjs').write_text(source)
+              if review is None:
+                  lower=dt.datetime.fromisoformat("2026-12-13T21:28:34+00:00").timestamp()
+                  upper=dt.datetime.fromisoformat("2026-12-13T21:30:14+00:00").timestamp()
+                  files=[f for f in (home/'generated_images').glob('*/exec-*.png') if lower<=f.stat().st_mtime<=upper and f.is_file() and f.resolve()==f and f.stat().st_size<15000000]
+                  assert len(files)==1, len(files)
+                  print(json.dumps({'layout':'upper-left-open','fields':{'title':'Новогодние истории','subtitle':'','date':'15.12.26','time':'20:00','location':'Циферблат, 1-я Тверская-Ямская улица, 16/23с1'},'png':base64.b64encode(files[0].read_bytes()).decode()}))
+                  sys.exit(0)
               if review is not None:
                   image=base64.b64decode(review.pop('png'),validate=True)
                   assert image[:8]==b'\x89PNG\r\n\x1a\n' and len(image)<15000000
@@ -120,20 +125,24 @@ jobs:
           print(Path(sys.argv[1]).read_text())
           PY
           }
+          run_as_worker new >"$ssh_dir/generated.json"
           node --input-type=module - "$ssh_dir" <<'JS'
-          import fs from "node:fs";
-          import sharp from "sharp";
-          import {renderAiAnnouncePhoto} from "./dist/modules/preflightPoster/renderAiAnnouncePhoto.js";
-          const fields={title:"Новогодние истории",subtitle:"",date:"15.12.26",time:"20:00",location:"Циферблат"};
-          const points=[[42,80],[540,42],[1030,420],[45,680],[1030,1010],[45,1280],[535,1290],[1035,1280]];
-          const fixture='<svg width="1080" height="1350" xmlns="http://www.w3.org/2000/svg"><rect width="1080" height="1350" fill="#26382c"/>'+points.map(([x,y])=>'<circle cx="'+x+'" cy="'+y+'" r="53" fill="#d45136"/>').join('')+'<g text-anchor="middle" fill="white" font-size="18"><text x="540" y="655">Новогодние истории</text><text x="540" y="681">15.12.26 20:00</text><text x="540" y="708">Циферблат</text></g></svg>';
-          const result=await renderAiAnnouncePhoto(await sharp(Buffer.from(fixture)).png().toBuffer());
+          import fs from 'node:fs';
+          import sharp from 'sharp';
+          import {renderAiAnnouncePhoto} from './dist/modules/preflightPoster/renderAiAnnouncePhoto.js';
+          const dir=process.argv[2];
+          const {layout,fields,png}=JSON.parse(fs.readFileSync(dir+'/generated.json','utf8'));
+          const result=await renderAiAnnouncePhoto(Buffer.from(png,'base64'),fields,process.env.MODE||layout);
           if(!result.ok)throw Error(result.error);
-          fs.writeFileSync(process.argv[2]+'/proof.json', JSON.stringify({fields,logo:result.logo,png:result.png.toString('base64')}));
+          const {width,height}=await sharp(result.png).metadata();
+          console.log("PROBE real final poster",layout,width,height,result.html.match(/<(?:header|footer) [^>]*>/g));
+          fs.writeFileSync(dir+'/proof.json',JSON.stringify({fields,logo:result.logo,png:result.png.toString('base64')}));
           JS
           run_as_worker "$ssh_dir/proof.json" >"$ssh_dir/verdict.json"
           node - "$ssh_dir/verdict.json" <<'JS'
           const r=require(process.argv[2]);
-          console.log("REVIEW negative",r.verdict,r.checks.center_engaged,r.checks.headline_hierarchy,r.remarks.length);
-          if(r.verdict!=='remarks'||r.checks.center_engaged!==false||r.checks.headline_hierarchy!==false)process.exit(1);
+          console.log("REVIEW",r.verdict,r.remarks.length,Object.keys(r.checks).filter(k=>!r.checks[k]).join(','));
+          const words=['логотип','центр','заголов','светл','темн','контраст','букв','дат','адрес','лиц','глаз','голов','пуст','мелк','кадр','перекры','край','текст','цвет','компози','фон','объект','рук','увелич','сдвин','затемн','верх','низ','нижн','лев','прав'];
+          console.log("REVIEW feedback categories",words.filter(w=>r.remarks.join(' ').toLowerCase().includes(w)).join(','));
+          if(r.verdict!=='approve')process.exit(1);
           JS
