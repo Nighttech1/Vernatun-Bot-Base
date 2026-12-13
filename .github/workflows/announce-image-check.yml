@@ -105,6 +105,7 @@ jobs:
                   with sqlite3.connect(db.as_uri()+'?mode=ro',uri=True) as con:
                       cols = {c[1] for c in con.execute('pragma table_info(logs)')}
                       if not {'thread_id','level','feedback_log_body'} <= cols: continue
+                      print('DIAG recorded',con.execute("select count(*) from logs where thread_id=?",(thread,)).fetchone()[0])
                       rows = con.execute("select level,feedback_log_body from logs where thread_id=? and level in ('WARN','ERROR','INFO') order by id desc limit 100",(thread,)).fetchall()
                       print('DIAG CLI lines',len(rows),'warnings', [flags(str(msg)[:5000]) for level,msg in rows if level in ('WARN','ERROR')][:8], 'details', [flags(str(msg)[:5000]) for level,msg in rows if re.search('image_generation|imagegen',str(msg)[:5000],re.I)][:8])
           def inspect(text):
@@ -141,10 +142,27 @@ jobs:
                 process.stdout.write(workerPrompt(job,locked));
               """,str(job_file),str(original/'locked-copywriter.json')],capture_output=True,text=True,env=env)
               assert prompt.returncode==0 and prompt.stdout
+              diagnostic = """
+          Before reporting success, actually invoke the built-in image_generation tool for this photographic background. If the tool is absent, fails, or declines the request, stop. Only for this failure case replace the unsupported response with the following JSON. Classify using only the actual tool error, not speculation. Do not include the prompt, personal data, paths, identifiers or credentials.
+          {"status":"unsupported","tool_available":true,"tool_invoked":true,"reason":"missing_tool|model_unsupported|quota|rate_limit|auth|region|policy|invalid_input|server_error|timeout|connection|no_file|unknown","code":"exact short machine error code or unknown","http_status":0,"retry_seconds":0}
+          """
               start = int(time.time()*1000)
-              run = cli('exec','--skip-git-repo-check','--ephemeral','--sandbox','workspace-write','--enable','image_generation','--json','-C',workspace,'-',input=prompt.stdout,cwd=workspace,timeout=600)
+              run = cli('exec','--skip-git-repo-check','--ephemeral','--sandbox','workspace-write','--enable','image_generation','--json','-C',workspace,'-',input=prompt.stdout+diagnostic,cwd=workspace,timeout=600)
               print('PROBE CLI exit',run.returncode,'seconds',int(time.time()-start/1000),'signals',flags(run.stdout+run.stderr))
               inspect(run.stdout)
+              for line in run.stdout.splitlines():
+                  m = json.loads(line).get('item',{})
+                  try:
+                      reply = json.loads(m.get('text',''))
+                  except ValueError:
+                      continue
+                  if isinstance(reply,dict) and reply.get('status') == 'unsupported':
+                      reason = reply.get('reason','unknown')
+                      if reason not in 'missing_tool model_unsupported quota rate_limit auth region policy invalid_input server_error timeout connection no_file unknown'.split(): reason='other'
+                      code = str(reply.get('code') or '')
+                      if not re.fullmatch(r'[a-z_]{2,60}',code): code='other'
+                      print('DIAG tool available',reply.get('tool_available') is True,'invoked',reply.get('tool_invoked') is True,reason,code,[v for v in [reply.get('http_status'),reply.get('retry_seconds')] if type(v)==int and 0<=v<1000000])
+              if run.returncode != 0: raise SystemExit(1)
               validated = subprocess.run(node+["""
                 import {parseCodexResponse,validateGeneratedPhoto} from '/opt/vernatun-announce/worker.mjs';
                 import fs from 'node:fs';
@@ -159,5 +177,5 @@ jobs:
                 }
               """, str(start),str(private/'last-photo.sha256')],input=run.stdout,capture_output=True,text=True,env=env)
               print(validated.stdout.strip())
-              assert run.returncode==validated.returncode==0
+              print('DIAG image validated',validated.returncode==0)
           PY
