@@ -6,14 +6,14 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: vernatun-vps-preflight
+  group: vernatun-private-image-login-check
   cancel-in-progress: false
 jobs:
   preflight:
     runs-on: ubuntu-latest
-    timeout-minutes: 13
+    timeout-minutes: 16
     steps:
-      - name: Prepare private interactive sign-in on VPS and test only CLI help
+      - name: Verify plan and test the private December 15 image only after sign-in
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
@@ -39,66 +39,166 @@ jobs:
             -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
             "$SSH_USER@$SSH_HOST" \
             'sudo -n -u vernatun-announce /usr/bin/python3 -' <<'PY'
+          import datetime as dt
+          import hashlib
+          import json
           from pathlib import Path
-          import os, subprocess, sys
-          os.umask(0o077)
-          home=Path('/var/lib/vernatun-announce/codex-home')
-          if home.is_symlink() or home.stat().st_uid!=os.getuid() or home.stat().st_mode & 0o077:
-              sys.exit('Check home permissions')
-          target=home/'login-pro'
-          source=r"""#!/usr/bin/python3 -I
-          import os, sys, pwd, subprocess, shlex, json, time, stat, fcntl
-          from pathlib import Path
-          os.umask(0o077)
-          if pwd.getpwuid(os.getuid()).pw_name!='vernatun-announce':
-              sys.exit("Use sudo -Hu vernatun-announce")
-          base=Path('/var/lib/vernatun-announce')
-          home=base/'codex-home'
-          binary='/opt/vernatun-announce/runtime/node_modules/.bin/codex'
-          os.chdir(Path(__file__).parent)
-          service=subprocess.check_output(['/usr/bin/systemctl','cat','vernatun-announce.service'],text=True)
-          env=dict(HOME=str(Path.home()), CODEX_HOME=str(home), PATH='/usr/local/bin:/usr/bin:/bin', LANG='C.UTF-8')
+          import re
+
+          # Report only fixed categories, times and counts, never generated text or paths.
+          private = Path('/var/lib/vernatun-announce-private')
+          queue = Path('/var/lib/vernatun-announce')
+          moscow = dt.timezone(dt.timedelta(hours=3))
+          status = json.loads((queue / 'worker-status.json').read_text())
+          print('CHECK ready', status.get('ready') is True, 'busy', status.get('busy') is True)
+          worker = Path('/opt/vernatun-announce/worker.mjs').read_bytes()
+          print('CHECK worker matches', hashlib.sha1(b'blob %d\0' % len(worker) + worker).hexdigest() == '90ab8f15d5490a0091425065ee7bf545d8588a63')
+          signals = {
+              'quota': r'quota|usage.limit|exceeded your|limit reached|out of credits',
+              'throttle': r'rate.limit|too many requests|\b429\b',
+              'policy': r'content.policy|safety.system|moderation|policy.violation',
+              'auth': r'unauthorized|forbidden|token.expired|\b40[13]\b',
+              'request': r'invalid.request|bad.request|unsupported.model',
+              'connection': r'timed.out|timeout|connection.reset|failed to connect|network.error',
+              'server': r'server.error|service.unavailable|internal.error|\b50[0234]\b',
+              'tool_error': r'image.generation.{0,35}(failed|error)|tool.call.failed',
+              'image_path': r'generated_images/|\.png\b',
+          }
+          def read(file):
+              return file.read_text(errors='replace') if file.is_file() and not file.is_symlink() else ''
+
+          import subprocess
+          service = subprocess.check_output(['systemctl', 'cat','vernatun-announce.service'],text=True)
+          def setting(name, default):
+              matches = re.findall(r'\b'+name+r'=(/[a-zA-Z0-9_./-]+)',service)
+              return Path(matches[-1]) if matches else Path(default)
+          private = setting('VERNATUN_ANNOUNCE_PRIVATE_DIR',private)
+          codex = setting('VERNATUN_CODEX_BIN','/usr/local/bin/codex')
+          print('CHECK service', 'customRoot', 'VERNATUN_ANNOUNCE_PRIVATE_DIR=' in service, 'customCLI', 'VERNATUN_CODEX_BIN=' in service, 'envfile', 'EnvironmentFile=' in service)
+          if codex.is_file():
+              print('CHECK version', re.findall(r'\d+\.\d+\.\d+',subprocess.run([str(codex),'--version'],capture_output=True,text=True).stdout))
+          import os
+          import tempfile
+          import time
+          assert hashlib.sha1(b'blob %d\0' % len(worker) + worker).hexdigest() == '90ab8f15d5490a0091425065ee7bf545d8588a63'
+          home = setting('CODEX_HOME', Path.home()/'.codex')
+          env = dict(HOME=str(Path.home()), CODEX_HOME=str(home), PATH=os.environ['PATH'], LANG='C.UTF-8')
+          def cli(*args,**kw):
+              return subprocess.run([str(codex), *args],env=env,capture_output=True,text=True,**kw)
+          assert 'logged in using chatgpt' in (lambda r:r.stdout+r.stderr)(cli('login','status')).lower()
+          def flags(text):
+              return [key for key, pattern in signals.items() if re.search(pattern, text.lower())]
+          signals.update({'unavailable':r'unavailable|not available|недоступ','no_tool':r'no .*image.*tool|not enabled|not exposed|нет инструмент','limits':r'limit|лимит|capacity|credits','retry':r'try again|retry|повтор','refusal':r'blocked|refus|declin|reject|unable to generate','generating':r'generating|создаю|генерирую'})
+          # Replicate only the worker's routing settings, never log any values.
+          import shlex
           for line in service.splitlines():
               if line.startswith('Environment='):
                   for assignment in shlex.split(line.split('=',1)[1]):
                       key, _, value = assignment.partition('=')
                       if key in {'HTTPS_PROXY','HTTP_PROXY','ALL_PROXY','NO_PROXY','https_proxy','http_proxy','all_proxy','no_proxy','SSL_CERT_FILE','SSL_CERT_DIR'}:
                           env[key] = value
-          if home.is_symlink() or home.stat().st_uid!=os.getuid() or home.stat().st_mode & 0o077:
-              sys.exit('Check private directory permissions')
-          if 'CODEX_HOME='+str(home) not in service or 'VERNATUN_CODEX_BIN='+binary not in service or len(env)<=4:
-              sys.exit('Check worker configuration')
-          if sys.argv[1:]==['--check']:
-              res=subprocess.run([binary,'login','--help'],env=env,capture_output=True,text=True)
-              sys.exit(0 if res.returncode==0 and '--device-auth' in res.stdout else 1)
-          if len(sys.argv)>1 or not all(os.isatty(i) for i in (0,1,2)):
-              sys.exit('Interactive VPS terminal required')
-          script=Path(__file__)
-          lock=script.open('r')
-          fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-          if time.time()-script.stat().st_mtime>86400:
-              sys.exit('Expired')
-          if json.loads((base/'worker-status.json').read_text()).get('busy') is not False:
-              sys.exit('Worker busy. Please retry later.')
-          print('Вход для службы анонсов Вернатуна. Выбери личный аккаунт ChatGPT Pro. Код вводи только на сайте OpenAI.', flush=True)
-          result=subprocess.run([binary,'login','--device-auth'],env=env)
-          if result.returncode==0:
-              if script.stat().st_ino==os.fstat(lock.fileno()).st_ino:
-                  script.unlink()
-              print('Вход выполнен. Можно закрыть консоль.')
-          sys.exit(result.returncode)
-          """
-          compile(source,'login-pro','exec')
-          with target.open('x') as out:
-              out.write(source)
-          try:
-              target.chmod(0o700)
-              result=subprocess.run(['/usr/bin/python3','-I',str(target),'--check'],timeout=10,capture_output=True)
-              print('DIAG sign-in helper',result.returncode,'settings mismatch',b'Check worker configuration' in result.stderr)
-              assert result.returncode==0
-              assert subprocess.run(['/usr/bin/python3','-I',str(target)],stdin=subprocess.DEVNULL,capture_output=True,timeout=8).stderr.strip()==b'Interactive VPS terminal required'
-              print('DIAG terminal protection OK')
-          except BaseException:
-              target.unlink()
-              raise
+          print('DIAG service routing', len(env)>4,'uses env file','EnvironmentFile=' in service)
+          signals.update({'region':r'unsupported_country|country, region|unsupported.region','denied':r'403|forbidden','login':r'401|unauthorized','proxy':r'proxy','transport':r'stream disconnected|websocket','model':r'model.*not supported','refresh':r'refresh.token','capability':r'does not support|not supported','limit_other':r'exhausted|try again later','generation_error':r'image_generation_failed|image_generation_error|image_generation_user_error|imagegen.*failed','safety':r'safety|policy|refused|blocked','external':r'upstream|downstream|temporarily','tool':r'image_generation|imagegen'})
+          import sqlite3
+          import selectors
+          import sys
+          for _ in range(24):
+              if not (home/'login-pro').exists(): break
+              time.sleep(5)
+          status = json.loads((queue / 'worker-status.json').read_text())
+          print('DIAG owner login pending', (home/'login-pro').exists())
+          if (home/'login-pro').exists(): sys.exit(0)
+          if status.get('busy'): sys.exit('busy')
+          def show_plan(plan):
+              print('DIAG plan',plan if plan in ('free','go','plus','pro','team','business','enterprise','edu','prolite','proLite') else 'unknown')
+          with tempfile.TemporaryDirectory(dir=private) as workspace:
+              proc = subprocess.Popen([str(codex),'app-server'],env=env,cwd=workspace,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+              def request(method,params,seq):
+                  msg = {'method':method,'params':params}
+                  if seq: msg['id']=seq
+                  proc.stdin.write(json.dumps(msg)+'\n')
+                  proc.stdin.flush()
+                  if seq:
+                      for line in proc.stdout:
+                          result = json.loads(line)
+                          if result.get('id')==seq:
+                              return result.get('result',{})
+                  return {}
+              try:
+                  request('initialize',{'clientInfo':{'name':'vernatun-check','title':'Vernatun','version':'1.0.0'}},1)
+                  request('initialized',{},None)
+                  account=request('account/read',{'refreshToken':False},2).get('account') or {}
+                  show_plan(account.get('planType'))
+                  limits=request('account/rateLimits/read',{},3)
+                  detail=limits.get('rateLimits',{})
+                  show_plan(detail.get('planType'))
+                  for tier in ['primary','secondary']:
+                      window=detail.get(tier) or {}
+                      print('DIAG exhausted',tier,window.get('usedPercent',-1)>=100,'known','usedPercent' in window)
+                  print('DIAG image quota reported',any('image' in key for key in (limits.get('rateLimitsByLimitId') or {})))
+              finally:
+                  proc.terminate()
+                  proc.wait(timeout=10)
+          if detail.get('planType') != 'pro' or account.get('planType') != 'pro':
+              sys.exit('Plan not confirmed')
+          status = json.loads((queue / 'worker-status.json').read_text())
+          def diagnostics(thread):
+              for db in home.glob('logs_*.sqlite'):
+                  with sqlite3.connect(db.as_uri()+'?mode=ro',uri=True) as con:
+                      cols = {c[1] for c in con.execute('pragma table_info(logs)')}
+                      if not {'thread_id','level','feedback_log_body'} <= cols: continue
+                      rows = con.execute("select level,feedback_log_body from logs where thread_id=? and level in ('WARN','ERROR','INFO') order by id desc limit 100",(thread,)).fetchall()
+                      print('DIAG CLI lines',len(rows),'warnings', [flags(str(msg)[:5000]) for level,msg in rows if level in ('WARN','ERROR')][:8], 'details', [flags(str(msg)[:5000]) for level,msg in rows if re.search('image_generation|imagegen',str(msg)[:5000],re.I)][:8])
+          def inspect(text):
+              for line in text.splitlines():
+                  event = json.loads(line)
+                  if event.get('type') == 'thread.started':
+                      thread = event.get('thread_id','')
+                      if re.fullmatch('[a-f0-9-]{36}',thread):
+                          diagnostics(thread)
+                          print('PROBE native PNGs',len(list((home/'generated_images'/thread).glob('*.png'))))
+                  item = event.get('item',{})
+                  if item.get('type') == 'agent_message':
+                      print('PROBE message categories',flags(item.get('text','')))
+                  if event.get('type') == 'turn.completed':
+                      print('PROBE duration tokens',int(event.get('usage',{}).get('output_tokens',0)))
+          target = [p for p in (queue/'results').glob('*.json') if dt.datetime.fromtimestamp(p.stat().st_mtime,moscow).strftime('%Y%m%d%H%M%S')=='20261213213341' and json.loads(read(p)).get('error')=='image_tool_unavailable']
+          assert len(target) == 1
+          job_id = target[0].stem
+          original = private/'jobs'/job_id
+          job_file = private/'completed'/(job_id+'.json')
+          assert 'новогодние истории' in json.loads(read(job_file))['brief'].lower()
+          print('PROBE image flag',re.findall('image_generation\\s+\\w+\\s+(?:true|false)',cli('--enable','image_generation','features','list').stdout))
+          print('PROBE CLI date',dt.datetime.fromtimestamp(codex.stat().st_mtime,moscow).date())
+          print('PROBE model',re.findall(r'^model\s*=\s*"(gpt-[0-9.a-z-]+)"',read(home/'config.toml'),re.M))
+          assert status['ready'] and not status['busy'] and abs(time.time()-status['updatedAt']/1000)<45
+          if len(env)==4: raise SystemExit(0)
+          with tempfile.TemporaryDirectory(dir=private) as workspace:
+              node = ['node','--input-type=module','-e']
+              prompt = subprocess.run(node+["""
+                import {workerPrompt} from '/opt/vernatun-announce/worker.mjs';
+                import fs from 'node:fs';
+                const [job, locked] = process.argv.slice(1).map(p=>JSON.parse(fs.readFileSync(p,'utf8')));
+                process.stdout.write(workerPrompt(job,locked));
+              """,str(job_file),str(original/'locked-copywriter.json')],capture_output=True,text=True,env=env)
+              assert prompt.returncode==0 and prompt.stdout
+              start = int(time.time()*1000)
+              run = cli('exec','--skip-git-repo-check','--ephemeral','--sandbox','workspace-write','--enable','image_generation','--json','-C',workspace,'-',input=prompt.stdout,cwd=workspace,timeout=600)
+              print('PROBE CLI exit',run.returncode,'seconds',int(time.time()-start/1000),'signals',flags(run.stdout+run.stderr))
+              inspect(run.stdout)
+              validated = subprocess.run(node+["""
+                import {parseCodexResponse,validateGeneratedPhoto} from '/opt/vernatun-announce/worker.mjs';
+                import fs from 'node:fs';
+                try {
+                  const parsed=parseCodexResponse(fs.readFileSync(0,'utf8'));
+                  const {buffer,sha256}=await validateGeneratedPhoto(parsed,process.env.CODEX_HOME,Number(process.argv[1]));
+                  const last=fs.readFileSync(process.argv[2],'utf8').trim();
+                  console.log('PROBE valid photo',buffer.readUInt32BE(16),buffer.readUInt32BE(20),'fresh',sha256!==last);
+                } catch(err) {
+                  console.log('PROBE validation failed', ['image_tool_unavailable','invalid_announcement_fields','invalid_image_path','invalid_png'].includes(err.message)?err.message:'other');
+                  process.exitCode=1;
+                }
+              """, str(start),str(private/'last-photo.sha256')],input=run.stdout,capture_output=True,text=True,env=env)
+              print(validated.stdout.strip())
+              assert run.returncode==validated.returncode==0
           PY
