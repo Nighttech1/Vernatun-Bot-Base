@@ -67,12 +67,26 @@ jobs:
           def read(file):
               return file.read_text(errors='replace') if file.is_file() and not file.is_symlink() else ''
 
+          import subprocess
+          import collections
+          print('CHECK time', dt.datetime.now(moscow).isoformat())
+          for root in [private, private/'jobs',private/'completed',queue/'results']:
+              print('CHECK',root.name,root.is_dir(),len(list(root.glob('*'))))
+          print('CHECK version', re.findall(r'\d+\.\d+\.\d+',subprocess.run(['/usr/local/bin/codex','--version'],capture_output=True,text=True).stdout))
+          for res in sorted((queue/'results').glob('*.json'),key=lambda f:f.stat().st_mtime,reverse=True)[:12]:
+              if res.is_symlink(): continue
+              job = private/'jobs'/res.stem
+              result = json.loads(read(res))
+              code = result.get('error')
+              if code not in ['image_tool_unavailable','generation_failed','generation_timeout','copywriter_unavailable']:
+                  code='ok' if result.get('ok') else 'other'
+              print('CHECK result',dt.datetime.fromtimestamp(res.stat().st_mtime,moscow).isoformat(timespec='seconds'),code,'job',job.is_dir(),'jsonl',(job/'codex.jsonl').is_file(),'locked',(job/'locked-copywriter.json').is_file())
           count = 0
           for log in sorted((private / 'jobs').glob('*/codex.jsonl'), key=lambda f:f.stat().st_mtime, reverse=True):
               when = dt.datetime.fromtimestamp(log.stat().st_mtime, moscow)
-              if when.date() < dt.date(2026, 12, 1) or count >= 8:
+              if when.date() < dt.date(2026, 11, 10) or count >= 8:
                   break
-              if not (log.parent / 'locked-copywriter.json').is_file():
+              if not (log.parent / 'locked-copywriter.json').is_file() and 'image_tool_unavailable' not in read(queue / 'results' / (log.parent.name + '.json')):
                   continue
               count += 1
               result = json.loads(read(queue / 'results' / (log.parent.name + '.json')) or '{}')
