@@ -14,19 +14,19 @@ type PosterText = Pick<AnnounceLlmJson, "title" | "subtitle" | "date" | "time" |
 // Preserve the IDs in the worker's composition history, including central-pause.
 // The middle of the photograph always belongs to the scene.
 type Align = "left" | "center" | "right";
-const layouts: Record<string, { top?: boolean; align: Align }> = {
+const layouts: Record<string, { align: Align; facts?: Align }> = {
   "left-editorial": { align: "left" },
   "bottom-cinema": { align: "center" },
-  "upper-left-open": { top: true, align: "left" },
-  "central-pause": { align: "center" },
+  "upper-left-open": { align: "left", facts: "right" },
+  "central-pause": { align: "center", facts: "left" },
   "diagonal-story": { align: "right" },
-  "lower-left-observation": { top: true, align: "right" },
+  "lower-left-observation": { align: "right", facts: "left" },
 };
 
 export function aiAnnouncePhotoHtml(photoPng: Buffer, logoPng: Buffer, background = { r: 23, g: 23, b: 23 }, fields?: PosterText, fonts = "", layoutId?: string): string {
   const layout = layoutId && Object.prototype.hasOwnProperty.call(layouts, layoutId) ? layouts[layoutId] : layouts["bottom-cinema"];
   const dateTime = fields && [fields.date, fields.time].filter(Boolean).map(escapeText).join(" · ");
-  const copy = fields ? `<main class="${layout.top ? "split" : "stack"}" style="text-align:${layout.align}">
+  const copy = fields ? `<main style="text-align:${layout.align};--detail-align:${layout.facts ?? layout.align}">
     <header><h1>${escapeText(fields.title)}</h1><p>${escapeText(fields.subtitle)}</p></header>
     <footer><p>${dateTime}</p><p>${escapeText(fields.location).replace(/(д\.)\s+(?=\d)/giu, "$1&nbsp;")}</p></footer>
   </main>` : "";
@@ -35,17 +35,14 @@ ${fonts}
 main{position:absolute;inset:0;color:#fff;font:400 52px/1.1 Glanz,'Noto Sans Armenian',sans-serif;text-shadow:0 2px 9px #0008;text-wrap:balance}
 header,footer{position:absolute;left:6%;right:6%}
 header{font-size:142px;bottom:calc(5% + var(--facts, 215px))}
-footer{bottom:5%}
+footer{bottom:5%;text-align:var(--detail-align)}
 h1,p{font:inherit;margin:0}
 h1{line-height:1.02}
 header p{margin-top:14px;font-size:52px}
 footer p+p{margin-top:8px}
 p:empty{display:none}
-.split header{bottom:auto;top:5%;right:25%;text-align:left}
-main:before,.split:after{content:"";position:absolute;inset:0;pointer-events:none}
+main:before{content:"";position:absolute;inset:0;pointer-events:none}
 main:before{background:linear-gradient(to top,rgba(9,7,6,.84),rgba(9,7,6,.57) var(--base,36%),transparent calc(var(--base,36%) + 17%))}
-.split:after{background:linear-gradient(to bottom,rgba(9,7,6,.73),rgba(9,7,6,.56) var(--cap,24%),transparent calc(var(--cap,24%) + 14%));mask-image:linear-gradient(to right,#000 75%,transparent 78%);z-index:-1}
-main{isolation:isolate}
 html,body{margin:0;width:1080px;height:1350px;overflow:hidden;background:rgb(${background.r},${background.g},${background.b})}
 .photo{position:absolute;inset:0;width:1080px;height:1350px;object-fit:contain}
 .logo{position:absolute;top:${CLUB_LOGO_LAYOUT.marginTop}px;right:${CLUB_LOGO_LAYOUT.marginRight}px;width:${CLUB_LOGO_LAYOUT.maxWidth}px;height:auto;object-fit:contain}
@@ -82,7 +79,6 @@ export async function renderAiAnnouncePhoto(photo: Buffer, fields?: PosterText, 
         await document.fonts.ready;
         const main = document.querySelector("main");
         const header = main.querySelector("header"), footer = main.querySelector("footer");
-        const split = main.classList.contains("split");
         const height = main.clientHeight;
         const fit = (panel, initial, minimum, limit) => {
           for (let size = initial; size >= minimum; size -= 2) {
@@ -94,11 +90,9 @@ export async function renderAiAnnouncePhoto(photo: Buffer, fields?: PosterText, 
         if (!fit(footer, 54, 40, height * .157)) return false;
         const facts = footer.offsetHeight ? footer.offsetHeight + 28 : 0;
         main.style.setProperty("--facts", facts + "px");
-        const available = split ? height * .25 : height * .36 - facts;
+        const available = height * .36 - facts;
         if (!fit(header, 142, 72, available)) return false;
-        if (split) main.style.setProperty("--cap", header.getBoundingClientRect().bottom + "px");
-        const first = split ? footer : header;
-        main.style.setProperty("--base", (height - first.getBoundingClientRect().top) + "px");
+        main.style.setProperty("--base", (height - header.getBoundingClientRect().top) + "px");
         return true;
       })()`);
       if (fits) html = await page.content();

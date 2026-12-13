@@ -189,15 +189,15 @@ export async function validateGeneratedPhoto(result, codexHome, startedAt) {
 const LAYOUTS = [
   { id: 'left-editorial', spec: 'Eye-level medium close-up. Place the key gesture just left of center, around y=40%. Bottom-left type.' },
   { id: 'bottom-cinema', spec: 'Cinematic close shot. A central focal point at y=38%, with foreground depth and a recognizable setting. Bottom-center type.' },
-  { id: 'upper-left-open', spec: 'Slightly elevated view into the action. Center the key interaction around y=53%. Top-left headline, bottom-left details.' },
-  { id: 'central-pause', spec: 'Intimate straight-on view. One large subject crossing the center, with the signature detail near y=40%. Bottom-center type.' },
+  { id: 'upper-left-open', spec: 'Slightly elevated view into the action. Center the key interaction around y=39%. Bottom-left headline, bottom-right details.' },
+  { id: 'central-pause', spec: 'Intimate straight-on view. One large subject crossing the center, with the signature detail near y=40%. Bottom-center headline, bottom-left details.' },
   { id: 'diagonal-story', spec: 'Follow movement diagonally THROUGH the middle. Peak action near x=52%, y=40%. Bottom-right type.' },
-  { id: 'lower-left-observation', spec: 'Close observer perspective with an overlapping foreground. Key detail near x=47%, y=55%. Top-left headline, bottom-right details.' },
+  { id: 'lower-left-observation', spec: 'Close observer perspective with an overlapping foreground. Key detail near x=47%, y=41%. Bottom-right headline, bottom-left details.' },
 ];
 
 const PHOTO_DIRECTION = `Compose a full-bleed editorial photograph that works on its own. Move the camera close. Let a single subject or connected group fill roughly half to two thirds of the frame width. The central third must contain meaningful visual information: a face, a gesture, an interaction or the defining detail of the subject. Slight asymmetry and candid movement are welcome. Show real texture, natural directional light and depth through the whole frame.
-Reject a hollow center, objects arranged around the edges, a border of props, distant tiny figures, blank tabletop, a cleared wall for type or a graphic panel. For example, show hands passing a treasured ornament between friends in mid-frame, instead of decorations around an empty table. Use this example only for a relevant topic.
-The bot adds contrast behind its type. Continue photographic detail under the future lettering. Only the crucial face, gesture or identifying feature must stay clear of it. Bottom type can cover the lower 40%. When a top-left headline is specified, it can cover the upper-left 30% of height, and details the bottom 20%. The logo sits at x=77–97%, y=2–19%. Keep key features out of that small corner. Never reserve a blank band. These camera and composition rules override any older layout advice in input data.`;
+Reject a hollow center, objects arranged around the edges, a border of props, distant tiny figures, blank tabletop, a cleared wall for type or a graphic panel.
+The bot adds contrast behind its type. Continue photographic detail under the future lettering. Only the crucial face, gesture or identifying feature must stay clear of it. The headline and facts occupy the bottom of the image, up to the lower 41%. Place eyes, key expressions and crucial action above y=56%, with the rest of the subject extending naturally below the text. The logo sits at x=77–97%, y=2–19%. Keep key features out of that small corner. Never reserve a blank band. These camera and composition rules override any older layout advice in input data.`;
 
 export function chooseLayout(id, history = []) {
   const recent = new Set(history.slice(-3).map(item => item.layoutId));

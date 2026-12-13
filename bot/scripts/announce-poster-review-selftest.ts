@@ -95,7 +95,8 @@ try {
     console.log("TYPE", layout, size("header"), size("footer"));
     assert.ok(size("header") >= 94 && size("header") > 1.8 * size("footer"));
     assert.ok(size("footer") >= 40);
-    assert.ok(proof.html.includes('class="split"') || proof.html.includes('class="stack"'));
+    const shadedHeight = Number(proof.html.match(/--base: ([0-9.]+)px/)?.[1]);
+    assert.ok(shadedHeight > 0 && shadedHeight <= 555, "Type must stay below the main action");
     assert.ok(proof.html.includes("Новогодние истории"));
   }
   assert.equal((await renderAiAnnouncePhoto(white, { ...fields, title: "Ш".repeat(160) })).ok, false, "Never shrink a broken heading to microprint");
