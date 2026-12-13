@@ -35,7 +35,7 @@ assert.throws(() => validateJob({ ...reviewJob, sourceJobId: reviewId }));
 assert.throws(() => validateJob({ ...reviewJob, logo: { ...reviewJob.logo, variant: 'red' } }));
 assert.throws(() => validateJob({ ...reviewJob, logo: { ...reviewJob.logo, wordmarkBounds: { left: 0, top: 0, width: 200, height: 50 } } }));
 assert.throws(() => validateJob({ ...reviewJob, logo: { ...reviewJob.logo, bounds: { left: 840.5, top: 36, width: 200, height: 200 } } }));
-const checks = { headline_present: true, meeting_facts_correct: true, text_legible: true, frame_complete: true, logo_position_correct: true, wordmark_contrast_good: true, no_overlap: true, scene_reads_clearly: true };
+const checks = { headline_present: true, meeting_facts_correct: true, text_legible: true, frame_complete: true, logo_position_correct: true, wordmark_contrast_good: true, no_overlap: true, scene_reads_clearly: true, subject_prominent: true, center_engaged: true, headline_hierarchy: true };
 const reviewFinal = { status: 'reviewed', verdict: 'approve', remarks: [], checks };
 const reviewEvents = value => JSON.stringify({ type: 'thread.started', thread_id: reviewId }) + '\n' + JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(value) } });
 assert.deepEqual(parseDirectorResponse(reviewEvents(reviewFinal)), { verdict: 'approve', remarks: [] });
@@ -51,6 +51,25 @@ assert.equal((reviewPrompt.match(/<\/review-data>/g) ?? []).length, 1);
 assert.ok(reviewPrompt.includes('\\u003c/review-data\\u003e'));
 assert.ok(reviewPrompt.includes('Do NOT require the full caption'));
 assert.ok(reviewPrompt.includes('Do not generate/edit an image'));
+for (const key of ['subject_prominent', 'center_engaged', 'headline_hierarchy']) {
+  assert.ok(reviewPrompt.includes(key));
+  const failed = parseDirectorResponse(reviewEvents({ ...reviewFinal, checks: { ...checks, [key]: false } }));
+  assert.equal(failed.verdict, 'remarks');
+  assert.ok(failed.remarks[0].length > 15);
+  assert.throws(() => parseDirectorResponse(reviewEvents({ ...reviewFinal, checks: { ...checks, [key]: undefined } })));
+}
+const layouts = new Map();
+for (let i = 0; i < 100; i++) {
+  const layout = chooseLayout(String(i));
+  layouts.set(layout.id, layout);
+}
+assert.equal(layouts.size, 6);
+for (const layout of layouts.values()) {
+  for (const direction of [copywriterPrompt(job, layout), workerPrompt(job, { layout })]) {
+    assert.ok(direction.includes('central third') && direction.includes(layout.spec));
+    assert.doesNotMatch(direction, /quiet center for lettering|Leave low-detail negative space/);
+  }
+}
 const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vernatun-worker-proof-'));
 try {
   const layout = chooseLayout(id);

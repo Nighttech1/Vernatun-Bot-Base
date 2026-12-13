@@ -8,7 +8,7 @@ The copywriter writes for existing channel members. It opens with an observation
 
 The copywriter separately plans `visual.scene`, `visual.topicConnection` and `visual.camera`. Those describe concrete topic-specific action/objects, explain the connection to the topic, and set framing/light/perspective. Recent scenes are context for the model; an exact repeated scene is rejected. Semantic freshness still depends on the model and should be assessed from actual outputs, not inferred from a different hash.
 
-Six explicitly different compositions specify headline/info positions and scene arrangement. Selection excludes the last three successful layout IDs. The top-right reserve stays fixed for the original colored emblem and independently contrasted black/white wordmark. The result is an AI-designed poster, not an HTML text template with a swapped background.
+Six camera briefs vary framing, angle and subject placement. Selection excludes the last three successful layout IDs. Keep existing IDs for history compatibility. The central-pause ID now means a close central subject. Frame a recognizable subject at roughly half to two thirds of the width with a meaningful action through the middle. Leave texture under the future lettering. The renderer adds local contrast, a large heading, practical details and the original logo. Keep the decisive gesture and faces clear of those layers. See the [review checklist and references](ANNOUNCE-ART-DIRECTOR.md).
 
 ## Protocol and failure behavior
 

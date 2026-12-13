@@ -57,8 +57,13 @@ const root = await fs.mkdtemp(path.join(os.tmpdir(), "vernatun-director-"));
 const previousProvider = process.env.ANNOUNCE_IMAGE_PROVIDER;
 const previousQueue = process.env.VERNATUN_ANNOUNCE_QUEUE_DIR;
 const fields = { post_text: "Обсуждаем Ереван.", title: "Ереван", subtitle: "Говорим вместе", date: "8 ноября", time: "19:00", location: "Клуб", footer: "" };
+async function heartbeat() {
+  const temp = path.join(root, "heartbeat.tmp");
+  await fs.writeFile(temp, JSON.stringify({ version: 1, ready: true, updatedAt: Date.now() }));
+  await fs.rename(temp, path.join(root, "worker-status.json"));
+}
 async function nextJob(kind: string) {
-  await fs.writeFile(path.join(root, "worker-status.json"), JSON.stringify({ version: 1, ready: true, updatedAt: Date.now() }));
+  await heartbeat();
   for (let i = 0; i < 200; i++) {
     for (const name of await fs.readdir(path.join(root, "queue"))) {
       if (!name.endsWith(".json")) continue;
@@ -75,13 +80,27 @@ async function respondReview(job: { id: string; sourceJobId: string }, verdict: 
 }
 try {
   for (const name of ["queue", "results"]) await fs.mkdir(path.join(root, name));
-  await fs.writeFile(path.join(root, "worker-status.json"), JSON.stringify({ version: 1, ready: true, updatedAt: Date.now() }));
+  await heartbeat();
   const rendered = await renderAiAnnouncePhoto(white, fields);
   assert.equal(rendered.ok, true);
   if (!rendered.ok) throw new Error(rendered.error);
   assert.ok(rendered.html.includes("data:font/otf;base64,") && rendered.html.includes(fields.title));
   assert.equal(rendered.logo.variant, "black");
   const sourceId = "12345678-1234-4234-9234-123456789abc";
+  const layouts = ["left-editorial", "bottom-cinema", "upper-left-open", "central-pause", "diagonal-story", "lower-left-observation"];
+  for (const layout of layouts) {
+    const proof = await renderAiAnnouncePhoto(white, { ...fields, title: "Новогодние истории", subtitle: "", date: "15.12.26", time: "20:00", location: "Циферблат, 1-я Тверская-Ямская улица, 16/23с1" }, layout);
+    if (!proof.ok) throw new Error(proof.error);
+    const size = (tag: string) => Number(proof.html.match(new RegExp("<" + tag + '[^>]*font-size: ([0-9]+)px'))?.[1]);
+    console.log("TYPE", layout, size("header"), size("footer"));
+    assert.ok(size("header") >= 94 && size("header") > 1.8 * size("footer"));
+    assert.ok(size("footer") >= 40);
+    const shadedHeight = Number(proof.html.match(/--base: ([0-9.]+)px/)?.[1]);
+    assert.ok(shadedHeight > 0 && shadedHeight <= 555, "Type must stay below the main action");
+    assert.ok(proof.html.includes("Новогодние истории"));
+  }
+  assert.equal((await renderAiAnnouncePhoto(white, { ...fields, title: "Ш".repeat(160) })).ok, false, "Never shrink a broken heading to microprint");
+  await heartbeat();
   const first = reviewSubscriptionAnnouncePoster(sourceId, rendered.png, fields, rendered.logo, { queueRoot: root, timeoutMs: 1000, pollMs: 5 });
   const reviewJob = await nextJob("art-director-review");
   assert.ok(await fs.stat(path.join(root, "results", reviewJob.photoFile)), "Image exists before the job is visible");
