@@ -1,4 +1,4 @@
-name: Verify private announcement image generation
+name: Verify the announcement CLI login procedure
 on:
   push:
     branches: [codex/announce-image-check-20261213]
@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 13
     steps:
-      - name: Check the failed job with the same worker, without publishing
+      - name: Check CLI help and service paths without changing authentication
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
@@ -100,36 +100,8 @@ jobs:
           print('DIAG service routing', len(env)>4,'uses env file','EnvironmentFile=' in service)
           signals.update({'region':r'unsupported_country|country, region|unsupported.region','denied':r'403|forbidden','login':r'401|unauthorized','proxy':r'proxy','transport':r'stream disconnected|websocket','model':r'model.*not supported','refresh':r'refresh.token','capability':r'does not support|not supported','limit_other':r'exhausted|try again later','generation_error':r'image_generation_failed|image_generation_error|image_generation_user_error|imagegen.*failed','safety':r'safety|policy|refused|blocked','external':r'upstream|downstream|temporarily','tool':r'image_generation|imagegen'})
           import sqlite3
-          import selectors
-          import sys
-          def show_plan(plan):
-              print('DIAG plan',plan if plan in ('free','go','plus','pro','team','business','enterprise','edu','prolite','proLite') else 'unknown')
-          with tempfile.TemporaryDirectory(dir=private) as workspace:
-              proc = subprocess.Popen([str(codex),'app-server'],env=env,cwd=workspace,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
-              def request(method,params,seq):
-                  msg = {'method':method,'params':params}
-                  if seq: msg['id']=seq
-                  proc.stdin.write(json.dumps(msg)+'\n')
-                  proc.stdin.flush()
-                  if seq:
-                      for line in proc.stdout:
-                          result = json.loads(line)
-                          if result.get('id')==seq:
-                              return result.get('result',{})
-                  return {}
-              try:
-                  request('initialize',{'clientInfo':{'name':'vernatun-check','title':'Vernatun','version':'1.0.0'}},1)
-                  request('initialized',{},None)
-                  account=request('account/read',{'refreshToken':False},2).get('account') or {}
-                  show_plan(account.get('planType'))
-                  limits=request('account/rateLimits/read',{},3)
-                  detail=limits.get('rateLimits',{})
-                  show_plan(detail.get('planType'))
-                  for tier in ['primary','secondary']:
-                      window=detail.get(tier) or {}
-                      print('DIAG exhausted',tier,window.get('usedPercent',-1)>=100,'known','usedPercent' in window)
-                  print('DIAG image quota reported',any('image' in key for key in (limits.get('rateLimitsByLimitId') or {})))
-              finally:
-                  proc.terminate()
-                  proc.wait(timeout=10)
+          print('DIAG service CLI',str(codex),'CODEX_HOME',str(home),'default home',home==Path.home()/'.codex')
+          print('DIAG device login supported','--device-auth' in cli('login','--help').stdout)
+          print('DIAG existing login helpers',[p.name for root in [Path('/usr/local/bin'),Path('/opt/vernatun-announce')] for p in root.glob('*') if re.fullmatch('[a-z0-9-]*(?:vernatun|codex)[a-z0-9-]*(?:login|auth)[a-z0-9-]*(?:.sh)?',p.name)])
+          print('DIAG route env names',sorted(env.keys()))
           PY
