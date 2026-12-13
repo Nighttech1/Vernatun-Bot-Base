@@ -1,4 +1,4 @@
-name: Check announcement image results
+name: Verify private announcement image generation
 on:
   push:
     branches: [codex/announce-image-check-20261213]
@@ -11,9 +11,9 @@ concurrency:
 jobs:
   preflight:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 13
     steps:
-      - name: Classify recent announcement failures without logging content
+      - name: Check the failed job with the same worker, without publishing
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
@@ -68,7 +68,6 @@ jobs:
               return file.read_text(errors='replace') if file.is_file() and not file.is_symlink() else ''
 
           import subprocess
-          import subprocess
           service = subprocess.check_output(['systemctl', 'cat','vernatun-announce.service'],text=True)
           def setting(name, default):
               matches = re.findall(r'\b'+name+r'=(/[a-zA-Z0-9_./-]+)',service)
@@ -78,55 +77,67 @@ jobs:
           print('CHECK service', 'customRoot', 'VERNATUN_ANNOUNCE_PRIVATE_DIR=' in service, 'customCLI', 'VERNATUN_CODEX_BIN=' in service, 'envfile', 'EnvironmentFile=' in service)
           if codex.is_file():
               print('CHECK version', re.findall(r'\d+\.\d+\.\d+',subprocess.run([str(codex),'--version'],capture_output=True,text=True).stdout))
-          print('CHECK job roots', [str(p) for p in (queue/'private',Path.home()/'private',Path.home(),Path('/var/lib/vernatun-announce-worker')) if (p/'jobs').is_dir()])
-          print('CHECK time', dt.datetime.now(moscow).isoformat())
-          for root in [private, private/'jobs',private/'completed',queue/'results']:
-              print('CHECK',root.name,root.is_dir(),len(list(root.glob('*'))))
-
-          for res in sorted((queue/'results').glob('*.json'),key=lambda f:f.stat().st_mtime,reverse=True)[:12]:
-              if res.is_symlink(): continue
-              job = private/'jobs'/res.stem
-              result = json.loads(read(res))
-              code = result.get('error')
-              if code not in ['image_tool_unavailable','generation_failed','generation_timeout','copywriter_unavailable']:
-                  code='ok' if result.get('ok') else 'other'
-              print('CHECK result',dt.datetime.fromtimestamp(res.stat().st_mtime,moscow).isoformat(timespec='seconds'),code,'job',job.is_dir(),'jsonl',(job/'codex.jsonl').is_file(),'locked',(job/'locked-copywriter.json').is_file())
-          count = 0
-          for log in sorted((private / 'jobs').glob('*/codex.jsonl'), key=lambda f:f.stat().st_mtime, reverse=True):
-              when = dt.datetime.fromtimestamp(log.stat().st_mtime, moscow)
-              if when.date() < dt.date(2026, 11, 10) or count >= 8:
-                  break
-              if not (log.parent / 'locked-copywriter.json').is_file() and 'image_tool_unavailable' not in read(queue / 'results' / (log.parent.name + '.json')):
-                  continue
-              count += 1
-              result = json.loads(read(queue / 'results' / (log.parent.name + '.json')) or '{}')
-              outcome = 'ok' if result.get('ok') else result.get('error')
-              if outcome not in ('ok','image_tool_unavailable','generation_failed','generation_timeout'):
-                  outcome = 'other'
-              summary = []
-              final = {}
-              for line in read(log).splitlines():
-                  try:
-                      event = json.loads(line)
-                  except ValueError:
-                      continue
-                  item = event.get('item', {})
-                  kind = item.get('type') or event.get('type')
-                  if kind not in ('thread.started','turn.started','turn.completed','turn.failed','agent_message','image_generation','image_generation_call','error','command_execution','reasoning'):
-                      kind = 'other'
-                  if kind == 'agent_message':
-                      try:
-                          data = json.loads(re.sub(r'^\x60{3}(?:json)?\s*|\s*\x60{3}$','',item.get('text','').strip()))
-                          if isinstance(data, dict):
-                              final = data
-                      except ValueError:
-                          kind = 'text'
-                  summary.append(kind)
-              detail = final.get('status')
-              if detail not in ('generated','unsupported'):
-                  detail = 'missing_or_invalid'
-              diagnostics = (read(log) + '\n' + read(log.parent / 'codex.stderr.log')).lower()
-              flags = [key for key, pattern in signals.items() if re.search(pattern, diagnostics)]
-              print('CHECK', when.isoformat(timespec='seconds'), outcome, detail, 'builtIn',final.get('built_in_tool') is True,'path',isinstance(final.get('file_path'),str), 'events',summary[:25], 'signals',flags)
-          print('CHECK total',count)
+          import os
+          import tempfile
+          import time
+          assert hashlib.sha1(b'blob %d\0' % len(worker) + worker).hexdigest() == '90ab8f15d5490a0091425065ee7bf545d8588a63'
+          home = setting('CODEX_HOME', Path.home()/'.codex')
+          env = dict(HOME=str(Path.home()), CODEX_HOME=str(home), PATH=os.environ['PATH'], LANG='C.UTF-8')
+          def cli(*args,**kw):
+              return subprocess.run([str(codex), *args],env=env,capture_output=True,text=True,**kw)
+          assert 'logged in using chatgpt' in (lambda r:r.stdout+r.stderr)(cli('login','status')).lower()
+          def flags(text):
+              return [key for key, pattern in signals.items() if re.search(pattern, text.lower())]
+          signals.update({'unavailable':r'unavailable|not available|недоступ','no_tool':r'no .*image.*tool|not enabled|not exposed|нет инструмент','limits':r'limit|лимит|capacity|credits','retry':r'try again|retry|повтор','refusal':r'blocked|refus|declin|reject|unable to generate','generating':r'generating|создаю|генерирую'})
+          def inspect(text):
+              for line in text.splitlines():
+                  event = json.loads(line)
+                  if event.get('type') == 'thread.started':
+                      thread = event.get('thread_id','')
+                      if re.fullmatch('[a-f0-9-]{36}',thread):
+                          print('PROBE native PNGs',len(list((home/'generated_images'/thread).glob('*.png'))))
+                  item = event.get('item',{})
+                  if item.get('type') == 'agent_message':
+                      print('PROBE message categories',flags(item.get('text','')))
+                  if event.get('type') == 'turn.completed':
+                      print('PROBE duration tokens',int(event.get('usage',{}).get('output_tokens',0)))
+          target = [p for p in (queue/'results').glob('*.json') if dt.datetime.fromtimestamp(p.stat().st_mtime,moscow).strftime('%Y%m%d%H%M%S')=='20261213213341' and json.loads(read(p)).get('error')=='image_tool_unavailable']
+          assert len(target) == 1
+          job_id = target[0].stem
+          original = private/'jobs'/job_id
+          job_file = private/'completed'/(job_id+'.json')
+          assert 'новогодние истории' in json.loads(read(job_file))['brief'].lower()
+          inspect(read(original/'codex.jsonl'))
+          print('PROBE image flag',re.findall('image_generation\\s+\\w+\\s+(?:true|false)',cli('--enable','image_generation','features','list').stdout))
+          print('PROBE CLI date',dt.datetime.fromtimestamp(codex.stat().st_mtime,moscow).date())
+          print('PROBE model',re.findall(r'^model\s*=\s*"(gpt-[0-9.a-z-]+)"',read(home/'config.toml'),re.M))
+          assert status['ready'] and not status['busy'] and abs(time.time()-status['updatedAt']/1000)<45
+          with tempfile.TemporaryDirectory(dir=private) as workspace:
+              node = ['node','--input-type=module','-e']
+              prompt = subprocess.run(node+["""
+                import {workerPrompt} from '/opt/vernatun-announce/worker.mjs';
+                import fs from 'node:fs';
+                const [job, locked] = process.argv.slice(1).map(p=>JSON.parse(fs.readFileSync(p,'utf8')));
+                process.stdout.write(workerPrompt(job,locked));
+              """,str(job_file),str(original/'locked-copywriter.json')],capture_output=True,text=True,env=env)
+              assert prompt.returncode==0 and prompt.stdout
+              start = int(time.time()*1000)
+              run = cli('exec','--skip-git-repo-check','--ephemeral','--sandbox','workspace-write','--enable','image_generation','--json','-C',workspace,'-',input=prompt.stdout,cwd=workspace,timeout=600)
+              print('PROBE CLI exit',run.returncode,'seconds',int(time.time()-start/1000),'signals',flags(run.stdout+run.stderr))
+              inspect(run.stdout)
+              validated = subprocess.run(node+["""
+                import {parseCodexResponse,validateGeneratedPhoto} from '/opt/vernatun-announce/worker.mjs';
+                import fs from 'node:fs';
+                try {
+                  const parsed=parseCodexResponse(fs.readFileSync(0,'utf8'));
+                  const {buffer,sha256}=await validateGeneratedPhoto(parsed,process.env.CODEX_HOME,Number(process.argv[1]));
+                  const last=fs.readFileSync(process.argv[2],'utf8').trim();
+                  console.log('PROBE valid photo',buffer.readUInt32BE(16),buffer.readUInt32BE(20),'fresh',sha256!==last);
+                } catch(err) {
+                  console.log('PROBE validation failed', ['image_tool_unavailable','invalid_announcement_fields','invalid_image_path','invalid_png'].includes(err.message)?err.message:'other');
+                  process.exitCode=1;
+                }
+              """, str(start),str(private/'last-photo.sha256')],input=run.stdout,capture_output=True,text=True,env=env)
+              print(validated.stdout.strip())
+              assert run.returncode==validated.returncode==0
           PY
