@@ -139,9 +139,13 @@ jobs:
           print('DIAG model cache age',int((time.time()-(home/'models_cache.json').stat().st_mtime)/3600) if (home/'models_cache.json').is_file() else None)
           print('DIAG status', 'features', [v for v in cli('--enable','image_generation','features','list').stdout.splitlines() if v.startswith('image_generation')])
           assert len(env)>4 and status['ready'] and not status['busy']
-          with tempfile.TemporaryDirectory(dir=private) as workspace:
+          for model in ['gpt-5.6-terra','gpt-5.6-luna']:
+              print('DIAG testing',model)
+              tempdir = tempfile.TemporaryDirectory(dir=private)
+              workspace = tempdir.name
               prompt = """Report tool availability only. No generation, commands, file access, APIs, or tool calls. Is there a direct callable built-in native image_generation tool for creating images in this exact turn? A skill or CLI is not a tool. Reply ONLY as JSON {"image_generation":true,"image_gen":false,"view_image":true,"other_image_creation_tool":false}, setting each boolean according to the actual callable tool list."""
-              run=cli('exec','--skip-git-repo-check','--ephemeral','--sandbox','workspace-write','--enable','image_generation','-C',workspace,'-',input=prompt,cwd=workspace,timeout=75)
+              run=cli('exec','-m',model,'--skip-git-repo-check','--ephemeral','--sandbox','workspace-write','--enable','image_generation','-C',workspace,'-',input=prompt,cwd=workspace,timeout=75)
               print('DIAG default model',re.findall(r'(?m)^model:\s*(gpt-[a-z0-9.-]+)',run.stderr))
-              print('DIAG capabilities',re.findall(r'"(image_generation|image_gen|view_image|other_image_creation_tool)"\s*:\s*(true|false)',run.stdout),'exit',run.returncode)
+              print('DIAG capabilities',re.findall(r'"(image_generation|image_gen|view_image|other_image_creation_tool)"\s*:\s*(true|false)',run.stdout),'exit',run.returncode,flags(run.stderr))
+              tempdir.cleanup()
           PY
