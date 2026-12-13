@@ -23,7 +23,7 @@ jobs:
           npx playwright install chromium --only-shell
           node --import tsx scripts/announce-poster-review-selftest.ts
           node --import tsx scripts/announce-subscription-selftest.ts
-      - name: Inspect corrected title placement on the same private frame
+      - name: Update only renderer and worker while idle with rollback
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
@@ -45,106 +45,97 @@ jobs:
           unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
           opts=(-p 22 -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
           remote="$SSH_USER@$SSH_HOST"
-          cd bot
-          cat >"$ssh_dir/verify.py" <<'PY'
-          import datetime as dt
+          rev=5c39bb83d6bb82336f237f92be1373772752b273
+          mkdir -p "$ssh_dir/patch"
+          (
+            cd bot
+            for p in src/modules/preflightPoster/renderAiAnnouncePhoto.ts dist/modules/preflightPoster/renderAiAnnouncePhoto.{js,js.map,d.ts,d.ts.map} scripts/{announce-subscription-worker.mjs,announce-worker-selftest.mjs,announce-poster-review-selftest.ts,ANNOUNCE-ART-DIRECTOR.md,ANNOUNCE-SUBSCRIPTION-WORKER.md,ANNOUNCE-COPYWRITER.md}; do
+              install -Dm644 "$p" "$ssh_dir/patch/$p"
+            done
+          )
+          (cd "$ssh_dir" && find patch -type f -print0 | xargs -0 sha256sum >checksums && tar czf patch.tgz patch checksums)
+          archive="/home/Infinity/poster-$rev.tgz"
+          ssh -T "${opts[@]}" "$remote" "set -Ce; umask 077; cat > '$archive'" < "$ssh_dir/patch.tgz"
+          trap 'ssh -T "${opts[@]}" "$remote" "rm -f -- $archive" || true; rm -rf "$ssh_dir"' EXIT
+          ssh -T "${opts[@]}" "$remote" "sudo -n bash -s -- $rev" <<'VPS'
+          set -Eeuo pipefail
+          umask 077
+          rev=$1
+          [[ "$rev" =~ ^[a-f0-9]{40}$ ]]
+          exec 9>/var/lock/vernatun-bot-deploy.lock
+          flock -w 45 9
+          live=/opt/vernatun-bot/bot
+          worker=/opt/vernatun-announce/worker.mjs
+          stage=$(mktemp -d /opt/.vernatun-proof-XXXXXXXX)
+          trap 'rm -rf -- "$stage"' EXIT
+          tar xzf "/home/Infinity/poster-$rev.tgz" --no-same-owner -C "$stage"
+          cd "$stage"
+          sha256sum --quiet -c checksums
+          cd "$live"
+          test -f .deployed-revision
+          systemctl is-active --quiet vernatun-bot
+          systemctl is-active --quiet vernatun-announce
+          python3 - <<'PY'
+          from pathlib import Path
           import hashlib
-          import json
-          from pathlib import Path
-          import re
-
-          # Report only fixed categories, times and counts, never generated text or paths.
-          private = Path('/var/lib/vernatun-announce-private')
-          queue = Path('/var/lib/vernatun-announce')
-          moscow = dt.timezone(dt.timedelta(hours=3))
-          status = json.loads((queue / 'worker-status.json').read_text())
-          worker = Path('/opt/vernatun-announce/worker.mjs').read_bytes()
-          import subprocess
-          service = subprocess.check_output(['systemctl', 'cat','vernatun-announce.service'],text=True)
-          def setting(name, default):
-              matches = re.findall(r'\b'+name+r'=(/[a-zA-Z0-9_./-]+)',service)
-              return Path(matches[-1]) if matches else Path(default)
-          private = setting('VERNATUN_ANNOUNCE_PRIVATE_DIR',private)
-          codex = setting('VERNATUN_CODEX_BIN','/usr/local/bin/codex')
-          import os
-          import tempfile
-          import time
-          assert hashlib.sha1(b'blob %d\0' % len(worker) + worker).hexdigest() == '90ab8f15d5490a0091425065ee7bf545d8588a63'
-          home = setting('CODEX_HOME', Path.home()/'.codex')
-          env = dict(HOME=str(Path.home()), CODEX_HOME=str(home), PATH=os.environ['PATH'], LANG='C.UTF-8')
-          def cli(*args,**kw):
-              return subprocess.run([str(codex), *args],env=env,capture_output=True,text=True,**kw)
-          assert 'logged in using chatgpt' in (lambda r:r.stdout+r.stderr)(cli('login','status')).lower()
-          # Replicate only the worker's routing settings, never log any values.
-          import shlex
-          for line in service.splitlines():
-              if line.startswith('Environment='):
-                  for assignment in shlex.split(line.split('=',1)[1]):
-                      key, _, value = assignment.partition('=')
-                      if key in {'HTTPS_PROXY','HTTP_PROXY','ALL_PROXY','NO_PROXY','https_proxy','http_proxy','all_proxy','no_proxy','SSL_CERT_FILE','SSL_CERT_DIR'}:
-                          env[key] = value
-          import sys, base64
-          assert status['ready'] and not status['busy'] and abs(time.time()-status['updatedAt']/1000)<45
-          assert len(env)>4
-          with tempfile.TemporaryDirectory(dir=private) as folder:
-              root=Path(folder)
-              (root/'worker.mjs').write_text(source)
-              if review is None:
-                  lower=dt.datetime.fromisoformat("2026-12-13T21:28:34+00:00").timestamp()
-                  upper=dt.datetime.fromisoformat("2026-12-13T21:30:14+00:00").timestamp()
-                  files=[f for f in (home/'generated_images').glob('*/exec-*.png') if lower<=f.stat().st_mtime<=upper and f.is_file() and f.resolve()==f and f.stat().st_size<15000000]
-                  assert len(files)==1, len(files)
-                  print(json.dumps({'layout':'upper-left-open','fields':{'title':'Новогодние истории','subtitle':'','date':'15.12.26','time':'20:00','location':'Циферблат, 1-я Тверская-Ямская улица, 16/23с1'},'png':base64.b64encode(files[0].read_bytes()).decode()}))
-                  sys.exit(0)
-              if review is not None:
-                  image=base64.b64decode(review.pop('png'),validate=True)
-                  assert image[:8]==b'\x89PNG\r\n\x1a\n' and len(image)<15000000
-                  (root/'final.png').write_bytes(image)
-              script=r"""
-              import {generateWithCopywriter,parseCodexResponse,validateGeneratedPhoto,directorPrompt,parseDirectorResponse} from './worker.mjs';
-              import {randomUUID} from 'node:crypto';
-              import {spawnSync} from 'node:child_process';
-              import fs from 'node:fs';
-              const bin=process.argv[1],cwd=process.cwd(),review=JSON.parse(fs.readFileSync(0,'utf8'));
-              if (review) {
-                const proc=spawnSync(bin,['exec','--skip-git-repo-check','--ephemeral','--sandbox','read-only','--disable','image_generation','--json','-c','model_reasoning_effort="low"','--image',cwd+'/final.png','-C',cwd,'-'],{input:directorPrompt(review),timeout:45000,encoding:'utf8'});
-                const verdict=parseDirectorResponse(proc.stdout);
-                console.log(JSON.stringify({...verdict,checks:JSON.parse(proc.stdout.split('\n').filter(Boolean).map(l=>JSON.parse(l)).filter(e=>e.type==='item.completed'&&e.item?.type==='agent_message').at(-1).item.text).checks}));
-              }
-              """
-              proc=subprocess.run(['node','--input-type=module','-e',script,str(codex)],input=json.dumps(review),env=env,capture_output=True,cwd=root,text=True,timeout=610)
-              if proc.returncode:
-                  errors=['copywriter_unavailable','image_tool_unavailable','invalid_announcement_fields','director_unavailable','invalid_png','invalid_image_path','generation_timeout','copywriter_timeout']
-                  sys.exit('PROBE failed '+str([e for e in errors if e in proc.stderr]))
-              print(proc.stdout.strip())
+          for p,sha in {"scripts/announce-poster-review-selftest.ts":"467d2805abc8dc05aed42f8611d7643b6c5bcc07","scripts/announce-subscription-worker.mjs":"90ab8f15d5490a0091425065ee7bf545d8588a63","scripts/announce-worker-selftest.mjs":"f743118b20e6bcc6658c6a7d35ac0df9f7bd7eea","src/modules/preflightPoster/renderAiAnnouncePhoto.ts":"e884fbc9d867ad6f063042fa78d430a6754ce822","/opt/vernatun-announce/worker.mjs":"90ab8f15d5490a0091425065ee7bf545d8588a63"}.items():
+              file=Path(p)
+              if not file.is_file() and 'selftest' in p: continue
+              assert file.is_file() and not file.is_symlink(),p
+              data=file.read_bytes()
+              assert hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()==sha,p
+          print('CHECK matched deployed sources')
           PY
-          run_as_worker() {
-            python3 - "$ssh_dir/verify.py" "$1" <<'PY' | ssh -T "${opts[@]}" "$remote" 'sudo -n -Hu vernatun-announce /usr/bin/python3 -'
-          import json,sys
-          from pathlib import Path
-          print("source="+repr(Path("scripts/announce-subscription-worker.mjs").read_text()))
-          print("review="+repr(json.loads(Path(sys.argv[2]).read_text()) if sys.argv[2]!='new' else None))
-          print(Path(sys.argv[1]).read_text())
-          PY
+          idle() {
+           node - <<'NODE'
+          const fs=require("fs"),root="/var/lib/vernatun-announce";
+          const s=JSON.parse(fs.readFileSync(root+"/worker-status.json"));
+          if(s.busy || !s.ready || Math.abs(Date.now()-s.updatedAt)>45000 || ["queue","running"].some(k=>fs.readdirSync(root+"/"+k).some(n=>n.endsWith(".json"))))process.exit(1);
+          NODE
           }
-          run_as_worker new >"$ssh_dir/generated.json"
-          node --input-type=module - "$ssh_dir" <<'JS'
-          import fs from 'node:fs';
-          import sharp from 'sharp';
-          import {renderAiAnnouncePhoto} from './dist/modules/preflightPoster/renderAiAnnouncePhoto.js';
-          const dir=process.argv[2];
-          const {layout,fields,png}=JSON.parse(fs.readFileSync(dir+'/generated.json','utf8'));
-          const result=await renderAiAnnouncePhoto(Buffer.from(png,'base64'),fields,process.env.MODE||layout);
-          if(!result.ok)throw Error(result.error);
-          const {width,height}=await sharp(result.png).metadata();
-          console.log("PROBE real final poster",layout,width,height,result.html.match(/<(?:header|footer) [^>]*>/g));
-          fs.writeFileSync(dir+'/proof.json',JSON.stringify({fields,logo:result.logo,png:result.png.toString('base64')}));
-          JS
-          run_as_worker "$ssh_dir/proof.json" >"$ssh_dir/verdict.json"
-          node - "$ssh_dir/verdict.json" <<'JS'
-          const r=require(process.argv[2]);
-          console.log("REVIEW",r.verdict,r.remarks.length,Object.keys(r.checks).filter(k=>!r.checks[k]).join(','));
-          const words=['логотип','центр','заголов','светл','темн','контраст','букв','дат','адрес','лиц','глаз','голов','пуст','мелк','кадр','перекры','край','текст','цвет','компози','фон','объект','рук','увелич','сдвин','затемн','верх','низ','нижн','лев','прав'];
-          console.log("REVIEW feedback categories",words.filter(w=>r.remarks.join(' ').toLowerCase().includes(w)).join(','));
-          if(r.verdict!=='approve')process.exit(1);
-          JS
+          for i in {1..90}; do if idle; then break; fi; sleep 5; done
+          idle
+          backup=$(mktemp -d /var/backups/vernatun-poster-XXXXXXXX)
+          cp -a "$worker" "$backup/worker.mjs"
+          mkdir "$backup/files"
+          (cd "$stage/patch" && find . -type f) >"$backup/manifest"
+          while IFS= read -r p; do if test -e "$p"; then cp -a --parents "$p" "$backup/files"; fi; done <"$backup/manifest"
+          cp -a .deployed-revision "$backup/revision"
+          rollback() {
+            rc=$?; trap - ERR; set +e
+            systemctl stop vernatun-bot
+            systemctl stop vernatun-announce
+            while IFS= read -r p; do if test -f "$backup/files/$p"; then cp -a "$backup/files/$p" "$p"; else rm -f -- "$p"; fi; done <"$backup/manifest"
+            cp -a "$backup/worker.mjs" "$worker"
+            cp -a "$backup/revision" .deployed-revision
+            systemctl start vernatun-announce vernatun-bot
+            echo "ROLLBACK attempted"; exit "$rc"
+          }
+          systemctl stop vernatun-bot
+          if ! idle; then systemctl start vernatun-bot; exit 1; fi
+          trap rollback ERR
+          systemctl stop vernatun-announce
+          while IFS= read -r p; do install -m644 "$stage/patch/$p" "$p"; done <"$backup/manifest"
+          install -m644 "$stage/patch/scripts/announce-subscription-worker.mjs" "$worker"
+          cmp "$worker" scripts/announce-subscription-worker.mjs
+          node --check "$worker"
+          node --check dist/modules/preflightPoster/renderAiAnnouncePhoto.js
+          printf '%s\n' "$rev" > .deployed-revision
+          now=$(date +%s)
+          systemctl start vernatun-announce
+          for i in {1..30}; do
+            if node -e 'const s=require("/var/lib/vernatun-announce/worker-status.json");process.exit(s.ready&&s.updatedAt>=1000*Number(process.argv[1])?0:1)' "$now"; then break; fi
+            sleep 1
+          done
+          node -e 'const s=require("/var/lib/vernatun-announce/worker-status.json");process.exit(s.ready&&s.updatedAt>=1000*Number(process.argv[1])?0:1)' "$now"
+          systemctl start vernatun-bot
+          pid=$(systemctl show vernatun-bot -p MainPID --value)
+          sleep 12
+          systemctl is-active --quiet vernatun-bot
+          systemctl is-active --quiet vernatun-announce
+          test "$pid" = "$(systemctl show vernatun-bot -p MainPID --value)"
+          while IFS= read -r p; do cmp "$stage/patch/$p" "$p"; done <"$backup/manifest"
+          trap - ERR
+          echo "DEPLOY OK $rev"
+
+          VPS
