@@ -1,0 +1,108 @@
+name: Check announcement image results
+on:
+  push:
+    branches: [codex/announce-image-check-20261213]
+    paths: [.github/workflows/announce-image-check.yml]
+permissions:
+  contents: read
+concurrency:
+  group: vernatun-vps-preflight
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Classify recent announcement failures without logging content
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
+          SSH_USER: ${{ vars.VERNATUN_SSH_USER || secrets.VERNATUN_SSH_USER }}
+          SSH_KNOWN_HOSTS: ${{ vars.VERNATUN_SSH_KNOWN_HOSTS || secrets.VERNATUN_SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.VERNATUN_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for setting in SSH_HOST SSH_USER SSH_KNOWN_HOSTS SSH_PRIVATE_KEY; do
+            test -n "${!setting}" || { echo "::error::Missing $setting"; exit 1; }
+          done
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || { echo "::error::Invalid SSH host"; exit 1; }
+          [[ "$SSH_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || { echo "::error::Invalid SSH user"; exit 1; }
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+          ssh -T -p 22 -i "$ssh_dir/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
+            "$SSH_USER@$SSH_HOST" \
+            'sudo -n -u vernatun-announce /usr/bin/python3 -' <<'PY'
+          import datetime as dt
+          import hashlib
+          import json
+          from pathlib import Path
+          import re
+
+          # Report only fixed categories, times and counts, never generated text or paths.
+          private = Path('/var/lib/vernatun-announce-private')
+          queue = Path('/var/lib/vernatun-announce')
+          moscow = dt.timezone(dt.timedelta(hours=3))
+          status = json.loads((queue / 'worker-status.json').read_text())
+          print('CHECK ready', status.get('ready') is True, 'busy', status.get('busy') is True)
+          worker = Path('/opt/vernatun-announce/worker.mjs').read_bytes()
+          print('CHECK worker matches', hashlib.sha1(b'blob %d\0' % len(worker) + worker).hexdigest() == '90ab8f15d5490a0091425065ee7bf545d8588a63')
+          signals = {
+              'quota': r'quota|usage.limit|exceeded your|limit reached|out of credits',
+              'throttle': r'rate.limit|too many requests|\b429\b',
+              'policy': r'content.policy|safety.system|moderation|policy.violation',
+              'auth': r'unauthorized|forbidden|token.expired|\b40[13]\b',
+              'request': r'invalid.request|bad.request|unsupported.model',
+              'connection': r'timed.out|timeout|connection.reset|failed to connect|network.error',
+              'server': r'server.error|service.unavailable|internal.error|\b50[0234]\b',
+              'tool_error': r'image.generation.{0,35}(failed|error)|tool.call.failed',
+              'image_path': r'generated_images/|\.png\b',
+          }
+          def read(file):
+              return file.read_text(errors='replace') if file.is_file() and not file.is_symlink() else ''
+
+          count = 0
+          for log in sorted((private / 'jobs').glob('*/codex.jsonl'), key=lambda f:f.stat().st_mtime, reverse=True):
+              when = dt.datetime.fromtimestamp(log.stat().st_mtime, moscow)
+              if when.date() < dt.date(2026, 12, 1) or count >= 8:
+                  break
+              if not (log.parent / 'locked-copywriter.json').is_file():
+                  continue
+              count += 1
+              result = json.loads(read(queue / 'results' / (log.parent.name + '.json')) or '{}')
+              outcome = 'ok' if result.get('ok') else result.get('error')
+              if outcome not in ('ok','image_tool_unavailable','generation_failed','generation_timeout'):
+                  outcome = 'other'
+              summary = []
+              final = {}
+              for line in read(log).splitlines():
+                  try:
+                      event = json.loads(line)
+                  except ValueError:
+                      continue
+                  item = event.get('item', {})
+                  kind = item.get('type') or event.get('type')
+                  if kind not in ('thread.started','turn.started','turn.completed','turn.failed','agent_message','image_generation','image_generation_call','error','command_execution','reasoning'):
+                      kind = 'other'
+                  if kind == 'agent_message':
+                      try:
+                          data = json.loads(re.sub(r'^\x60{3}(?:json)?\s*|\s*\x60{3}$','',item.get('text','').strip()))
+                          if isinstance(data, dict):
+                              final = data
+                      except ValueError:
+                          kind = 'text'
+                  summary.append(kind)
+              detail = final.get('status')
+              if detail not in ('generated','unsupported'):
+                  detail = 'missing_or_invalid'
+              diagnostics = (read(log) + '\n' + read(log.parent / 'codex.stderr.log')).lower()
+              flags = [key for key, pattern in signals.items() if re.search(pattern, diagnostics)]
+              print('CHECK', when.isoformat(timespec='seconds'), outcome, detail, 'builtIn',final.get('built_in_tool') is True,'path',isinstance(final.get('file_path'),str), 'events',summary[:25], 'signals',flags)
+          print('CHECK total',count)
+          PY
