@@ -105,7 +105,6 @@ jobs:
                   with sqlite3.connect(db.as_uri()+'?mode=ro',uri=True) as con:
                       cols = {c[1] for c in con.execute('pragma table_info(logs)')}
                       if not {'thread_id','level','feedback_log_body'} <= cols: continue
-                      print('DIAG recorded',con.execute("select count(*) from logs where thread_id=?",(thread,)).fetchone()[0])
                       rows = con.execute("select level,feedback_log_body from logs where thread_id=? and level in ('WARN','ERROR','INFO') order by id desc limit 100",(thread,)).fetchall()
                       print('DIAG CLI lines',len(rows),'warnings', [flags(str(msg)[:5000]) for level,msg in rows if level in ('WARN','ERROR')][:8], 'details', [flags(str(msg)[:5000]) for level,msg in rows if re.search('image_generation|imagegen',str(msg)[:5000],re.I)][:8])
           def inspect(text):
@@ -132,54 +131,23 @@ jobs:
           print('PROBE CLI date',dt.datetime.fromtimestamp(codex.stat().st_mtime,moscow).date())
           print('PROBE model',re.findall(r'^model\s*=\s*"(gpt-[0-9.a-z-]+)"',read(home/'config.toml'),re.M))
           assert status['ready'] and not status['busy'] and abs(time.time()-status['updatedAt']/1000)<45
-          if len(env)==4: raise SystemExit(0)
-          with tempfile.TemporaryDirectory(dir=private) as workspace:
-              node = ['node','--input-type=module','-e']
-              prompt = subprocess.run(node+["""
-                import {workerPrompt} from '/opt/vernatun-announce/worker.mjs';
-                import fs from 'node:fs';
-                const [job, locked] = process.argv.slice(1).map(p=>JSON.parse(fs.readFileSync(p,'utf8')));
-                process.stdout.write(workerPrompt(job,locked));
-              """,str(job_file),str(original/'locked-copywriter.json')],capture_output=True,text=True,env=env)
-              assert prompt.returncode==0 and prompt.stdout
-              diagnostic = """
-          Before reporting success, actually invoke the built-in image_generation tool for this photographic background. If the tool is absent, fails, or declines the request, stop. Only for this failure case replace the unsupported response with the following JSON. Classify using only the actual tool error, not speculation. Do not include the prompt, personal data, paths, identifiers or credentials.
-          {"status":"unsupported","tool_available":true,"tool_invoked":true,"reason":"missing_tool|model_unsupported|quota|rate_limit|auth|region|policy|invalid_input|server_error|timeout|connection|no_file|unknown","code":"exact short machine error code or unknown","http_status":0,"retry_seconds":0}
-          """
-              for binary in ['/usr/local/bin/codex','/usr/bin/codex','/opt/codex/bin/codex']:
-                  b = Path(binary)
-                  if b.is_file() and b.resolve()!=codex.resolve() and b.stat().st_uid==0:
-                      print('DIAG available alternative version',re.findall(r'\d+\.\d+\.\d+',subprocess.run([binary,'--version'],capture_output=True,text=True).stdout))
-              start = int(time.time()*1000)
-              run = cli('exec','-m','gpt-5.6-terra','--skip-git-repo-check','--ephemeral','--sandbox','workspace-write','--enable','image_generation','--json','-C',workspace,'-',input=prompt.stdout.split('If the built-in image tool is unavailable')[0]+diagnostic,cwd=workspace,timeout=600)
-              print('PROBE CLI exit',run.returncode,'seconds',int(time.time()-start/1000),'signals',flags(run.stdout+run.stderr))
-              inspect(run.stdout)
-              for line in run.stdout.splitlines():
-                  m = json.loads(line).get('item',{})
-                  try:
-                      reply = json.loads(m.get('text',''))
-                  except ValueError:
-                      continue
-                  if isinstance(reply,dict) and reply.get('status') == 'unsupported':
-                      reason = reply.get('reason','unknown')
-                      if reason not in 'missing_tool model_unsupported quota rate_limit auth region policy invalid_input server_error timeout connection no_file unknown'.split(): reason='other'
-                      code = str(reply.get('code') or '')
-                      if not re.fullmatch(r'[a-z_]{2,60}',code): code='other'
-                      print('DIAG tool available',reply.get('tool_available') is True,'invoked',reply.get('tool_invoked') is True,reason,code,[v for v in [reply.get('http_status'),reply.get('retry_seconds')] if type(v)==int and 0<=v<1000000])
-              if run.returncode != 0: raise SystemExit(1)
-              validated = subprocess.run(node+["""
-                import {parseCodexResponse,validateGeneratedPhoto} from '/opt/vernatun-announce/worker.mjs';
-                import fs from 'node:fs';
-                try {
-                  const parsed=parseCodexResponse(fs.readFileSync(0,'utf8'));
-                  const {buffer,sha256}=await validateGeneratedPhoto(parsed,process.env.CODEX_HOME,Number(process.argv[1]));
-                  const last=fs.readFileSync(process.argv[2],'utf8').trim();
-                  console.log('PROBE valid photo',buffer.readUInt32BE(16),buffer.readUInt32BE(20),'fresh',sha256!==last);
-                } catch(err) {
-                  console.log('PROBE validation failed', ['image_tool_unavailable','invalid_announcement_fields','invalid_image_path','invalid_png'].includes(err.message)?err.message:'other');
-                  process.exitCode=1;
-                }
-              """, str(start),str(private/'last-photo.sha256')],input=run.stdout,capture_output=True,text=True,env=env)
-              print(validated.stdout.strip())
-              print('DIAG image validated',validated.returncode==0)
+          cache = json.loads(read(home/'models_cache.json') or '{}')
+          for model in cache.get('models',[])[:18]:
+              name = model.get('slug','')
+              if re.fullmatch(r'gpt-[a-z0-9.-]+',name):
+                  print('DIAG model',name,model.get('priority') if type(model.get('priority'))==int else '-', 'image features',[k for k,v in model.items() if 'image' in k and v is True], 'image tool', 'image_generation' in str(model.get('experimental_supported_tools',[])))
+          print('DIAG model cache age',int((time.time()-(home/'models_cache.json').stat().st_mtime)/3600) if (home/'models_cache.json').is_file() else None)
+          print('DIAG status', 'features', [v for v in cli('--enable','image_generation','features','list').stdout.splitlines() if v.startswith('image_generation')])
+          for db in home.glob('logs_*.sqlite'):
+              with sqlite3.connect(db.as_uri()+'?mode=ro',uri=True) as con:
+                  cols = {c[1] for c in con.execute('pragma table_info(logs)')}
+                  if not {'ts','level','feedback_log_body'} <= cols: continue
+                  print('DIAG log counts',con.execute("select count(*), max(ts) from logs").fetchone())
+                  for hm in ['21:33:41','21:40:34','21:41:16','21:43:33']:
+                      ts = int(dt.datetime.fromisoformat('2026-12-13T'+hm+'+03:00').timestamp())
+                      rows = con.execute("select level,feedback_log_body from logs where ts between ? and ? order by id desc limit 500",(ts-35,ts+2)).fetchall()
+                      print('DIAG slice',hm,len(rows))
+                      signals.update({'error':r'error|fail','region':r'unsupported_country|country, region','generation':r'image.generation|imagegen','http4':r'4\d\d (client|bad|forbidden|unauthorized|not found|too many)','response':r'response.completed','image_out':r'image.output|image.*saved','mime':r'base64|image/png','backend':r'backend','user_error':r'user.error','not_found':r'not.found','denied':r'permission.denied','missing':r'missing','disabled':r'disabled','unsupported':r'unsupported'})
+                      print('DIAG events',[(level,flags(str(msg)[:5000]),re.findall(r'\bgpt-[0-9][\w.-]{0,20}',str(msg)[:5000])[:1]) for level,msg in rows if level in ['WARN','ERROR'] or re.search('image.generation|imagegen',str(msg)[:5000],re.I)][:12])
+          print('DIAG configuration image options',re.findall(r'^(image_generation|images|image_gen|image_generation_tool|web_search|tools\.image_generation)\s*=\s*(true|false)',read(home/'config.toml'),re.M))
           PY
