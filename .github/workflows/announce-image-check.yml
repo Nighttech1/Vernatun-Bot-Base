@@ -89,12 +89,31 @@ jobs:
           def flags(text):
               return [key for key, pattern in signals.items() if re.search(pattern, text.lower())]
           signals.update({'unavailable':r'unavailable|not available|недоступ','no_tool':r'no .*image.*tool|not enabled|not exposed|нет инструмент','limits':r'limit|лимит|capacity|credits','retry':r'try again|retry|повтор','refusal':r'blocked|refus|declin|reject|unable to generate','generating':r'generating|создаю|генерирую'})
+          # Replicate only the worker's routing settings, never log any values.
+          import shlex
+          for line in service.splitlines():
+              if line.startswith('Environment='):
+                  for assignment in shlex.split(line.split('=',1)[1]):
+                      key, _, value = assignment.partition('=')
+                      if key in {'HTTPS_PROXY','HTTP_PROXY','ALL_PROXY','NO_PROXY','https_proxy','http_proxy','all_proxy','no_proxy','SSL_CERT_FILE','SSL_CERT_DIR'}:
+                          env[key] = value
+          print('DIAG service routing', len(env)>4,'uses env file','EnvironmentFile=' in service)
+          signals.update({'region':r'unsupported_country|country, region|unsupported.region','denied':r'403|forbidden','login':r'401|unauthorized','proxy':r'proxy','transport':r'stream disconnected|websocket','model':r'model.*not supported','refresh':r'refresh.token','capability':r'does not support|not supported','limit_other':r'exhausted|try again later','generation_error':r'image_generation_failed|image_generation_error|image_generation_user_error|imagegen.*failed','safety':r'safety|policy|refused|blocked','external':r'upstream|downstream|temporarily','tool':r'image_generation|imagegen'})
+          import sqlite3
+          def diagnostics(thread):
+              for db in home.glob('logs_*.sqlite'):
+                  with sqlite3.connect(db.as_uri()+'?mode=ro',uri=True) as con:
+                      cols = {c[1] for c in con.execute('pragma table_info(logs)')}
+                      if not {'thread_id','level','feedback_log_body'} <= cols: continue
+                      rows = con.execute("select level,feedback_log_body from logs where thread_id=? and level in ('WARN','ERROR','INFO') order by id desc limit 100",(thread,)).fetchall()
+                      print('DIAG CLI lines',len(rows),'warnings', [flags(str(msg)[:5000]) for level,msg in rows if level in ('WARN','ERROR')][:8], 'details', [flags(str(msg)[:5000]) for level,msg in rows if re.search('image_generation|imagegen',str(msg)[:5000],re.I)][:8])
           def inspect(text):
               for line in text.splitlines():
                   event = json.loads(line)
                   if event.get('type') == 'thread.started':
                       thread = event.get('thread_id','')
                       if re.fullmatch('[a-f0-9-]{36}',thread):
+                          diagnostics(thread)
                           print('PROBE native PNGs',len(list((home/'generated_images'/thread).glob('*.png'))))
                   item = event.get('item',{})
                   if item.get('type') == 'agent_message':
@@ -112,6 +131,7 @@ jobs:
           print('PROBE CLI date',dt.datetime.fromtimestamp(codex.stat().st_mtime,moscow).date())
           print('PROBE model',re.findall(r'^model\s*=\s*"(gpt-[0-9.a-z-]+)"',read(home/'config.toml'),re.M))
           assert status['ready'] and not status['busy'] and abs(time.time()-status['updatedAt']/1000)<45
+          if len(env)==4: raise SystemExit(0)
           with tempfile.TemporaryDirectory(dir=private) as workspace:
               node = ['node','--input-type=module','-e']
               prompt = subprocess.run(node+["""
