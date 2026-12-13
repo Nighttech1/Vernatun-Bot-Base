@@ -82,6 +82,18 @@ try {
   assert.ok(rendered.html.includes("data:font/otf;base64,") && rendered.html.includes(fields.title));
   assert.equal(rendered.logo.variant, "black");
   const sourceId = "12345678-1234-4234-9234-123456789abc";
+  const layouts = ["left-editorial", "bottom-cinema", "upper-left-open", "central-pause", "diagonal-story", "lower-left-observation"];
+  for (const layout of layouts) {
+    const proof = await renderAiAnnouncePhoto(white, { ...fields, title: "Новогодние истории", subtitle: "", date: "15.12.26", time: "20:00", location: "Циферблат, 1-я Тверская-Ямская улица, 16/23с1" }, layout);
+    if (!proof.ok) throw new Error(proof.error);
+    const size = (tag: string) => Number(proof.html.match(new RegExp("<" + tag + '[^>]*font-size: ([0-9]+)px'))?.[1]);
+    console.log("TYPE", layout, size("header"), size("footer"));
+    assert.ok(size("header") >= 94 && size("header") > 1.8 * size("footer"));
+    assert.ok(size("footer") >= 40);
+    assert.ok(proof.html.includes('class="split"') || proof.html.includes('class="stack"'));
+    assert.ok(proof.html.includes("Новогодние истории"));
+  }
+  assert.equal((await renderAiAnnouncePhoto(white, { ...fields, title: "Ш".repeat(160) })).ok, false, "Never shrink a broken heading to microprint");
   const first = reviewSubscriptionAnnouncePoster(sourceId, rendered.png, fields, rendered.logo, { queueRoot: root, timeoutMs: 1000, pollMs: 5 });
   const reviewJob = await nextJob("art-director-review");
   assert.ok(await fs.stat(path.join(root, "results", reviewJob.photoFile)), "Image exists before the job is visible");
