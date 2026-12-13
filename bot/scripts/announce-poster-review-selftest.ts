@@ -57,8 +57,13 @@ const root = await fs.mkdtemp(path.join(os.tmpdir(), "vernatun-director-"));
 const previousProvider = process.env.ANNOUNCE_IMAGE_PROVIDER;
 const previousQueue = process.env.VERNATUN_ANNOUNCE_QUEUE_DIR;
 const fields = { post_text: "Обсуждаем Ереван.", title: "Ереван", subtitle: "Говорим вместе", date: "8 ноября", time: "19:00", location: "Клуб", footer: "" };
+async function heartbeat() {
+  const temp = path.join(root, "heartbeat.tmp");
+  await fs.writeFile(temp, JSON.stringify({ version: 1, ready: true, updatedAt: Date.now() }));
+  await fs.rename(temp, path.join(root, "worker-status.json"));
+}
 async function nextJob(kind: string) {
-  await fs.writeFile(path.join(root, "worker-status.json"), JSON.stringify({ version: 1, ready: true, updatedAt: Date.now() }));
+  await heartbeat();
   for (let i = 0; i < 200; i++) {
     for (const name of await fs.readdir(path.join(root, "queue"))) {
       if (!name.endsWith(".json")) continue;
@@ -75,7 +80,7 @@ async function respondReview(job: { id: string; sourceJobId: string }, verdict: 
 }
 try {
   for (const name of ["queue", "results"]) await fs.mkdir(path.join(root, name));
-  await fs.writeFile(path.join(root, "worker-status.json"), JSON.stringify({ version: 1, ready: true, updatedAt: Date.now() }));
+  await heartbeat();
   const rendered = await renderAiAnnouncePhoto(white, fields);
   assert.equal(rendered.ok, true);
   if (!rendered.ok) throw new Error(rendered.error);
@@ -94,6 +99,7 @@ try {
     assert.ok(proof.html.includes("Новогодние истории"));
   }
   assert.equal((await renderAiAnnouncePhoto(white, { ...fields, title: "Ш".repeat(160) })).ok, false, "Never shrink a broken heading to microprint");
+  await heartbeat();
   const first = reviewSubscriptionAnnouncePoster(sourceId, rendered.png, fields, rendered.logo, { queueRoot: root, timeoutMs: 1000, pollMs: 5 });
   const reviewJob = await nextJob("art-director-review");
   assert.ok(await fs.stat(path.join(root, "results", reviewJob.photoFile)), "Image exists before the job is visible");

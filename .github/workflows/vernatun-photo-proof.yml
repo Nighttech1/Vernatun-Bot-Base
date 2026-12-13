@@ -23,3 +23,126 @@ jobs:
           npx playwright install chromium --only-shell
           node --import tsx scripts/announce-poster-review-selftest.ts
           node --import tsx scripts/announce-subscription-selftest.ts
+      - name: Check one unpublished final poster with the actual Art Director
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
+          SSH_USER: ${{ vars.VERNATUN_SSH_USER || secrets.VERNATUN_SSH_USER }}
+          SSH_KNOWN_HOSTS: ${{ vars.VERNATUN_SSH_KNOWN_HOSTS || secrets.VERNATUN_SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.VERNATUN_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for setting in SSH_HOST SSH_USER SSH_KNOWN_HOSTS SSH_PRIVATE_KEY; do
+            test -n "${!setting}" || { echo "::error::Missing $setting"; exit 1; }
+          done
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || { echo "::error::Invalid SSH host"; exit 1; }
+          [[ "$SSH_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || { echo "::error::Invalid SSH user"; exit 1; }
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+          opts=(-p 22 -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
+          remote="$SSH_USER@$SSH_HOST"
+          cd bot
+          cat >"$ssh_dir/verify.py" <<'PY'
+          import datetime as dt
+          import hashlib
+          import json
+          from pathlib import Path
+          import re
+
+          # Report only fixed categories, times and counts, never generated text or paths.
+          private = Path('/var/lib/vernatun-announce-private')
+          queue = Path('/var/lib/vernatun-announce')
+          moscow = dt.timezone(dt.timedelta(hours=3))
+          status = json.loads((queue / 'worker-status.json').read_text())
+          worker = Path('/opt/vernatun-announce/worker.mjs').read_bytes()
+          import subprocess
+          service = subprocess.check_output(['systemctl', 'cat','vernatun-announce.service'],text=True)
+          def setting(name, default):
+              matches = re.findall(r'\b'+name+r'=(/[a-zA-Z0-9_./-]+)',service)
+              return Path(matches[-1]) if matches else Path(default)
+          private = setting('VERNATUN_ANNOUNCE_PRIVATE_DIR',private)
+          codex = setting('VERNATUN_CODEX_BIN','/usr/local/bin/codex')
+          import os
+          import tempfile
+          import time
+          assert hashlib.sha1(b'blob %d\0' % len(worker) + worker).hexdigest() == '90ab8f15d5490a0091425065ee7bf545d8588a63'
+          home = setting('CODEX_HOME', Path.home()/'.codex')
+          env = dict(HOME=str(Path.home()), CODEX_HOME=str(home), PATH=os.environ['PATH'], LANG='C.UTF-8')
+          def cli(*args,**kw):
+              return subprocess.run([str(codex), *args],env=env,capture_output=True,text=True,**kw)
+          assert 'logged in using chatgpt' in (lambda r:r.stdout+r.stderr)(cli('login','status')).lower()
+          # Replicate only the worker's routing settings, never log any values.
+          import shlex
+          for line in service.splitlines():
+              if line.startswith('Environment='):
+                  for assignment in shlex.split(line.split('=',1)[1]):
+                      key, _, value = assignment.partition('=')
+                      if key in {'HTTPS_PROXY','HTTP_PROXY','ALL_PROXY','NO_PROXY','https_proxy','http_proxy','all_proxy','no_proxy','SSL_CERT_FILE','SSL_CERT_DIR'}:
+                          env[key] = value
+          import sys, base64
+          assert status['ready'] and not status['busy'] and abs(time.time()-status['updatedAt']/1000)<45
+          assert len(env)>4
+          with tempfile.TemporaryDirectory(dir=private) as folder:
+              root=Path(folder)
+              (root/'worker.mjs').write_text(source)
+              if review is not None:
+                  image=base64.b64decode(review.pop('png'),validate=True)
+                  assert image[:8]==b'\x89PNG\r\n\x1a\n' and len(image)<15000000
+                  (root/'final.png').write_bytes(image)
+              script=r"""
+              import {generateWithCopywriter,parseCodexResponse,validateGeneratedPhoto,directorPrompt,parseDirectorResponse} from './worker.mjs';
+              import {randomUUID} from 'node:crypto';
+              import {spawnSync} from 'node:child_process';
+              import fs from 'node:fs';
+              const bin=process.argv[1],cwd=process.cwd(),review=JSON.parse(fs.readFileSync(0,'utf8'));
+              if (!review) {
+                const job={id:randomUUID(),brief:"Тема: Новогодние истории\nДата: 15.12.26\nВремя: 20:00\nМесто: Циферблат, 1-я Тверская-Ямская улица, 16/23с1",systemPrompt:""};
+                const c=await generateWithCopywriter(job,{bin,env:process.env,privateRoot:cwd,timeoutMs:580000},cwd,new AbortController().signal);
+                const result=parseCodexResponse(c.run.stdout);
+                const {buffer}=await validateGeneratedPhoto(result,process.env.CODEX_HOME,c.generationStartedAt);
+                const {title,subtitle,date,time,location}=c.locked.fields;
+                console.log(JSON.stringify({layout:c.locked.layout.id,fields:{title,subtitle,date,time,location},png:buffer.toString('base64')}));
+              } else {
+                const proc=spawnSync(bin,['exec','--skip-git-repo-check','--ephemeral','--sandbox','read-only','--disable','image_generation','--json','-c','model_reasoning_effort="low"','--image',cwd+'/final.png','-C',cwd,'-'],{input:directorPrompt(review),timeout:45000,encoding:'utf8'});
+                const verdict=parseDirectorResponse(proc.stdout);
+                console.log(JSON.stringify(verdict));
+              }
+              """
+              proc=subprocess.run(['node','--input-type=module','-e',script,str(codex)],input=json.dumps(review),env=env,capture_output=True,cwd=root,text=True,timeout=610)
+              if proc.returncode:
+                  errors=['copywriter_unavailable','image_tool_unavailable','invalid_announcement_fields','director_unavailable','invalid_png','invalid_image_path','generation_timeout','copywriter_timeout']
+                  sys.exit('PROBE failed '+str([e for e in errors if e in proc.stderr]))
+              print(proc.stdout.strip())
+          PY
+          run_as_worker() {
+            python3 - "$ssh_dir/verify.py" "$1" <<'PY' | ssh -T "${opts[@]}" "$remote" 'sudo -n -Hu vernatun-announce /usr/bin/python3 -'
+          import json,sys
+          from pathlib import Path
+          print("source="+repr(Path("scripts/announce-subscription-worker.mjs").read_text()))
+          print("review="+repr(json.loads(Path(sys.argv[2]).read_text()) if sys.argv[2]!='new' else None))
+          print(Path(sys.argv[1]).read_text())
+          PY
+          }
+          run_as_worker new >"$ssh_dir/generated.json"
+          node --input-type=module - "$ssh_dir" <<'JS'
+          import fs from 'node:fs';
+          import sharp from 'sharp';
+          import {renderAiAnnouncePhoto} from './dist/modules/preflightPoster/renderAiAnnouncePhoto.js';
+          const dir=process.argv[2];
+          const {layout,fields,png}=JSON.parse(fs.readFileSync(dir+'/generated.json','utf8'));
+          const result=await renderAiAnnouncePhoto(Buffer.from(png,'base64'),fields,layout);
+          if(!result.ok)throw Error(result.error);
+          const {width,height}=await sharp(result.png).metadata();
+          console.log("PROBE real final poster",layout,width,height,result.html.match(/<(?:header|footer) [^>]*>/g));
+          fs.writeFileSync(dir+'/proof.json',JSON.stringify({fields,logo:result.logo,png:result.png.toString('base64')}));
+          JS
+          run_as_worker "$ssh_dir/proof.json" >"$ssh_dir/verdict.json"
+          node - "$ssh_dir/verdict.json" <<'JS'
+          const r=require(process.argv[2]);
+          console.log("REVIEW",r.verdict,r.remarks.length);
+          if(r.verdict!=='approve')process.exit(1);
+          JS
