@@ -1,0 +1,136 @@
+name: Verify private announcement image generation
+on:
+  push:
+    branches: [codex/announce-image-check-20261213]
+    paths: [.github/workflows/announce-image-check.yml]
+permissions:
+  contents: read
+concurrency:
+  group: vernatun-vps-preflight
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    steps:
+      - name: Refresh the existing Codex login and check plan without identifying the user
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
+          SSH_USER: ${{ vars.VERNATUN_SSH_USER || secrets.VERNATUN_SSH_USER }}
+          SSH_KNOWN_HOSTS: ${{ vars.VERNATUN_SSH_KNOWN_HOSTS || secrets.VERNATUN_SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.VERNATUN_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for setting in SSH_HOST SSH_USER SSH_KNOWN_HOSTS SSH_PRIVATE_KEY; do
+            test -n "${!setting}" || { echo "::error::Missing $setting"; exit 1; }
+          done
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || { echo "::error::Invalid SSH host"; exit 1; }
+          [[ "$SSH_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || { echo "::error::Invalid SSH user"; exit 1; }
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+          ssh -T -p 22 -i "$ssh_dir/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
+            "$SSH_USER@$SSH_HOST" \
+            'sudo -n -u vernatun-announce /usr/bin/python3 -' <<'PY'
+          import datetime as dt
+          import hashlib
+          import json
+          from pathlib import Path
+          import re
+
+          # Report only fixed categories, times and counts, never generated text or paths.
+          private = Path('/var/lib/vernatun-announce-private')
+          queue = Path('/var/lib/vernatun-announce')
+          moscow = dt.timezone(dt.timedelta(hours=3))
+          status = json.loads((queue / 'worker-status.json').read_text())
+          print('CHECK ready', status.get('ready') is True, 'busy', status.get('busy') is True)
+          worker = Path('/opt/vernatun-announce/worker.mjs').read_bytes()
+          print('CHECK worker matches', hashlib.sha1(b'blob %d\0' % len(worker) + worker).hexdigest() == '90ab8f15d5490a0091425065ee7bf545d8588a63')
+          signals = {
+              'quota': r'quota|usage.limit|exceeded your|limit reached|out of credits',
+              'throttle': r'rate.limit|too many requests|\b429\b',
+              'policy': r'content.policy|safety.system|moderation|policy.violation',
+              'auth': r'unauthorized|forbidden|token.expired|\b40[13]\b',
+              'request': r'invalid.request|bad.request|unsupported.model',
+              'connection': r'timed.out|timeout|connection.reset|failed to connect|network.error',
+              'server': r'server.error|service.unavailable|internal.error|\b50[0234]\b',
+              'tool_error': r'image.generation.{0,35}(failed|error)|tool.call.failed',
+              'image_path': r'generated_images/|\.png\b',
+          }
+          def read(file):
+              return file.read_text(errors='replace') if file.is_file() and not file.is_symlink() else ''
+
+          import subprocess
+          service = subprocess.check_output(['systemctl', 'cat','vernatun-announce.service'],text=True)
+          def setting(name, default):
+              matches = re.findall(r'\b'+name+r'=(/[a-zA-Z0-9_./-]+)',service)
+              return Path(matches[-1]) if matches else Path(default)
+          private = setting('VERNATUN_ANNOUNCE_PRIVATE_DIR',private)
+          codex = setting('VERNATUN_CODEX_BIN','/usr/local/bin/codex')
+          print('CHECK service', 'customRoot', 'VERNATUN_ANNOUNCE_PRIVATE_DIR=' in service, 'customCLI', 'VERNATUN_CODEX_BIN=' in service, 'envfile', 'EnvironmentFile=' in service)
+          if codex.is_file():
+              print('CHECK version', re.findall(r'\d+\.\d+\.\d+',subprocess.run([str(codex),'--version'],capture_output=True,text=True).stdout))
+          import os
+          import tempfile
+          import time
+          assert hashlib.sha1(b'blob %d\0' % len(worker) + worker).hexdigest() == '90ab8f15d5490a0091425065ee7bf545d8588a63'
+          home = setting('CODEX_HOME', Path.home()/'.codex')
+          env = dict(HOME=str(Path.home()), CODEX_HOME=str(home), PATH=os.environ['PATH'], LANG='C.UTF-8')
+          def cli(*args,**kw):
+              return subprocess.run([str(codex), *args],env=env,capture_output=True,text=True,**kw)
+          assert 'logged in using chatgpt' in (lambda r:r.stdout+r.stderr)(cli('login','status')).lower()
+          def flags(text):
+              return [key for key, pattern in signals.items() if re.search(pattern, text.lower())]
+          signals.update({'unavailable':r'unavailable|not available|недоступ','no_tool':r'no .*image.*tool|not enabled|not exposed|нет инструмент','limits':r'limit|лимит|capacity|credits','retry':r'try again|retry|повтор','refusal':r'blocked|refus|declin|reject|unable to generate','generating':r'generating|создаю|генерирую'})
+          # Replicate only the worker's routing settings, never log any values.
+          import shlex
+          for line in service.splitlines():
+              if line.startswith('Environment='):
+                  for assignment in shlex.split(line.split('=',1)[1]):
+                      key, _, value = assignment.partition('=')
+                      if key in {'HTTPS_PROXY','HTTP_PROXY','ALL_PROXY','NO_PROXY','https_proxy','http_proxy','all_proxy','no_proxy','SSL_CERT_FILE','SSL_CERT_DIR'}:
+                          env[key] = value
+          print('DIAG service routing', len(env)>4,'uses env file','EnvironmentFile=' in service)
+          signals.update({'region':r'unsupported_country|country, region|unsupported.region','denied':r'403|forbidden','login':r'401|unauthorized','proxy':r'proxy','transport':r'stream disconnected|websocket','model':r'model.*not supported','refresh':r'refresh.token','capability':r'does not support|not supported','limit_other':r'exhausted|try again later','generation_error':r'image_generation_failed|image_generation_error|image_generation_user_error|imagegen.*failed','safety':r'safety|policy|refused|blocked','external':r'upstream|downstream|temporarily','tool':r'image_generation|imagegen'})
+          import sqlite3
+          import selectors
+          import sys
+          if status.get('busy'): sys.exit('busy')
+          def show_plan(plan):
+              print('DIAG plan',plan if plan in ('free','go','plus','pro','team','business','enterprise','edu','prolite','proLite') else 'unknown')
+          with tempfile.TemporaryDirectory(dir=private) as workspace:
+              proc = subprocess.Popen([str(codex),'app-server'],env=env,cwd=workspace,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+              def request(method,params,seq):
+                  msg = {'method':method,'params':params}
+                  if seq: msg['id']=seq
+                  proc.stdin.write(json.dumps(msg)+'\n')
+                  proc.stdin.flush()
+                  if seq:
+                      for line in proc.stdout:
+                          result = json.loads(line)
+                          if result.get('id')==seq:
+                              return result.get('result',{})
+                  return {}
+              try:
+                  request('initialize',{'clientInfo':{'name':'vernatun-check','title':'Vernatun','version':'1.0.0'}},1)
+                  request('initialized',{},None)
+                  account=request('account/read',{'refreshToken':True},2).get('account') or {}
+                  show_plan(account.get('planType'))
+                  limits=request('account/rateLimits/read',{},3)
+                  detail=limits.get('rateLimits',{})
+                  show_plan(detail.get('planType'))
+                  for tier in ['primary','secondary']:
+                      window=detail.get(tier) or {}
+                      print('DIAG exhausted',tier,window.get('usedPercent',-1)>=100,'known','usedPercent' in window)
+                  print('DIAG image quota reported',any('image' in key for key in (limits.get('rateLimitsByLimitId') or {})))
+              finally:
+                  proc.terminate()
+                  proc.wait(timeout=10)
+          PY
