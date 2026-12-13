@@ -68,11 +68,21 @@ jobs:
               return file.read_text(errors='replace') if file.is_file() and not file.is_symlink() else ''
 
           import subprocess
-          import collections
+          import subprocess
+          service = subprocess.check_output(['systemctl', 'cat','vernatun-announce.service'],text=True)
+          def setting(name, default):
+              matches = re.findall(r'\b'+name+r'=(/[a-zA-Z0-9_./-]+)',service)
+              return Path(matches[-1]) if matches else Path(default)
+          private = setting('VERNATUN_ANNOUNCE_PRIVATE_DIR',private)
+          codex = setting('VERNATUN_CODEX_BIN','/usr/local/bin/codex')
+          print('CHECK service', 'customRoot', 'VERNATUN_ANNOUNCE_PRIVATE_DIR=' in service, 'customCLI', 'VERNATUN_CODEX_BIN=' in service, 'envfile', 'EnvironmentFile=' in service)
+          if codex.is_file():
+              print('CHECK version', re.findall(r'\d+\.\d+\.\d+',subprocess.run([str(codex),'--version'],capture_output=True,text=True).stdout))
+          print('CHECK job roots', [str(p) for p in (queue/'private',Path.home()/'private',Path.home(),Path('/var/lib/vernatun-announce-worker')) if (p/'jobs').is_dir()])
           print('CHECK time', dt.datetime.now(moscow).isoformat())
           for root in [private, private/'jobs',private/'completed',queue/'results']:
               print('CHECK',root.name,root.is_dir(),len(list(root.glob('*'))))
-          print('CHECK version', re.findall(r'\d+\.\d+\.\d+',subprocess.run(['/usr/local/bin/codex','--version'],capture_output=True,text=True).stdout))
+
           for res in sorted((queue/'results').glob('*.json'),key=lambda f:f.stat().st_mtime,reverse=True)[:12]:
               if res.is_symlink(): continue
               job = private/'jobs'/res.stem
