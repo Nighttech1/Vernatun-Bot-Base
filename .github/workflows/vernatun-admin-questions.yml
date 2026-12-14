@@ -86,16 +86,36 @@ jobs:
               assert hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()==sha,p
           print('CHECK matched deployed sources')
           PY
-          node --input-type=module <<'NODE'
-          import {config} from "dotenv";
-          import {Telegram} from "telegraf";
-          config({path:"../.env"});
+          node <<'NODE'
+          // Run on the VPS only. Keep database credentials and the bot token out of logs and arguments.
+          const { readFileSync, writeFileSync } = require("node:fs");
+          const { spawnSync } = require("node:child_process");
+          const { parse } = require("/opt/vernatun-bot/bot/node_modules/dotenv");
+          const cfg = parse(readFileSync("/opt/vernatun-bot/.env"));
+          const expectedUrl = "https://vernatunspeakclub.com/club-app";
+          const api = async (method, params) => {
+            const { Telegram } = require("/opt/vernatun-bot/bot/node_modules/telegraf");
+            const { createTelegramProxyAgent } = await import("file:///opt/vernatun-bot/bot/dist/telegram/proxy.js");
+            let proxy = cfg.TELEGRAM_PROXY_URL;
+            if (!proxy) {
+              const pid = spawnSync("systemctl", ["show", "vernatun-bot", "-p", "MainPID", "--value"], {encoding:"utf8"}).stdout.trim();
+              if (/^[1-9][0-9]*$/.test(pid)) {
+                const entry = readFileSync("/proc/" + pid + "/environ","utf8").split("\0").find(v=>v.startsWith("TELEGRAM_PROXY_URL="));
+                if (entry) proxy = entry.slice("TELEGRAM_PROXY_URL=".length);
+              }
+            }
+            const agent = createTelegramProxyAgent(proxy);
+            try {
+              return await new Telegram(cfg.BOT_TOKEN, agent ? {agent} : {}).callApi(method, params, {signal:AbortSignal.timeout(20000)});
+            } finally { agent?.destroy(); }
+          };
+          (async () => {
+          let step="getMe";
           try {
-            const bot = new Telegram(process.env.BOT_TOKEN);
             const id = -1004460503407;
-            const me = await bot.getMe();
-            const chat = await bot.getChat(id);
-            const member = await bot.getChatMember(id,me.id);
+            const me = await api("getMe",{});
+            step="getChat"; const chat = await api(step,{chat_id:id});
+            step="getChatMember"; const member = await api(step,{chat_id:id,user_id:me.id});
             const allowed = ["administrator","creator"].includes(member.status) ||
               (member.status==="member" && chat.permissions?.can_send_messages===true) ||
               (member.status==="restricted" && member.is_member && member.can_send_messages);
@@ -103,7 +123,8 @@ jobs:
               console.error("ADMIN_CHAT_ACCESS denied",member.status); process.exit(1);
             }
             console.log("ADMIN_CHAT_ACCESS OK",member.status,"can_send_messages=true");
-          } catch (e) { console.error("ADMIN_CHAT_ACCESS unconfirmed", Number(e.response?.error_code)||0); process.exit(1); }
+          } catch (e) { console.error("ADMIN_CHAT_ACCESS unconfirmed",step,Number(e.response?.error_code)||0,["ECONNRESET","ETIMEDOUT","ECONNREFUSED","ENOTFOUND"].includes(e.code)?e.code:""); process.exit(1); }
+          })();
           NODE
           idle() {
            node - <<'NODE'
