@@ -65,7 +65,7 @@ assert.ok(help.includes("/topics_fill"), "Help must expose the new topic planner
 assert.ok(help.includes("/topic_set"), "Help must explain direct topic correction");
 assert.match(help, /20\s+коротких\s+открытых\s+вопрос/iu, "Help must describe short discussion questions");
 assert.ok(help.includes("/meeting_questions"), "Help must expose explicit manual questions");
-assert.ok(help.includes("Публикация анонса больше не запускает вопросы автоматически"), "Help must explain that publication no longer generates questions");
+assert.ok(help.includes("автоматически отправляет проверенные вопросы только в чат администраторов"), "Help must distinguish private drafts from automatic admin chat questions");
 assert.ok(help.includes("Арт-директор"), "Help must describe the real approval gate");
 assert.ok(!help.includes("без номера — **случайный** фон"), "Active help must not promise the retired blank background pipeline");
 console.log("OK bot-command-audit-selftest: actual help/stats/top handlers, creator/guest/group boundaries, fresh-DB empty states, untracked-chat isolation and current announcement/topic documentation; no live Telegram/DB");

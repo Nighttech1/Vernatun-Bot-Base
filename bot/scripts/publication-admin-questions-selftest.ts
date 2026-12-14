@@ -1,4 +1,5 @@
 /** Independent actual approval regression. No real model, Telegram or database. */
+import { createHash, randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -10,7 +11,7 @@ import type { EnvShape } from "../src/env.js";
 import { DATA_DIR } from "../src/modules/shared/paths.js";
 import { registerPreflightPoster, runAnnounceDraftPipeline } from "../src/modules/preflightPoster/registerPreflightPoster.js";
 
-const directory = await fs.mkdtemp(path.join(os.tmpdir(), "vernatun-no-auto-questions-"));
+const directory = await fs.mkdtemp(path.join(os.tmpdir(), "vernatun-admin-questions-"));
 const keys = ["ANNOUNCE_IMAGE_PROVIDER", "VERNATUN_ANNOUNCE_QUEUE_DIR", "BROADCASTER_LAST_ANNOUNCE_META", "BROADCASTER_LAST_ANNOUNCE_IMAGE"] as const;
 const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
 const originalMkdir = fs.mkdir, originalWriteFile = fs.writeFile;
@@ -49,8 +50,9 @@ try {
   };
   const bot = { telegram, command: (name: string, fn: (ctx: unknown) => Promise<void>) => commands.set(name, fn), action: (name: string, fn: (ctx: unknown) => Promise<void>) => actions.set(name, fn) } as unknown as Telegraf;
   const prisma = { contentConfig: { findUnique: async () => null } } as unknown as PrismaClient;
-  const env = { testChatId: "", mainChatId: "", telegramChannelId: "offline-public-target", cartelTelegramUserIdsFromEnv: [owner] } as unknown as EnvShape;
-  registerPreflightPoster(bot, prisma, env, {});
+  const env = { testChatId: "", mainChatId: "-1001234567890", telegramChannelId: "offline-public-target", cartelTelegramUserIdsFromEnv: [owner] } as unknown as EnvShape;
+  const stateDir = path.join(directory, "discussion-state");
+  registerPreflightPoster(bot, prisma, env, {}, { stateDir, pollMs: 5, timeoutMs: 3000 });
   const fields = { title: "Комфорт против развития", subtitle: "", post_text: "Обсудим привычки и новые возможности.", date: "10.11.26", time: "20:00", location: "Клуб", footer: "" };
   const image = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: "white" } }).png().toBuffer();
   const take = async (kind: string) => {
@@ -76,21 +78,45 @@ try {
   const preview = photos.find(photo => photo.preview);
   assert.ok(preview);
   const replies: string[] = [];
-  await actions.get("pf_ann_ok")!({
+  assert.equal((await fs.readdir(path.join(directory, "queue"))).length, 0, "Preview queues no questions");
+  const approve = () => actions.get("pf_ann_ok")!({
     from: { id: owner }, chat: { id: owner, type: "private" }, telegram,
     callbackQuery: { id: "offline-public-approve", message: { message_id: preview.messageId, chat: { id: owner, type: "private" } } },
     answerCbQuery: async () => true, reply: async (text: string) => { replies.push(text); return { message_id: ++nextId }; }, editMessageCaption: async (text: string) => { replies.push(text); return true; },
   });
-  // Give a wrongly reintroduced asynchronous auto-dispatch enough turns to reach
-  // its guarded data write; it must never be triggered by publication.
-  await new Promise(resolve => setTimeout(resolve, 100));
-  assert.equal(photos.filter(photo => photo.id === "offline-public-target").length, 1, "Mock public publication actually succeeded");
+  await Promise.all([approve(), approve()]);
+  const { job, name } = await take("meeting-discussion");
+  assert.equal(job.topic, fields.title);
+  assert.equal(job.caption, "Тема: " + fields.title);
+  assert.equal(job.privateHostDraft, undefined);
+  const questions = Array.from({ length: 20 }, (_, i) => ({
+    ru: `Как вы относитесь к примеру номер ${i + 1}?`,
+    hy: `Ինչպե՞ս եք վերաբերվում այս օրինակին ${i + 1}։`,
+  }));
+  const discussion = { topic: job.topic, format: job.format, questions, answerReview: {
+    version: 1, status: "passed", reviewerThreadId: randomUUID(), checkedPairs: 190, repairRounds: 0,
+    questionSha256: createHash("sha256").update(JSON.stringify(questions)).digest("hex"),
+  }};
+  const result = path.join(directory, "results", job.id + ".json");
+  await fs.writeFile(result + ".tmp", JSON.stringify({ version: 1, id: job.id, ok: true, discussion }));
+  await fs.rename(result + ".tmp", result);
+  await fs.unlink(path.join(directory, "queue", name));
+  const files = await fs.readdir(stateDir);
+  assert.equal(files.length, 1);
+  const readState = async () => JSON.parse(await fs.readFile(path.join(stateDir, files[0]!), "utf8"));
+  for (let i = 0; i < 200 && (await readState()).status !== "sent"; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal((await readState()).status, "sent");
+  assert.equal(photos.filter(photo => photo.id === "offline-public-target").length, 1);
+  assert.equal(photos.filter(photo => photo.id === env.mainChatId).length, 1);
   assert.ok(replies.some(text => text.includes("успешно опубликован")));
-  assert.equal(forbiddenDataWrites, 0, "Publication must not create automatic discussion claims");
-  assert.equal(sentTexts.some(message => /(?:готовлю|формирую|20).*вопрос|вопрос.*(?:готов|запуст)/iu.test(message.text)), false, "No automatic questions status or delivery");
-  assert.equal((await fs.readdir(path.join(directory, "queue"))).filter(name => name.endsWith(".json")).length, 0, "Successful publication must not queue meeting-discussion");
-  assert.ok(await fs.stat(path.join(directory, "archive.json")), "Approved announcement archive remains intact");
-  console.log("OK publication-no-auto-questions-selftest: actual approved mock publication succeeds and archives, without discussion claim/queue/status; production DATA_DIR and network denied");
+  assert.equal(forbiddenDataWrites, 0);
+  const packets = sentTexts.filter(m => /^\d+\. /m.test(m.text));
+  assert.equal(packets.length, 1);
+  assert.equal(packets[0]!.id, -1004460503407);
+  assert.equal(packets[0]!.text.match(/^\d+\. /gm)?.length, 20);
+  assert.equal((await fs.readdir(path.join(directory, "queue"))).filter(n => n.endsWith(".json")).length, 0);
+  assert.ok(await fs.stat(path.join(directory, "archive.json")));
+  console.log("OK publication-admin-questions: approved channel + chat, duplicate approval, one reviewed bilingual set to admins only");
 } finally {
   Object.assign(fs, { mkdir: originalMkdir, writeFile: originalWriteFile });
   for (const key of keys) { if (previous[key] == null) delete process.env[key]; else process.env[key] = previous[key]; }

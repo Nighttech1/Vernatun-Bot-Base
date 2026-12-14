@@ -8,6 +8,7 @@ import {
   resolveAnnouncePublishDestinations,
 } from "../shared/publishTargets.js";
 import { planPhotoWithText } from "../shared/telegramLongCaption.js";
+import { QUESTIONS_ADMIN_CHAT_ID } from "./meetingDiscussion.js";
 
 async function sendAnnouncePhotoWithText(
   telegram: Telegram,
@@ -35,7 +36,7 @@ export async function publishAnnounceApproved(
   postText: string,
   imagePng: Buffer,
   topicTitle?: string | null,
-): Promise<{ ok: true; sent: number; warnings?: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; sent: number; warnings?: string; testOnly?: true } | { ok: false; error: string }> {
   const dest = resolveAnnouncePublishDestinations(env, listenMode);
   if (!announceDestinationsConfigured(dest)) {
     return {
@@ -45,11 +46,13 @@ export async function publishAnnounceApproved(
   }
 
   let sent = 0;
+  let realPublication = false;
   const warnings: string[] = [];
 
   if (dest.channelId) {
     try {
       await sendAnnouncePhotoWithText(telegram, dest.channelId, imagePng, postText);
+      realPublication = true;
       sent += 1;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -61,6 +64,7 @@ export async function publishAnnounceApproved(
     const extra = announceGroupSendExtra(t.chatId, env);
     try {
       await sendAnnouncePhotoWithText(telegram, t.chatId, imagePng, postText, extra);
+      if (t.chatId === env.mainChatId || t.chatId === String(QUESTIONS_ADMIN_CHAT_ID)) realPublication = true;
       sent += 1;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -75,9 +79,7 @@ export async function publishAnnounceApproved(
     console.warn("[publishApproved] saveLastMeetingAnnounce:", e);
   });
 
-  if (warnings.length) {
-    return { ok: true, sent, warnings: warnings.join("; ") };
-  }
-  return { ok: true, sent };
+  return { ok: true, sent, ...(realPublication ? {} : { testOnly: true }),
+    ...(warnings.length ? { warnings: warnings.join("; ") } : {}) };
 }
 
