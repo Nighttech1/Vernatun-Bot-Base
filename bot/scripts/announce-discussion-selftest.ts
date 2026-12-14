@@ -91,13 +91,14 @@ async function respond(job: { id: string }, result = discussion) {
 try {
   for (const directory of ["queue", "results"]) await fs.mkdir(path.join(root, directory));
   await fs.writeFile(path.join(root, "worker-status.json"), JSON.stringify({ version: 1, ready: true, updatedAt: Date.now() }));
-  assert.deepEqual(await startMeetingDiscussionAfterPublish(telegram, 100, 1, topic, "Caption", { ok: false }, options), { started: false, reason: "publication_failed" });
-  assert.deepEqual(await startMeetingDiscussionAfterPublish(telegram, 100, 1, topic, "Caption", { ok: true, sent: 0 }, options), { started: false, reason: "publication_failed" });
+  assert.deepEqual(await startMeetingDiscussionAfterPublish(telegram, 100, 1, topic, { ok: false }, options), { started: false, reason: "publication_failed" });
+  assert.deepEqual(await startMeetingDiscussionAfterPublish(telegram, 100, 1, topic, { ok: true, sent: 0 }, options), { started: false, reason: "publication_failed" });
   assert.equal((await fs.readdir(path.join(root, "queue"))).length, 0);
   assert.equal(sent.length, 0, "Publication failure sends no questions and spends no Codex run");
-  const dispatched = await startMeetingDiscussionAfterPublish(telegram, 100, 2, topic, "Caption", { ok: true, sent: 1 }, options);
+  assert.deepEqual(await startMeetingDiscussionAfterPublish(telegram, 100, 1, topic, { ok: true, sent: 1, testOnly: true }, options), { started: false, reason: "publication_failed" });
+  const dispatched = await startMeetingDiscussionAfterPublish(telegram, 100, 2, topic, { ok: true, sent: 1 }, options);
   assert.equal(dispatched.started, true);
-  const duplicate = await startMeetingDiscussionAfterPublish(telegram, 100, 2, topic, "Caption", { ok: true, sent: 1 }, options);
+  const duplicate = await startMeetingDiscussionAfterPublish(telegram, 100, 2, topic, { ok: true, sent: 1 }, options);
   assert.deepEqual(duplicate, { started: false, reason: "duplicate" });
   const job = await nextJob();
   assert.equal(job.kind, "meeting-discussion");
@@ -109,25 +110,25 @@ try {
   const done = await dispatched.done;
   assert.equal(done.ok, true);
   assert.ok(done.deliveredParts >= 1);
-  assert.ok(sent.every(message => message.id === 100), "Every question message must target the owner's private ID");
+  assert.ok(sent.every(message => message.id === -1004460503407), "Every question must go to the admin group");
   assert.equal((sent.map(message => message.text).join("\n").match(/^\d+\. /gm) ?? []).length, 20);
 
   for (const [index, pair] of questions.entries()) {
     assert.equal(sent.filter(message => message.text.includes(`${index + 1}. ${pair.ru}\n${pair.hy}`)).length, 1);
   }
   // A stale worker's legacy Russian-only result must fail without sending a single question.
-  const legacyDispatch = await startMeetingDiscussionAfterPublish(telegram, 100, 4, topic, "Caption", { ok: true, sent: 1 }, options);
+  const legacyDispatch = await startMeetingDiscussionAfterPublish(telegram, 100, 4, topic, { ok: true, sent: 1 }, options);
   const legacyJob = await nextJob();
   await fs.writeFile(path.join(root, "results", `${legacyJob.id}.json`), JSON.stringify({ version: 1, id: legacyJob.id, ok: true, discussion: { topic, questions: questions.map(pair => pair.ru) } }));
   await fs.unlink(path.join(root, "queue", `${legacyJob.id}.json`));
   if (!legacyDispatch.started) throw new Error("Legacy test must start");
   assert.deepEqual(await legacyDispatch.done, { ok: false, deliveredParts: 0 });
   const sentBeforeRetry = sent.length;
-  assert.deepEqual(await startMeetingDiscussionAfterPublish(telegram, 100, 4, topic, "Caption", { ok: true, sent: 1 }, options), { started: false, reason: "duplicate" });
+  assert.deepEqual(await startMeetingDiscussionAfterPublish(telegram, 100, 4, topic, { ok: true, sent: 1 }, options), { started: false, reason: "duplicate" });
   assert.equal(sent.length, sentBeforeRetry, "Legacy result is never automatically regenerated or resent");
   // Even a valid bilingual result in the new format cannot bypass the semantic gate.
   const unreviewedStart = sent.length;
-  const unreviewedDispatch = await startMeetingDiscussionAfterPublish(telegram, 100, 5, topic, "Caption", { ok: true, sent: 1 }, options);
+  const unreviewedDispatch = await startMeetingDiscussionAfterPublish(telegram, 100, 5, topic, { ok: true, sent: 1 }, options);
   const unreviewedJob = await nextJob();
   await fs.writeFile(path.join(root, "results", `${unreviewedJob.id}.json`), JSON.stringify({ version: 1, id: unreviewedJob.id, ok: true,
     discussion: { format: discussion.format, topic, questions } }));
@@ -136,14 +137,14 @@ try {
   assert.deepEqual(await unreviewedDispatch.done, { ok: false, deliveredParts: 0 });
   assert.ok(sent.slice(unreviewedStart).every(message => !/^\d+\. /m.test(message.text)), "Unreviewed questions are never delivered");
   let calls = 0;
-  const partial = { sendMessage: async () => { calls++; if (calls === 3) throw new Error("Test private delivery failure"); return { message_id: calls }; } } as unknown as Telegram;
-  const partialDispatch = await startMeetingDiscussionAfterPublish(partial, 100, 3, topic, "Caption", { ok: true, sent: 1 }, options);
+  const partial = { sendMessage: async () => { calls++; if (calls === 2) throw new Error("Test group delivery failure"); return { message_id: calls }; } } as unknown as Telegram;
+  const partialDispatch = await startMeetingDiscussionAfterPublish(partial, 100, 3, topic, { ok: true, sent: 1 }, options);
   await respond(await nextJob(), boundedDiscussion);
   if (!partialDispatch.started) throw new Error("Partial test must start");
   assert.deepEqual(await partialDispatch.done, { ok: false, deliveredParts: 1 });
-  assert.deepEqual(await startMeetingDiscussionAfterPublish(partial, 100, 3, topic, "Caption", { ok: true, sent: 1 }, options), { started: false, reason: "duplicate" });
+  assert.deepEqual(await startMeetingDiscussionAfterPublish(partial, 100, 3, topic, { ok: true, sent: 1 }, options), { started: false, reason: "duplicate" });
   const states = await Promise.all((await fs.readdir(options.stateDir)).map(async name => JSON.parse(await fs.readFile(path.join(options.stateDir, name), "utf8"))));
   assert.ok(states.some(state => state.status === "sent"));
   assert.ok(states.some(state => state.status === "failed" && state.deliveredParts === 1 && state.discussion.questions.length === 20));
-  console.log("OK announce-discussion-selftest: twenty bounded RU/HY pairs, exact final question hash + semantic review provenance required, no unreviewed/legacy delivery, whole-pair chunks, successful-publication/private-only gates, durable dedup and partial failure without retry");
+  console.log("OK announce-discussion-selftest: twenty bounded RU/HY pairs, exact final question hash + semantic review provenance required, no unreviewed/legacy delivery, whole-pair chunks, successful-publication/admin-group-only gates, durable dedup and partial failure without retry");
 } finally { await fs.rm(root, { recursive: true, force: true }); }

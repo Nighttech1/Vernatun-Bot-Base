@@ -18,6 +18,7 @@ import {
 } from "./generateAnnounce.js";
 import { clearAwaitingAnnouncePromptReplace } from "./announcePromptAwait.js";
 import { publishAnnounceApproved } from "./publishApproved.js";
+import { startMeetingDiscussionAfterPublish, type DiscussionOptions } from "./meetingDiscussion.js";
 import { extractAnnouncementTopic } from "../broadcaster/announcementTopic.js";
 import { renderAnnouncePoster } from "./renderAnnouncePoster.js";
 import { generateSubscriptionAnnouncePhoto, usesSubscriptionAnnouncePhoto } from "./subscriptionPhoto.js";
@@ -279,7 +280,8 @@ async function buildAndSendAnnounceDraft(
     : ["🎨 " + (directorReview.verdict === "remarks" ? "Замечания к афише" : "Проверка недоступна"), ...directorReview.remarks.map(text => "• " + text), "Можно перегенерировать афишу."].join("\n");
 
   const previewDestination = resolveAnnouncePublishDestinations(env, (await getChatRoutingSnapshot(prisma)).listenMode);
-  const destHint = formatPublishDestinationsHint(previewDestination);
+  const destHint = formatPublishDestinationsHint(previewDestination) +
+    ". После публикации в клубе 20 вопросов по теме получит только чат администраторов.";
   const fullCaption =
     `<b>📋 Префлайт анонса</b>\n\n${escapeHtml(gen.data.post_text)}\n\n` +
     `<i>Куда уйдёт после «Одобрить»:</i> ${escapeHtml(destHint)}` + (reviewPlain ? `\n\n${escapeHtml(reviewPlain)}` : "");
@@ -394,6 +396,7 @@ export function registerPreflightPoster(
   prisma: PrismaClient,
   env: EnvShape,
   aiKeys: AiEnvKeys,
+  discussionOptions?: DiscussionOptions,
 ): void {
   bot.command("draft_post", async (ctx) => {
     if (!(await requirePrivateCartelMember(ctx, prisma, env))) return;
@@ -459,16 +462,28 @@ export function registerPreflightPoster(
       await ctx.reply(`Ошибка публикации: ${pub.error}\n\nПолная публикация не подтверждена: часть сообщений могла отправиться. Автоматически повторно пост не отправляю.`);
       return;
     }
-    const okNote =
+    let okNote =
       pub.warnings != null && pub.warnings.length > 0
         ? `✅ Опубликовано в ${pub.sent} из целей.\n\n⚠️ ${pub.warnings}`
         : "✅ Пост успешно опубликован.";
+    if (!pub.testOnly) {
+      const topic = extractAnnouncementTopic(d.sourceBrief) ?? extractAnnouncementTopic(d.postText) ?? d.fields.title.trim();
+      try {
+        const dispatch = await startMeetingDiscussionAfterPublish(bot.telegram, uid, d.preflightMessageId, topic, pub, discussionOptions);
+        if (dispatch.started) {
+          okNote += "\n🗣 Готовлю 20 вопросов для чата администраторов.";
+        } else if (dispatch.reason !== "duplicate") {
+          okNote += "\n⚠️ Не удалось определить тему для вопросов.";
+        }
+      } catch {
+        okNote += "\n⚠️ Не удалось запустить подготовку вопросов. Анонс уже опубликован.";
+      }
+    }
     try {
       await ctx.editMessageCaption(okNote).catch(() => {});
     } catch {
       await ctx.reply(okNote);
     }
-    // Questions are a separate explicit private action, never a publication side effect.
     } finally {
       publishingByAdmin.delete(uid);
     }

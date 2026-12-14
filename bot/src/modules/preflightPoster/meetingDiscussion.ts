@@ -6,6 +6,8 @@ import { DATA_DIR } from "../shared/paths.js";
 import { SUBSCRIPTION_QUEUE_ROOT, type SubscriptionPhotoOptions } from "./subscriptionPhoto.js";
 
 export const DISCUSSION_FORMAT = "ru-hy-v2-answer-reviewed" as const;
+// Intentionally independent of the public announcement and broadcast targets.
+export const QUESTIONS_ADMIN_CHAT_ID = -1004460503407;
 export const DISCUSSION_WORKER_BUDGET_MS = 900_000;
 export const DISCUSSION_WAIT_MS = 960_000;
 export type DiscussionStage = "candidate" | "review" | "repair-1" | "review-after-repair-1" | "repair-2" | "review-after-repair-2" | "unknown";
@@ -14,7 +16,7 @@ export type MeetingDiscussionFailure = { ok: false; error: string; jobId?: strin
 export type AnswerReview = { version: 1; status: "passed"; reviewerThreadId: string; checkedPairs: 190; questionSha256: string; repairRounds: 0 | 1 | 2 };
 export type MeetingDiscussion = { format: typeof DISCUSSION_FORMAT; topic: string; questions: { ru: string; hy: string }[]; answerReview: AnswerReview };
 export type DiscussionDeliveryResult = { ok: true; deliveredParts: number } | { ok: false; deliveredParts: number };
-type DiscussionOptions = SubscriptionPhotoOptions & { stateDir?: string };
+export type DiscussionOptions = SubscriptionPhotoOptions & { stateDir?: string };
 
 type DiscussionDraft = Omit<MeetingDiscussion, "answerReview">;
 
@@ -152,11 +154,10 @@ export async function startMeetingDiscussionAfterPublish(
   adminUserId: number,
   preflightMessageId: number,
   topic: string,
-  caption: string,
-  publication: { ok: boolean; sent?: number },
+  publication: { ok: boolean; sent?: number; testOnly?: boolean },
   options: DiscussionOptions = {},
 ): Promise<{ started: true; done: Promise<DiscussionDeliveryResult> } | { started: false; reason: "duplicate" | "invalid" | "publication_failed" }> {
-  if (publication?.ok !== true || !Number.isSafeInteger(publication.sent) || (publication.sent ?? 0) <= 0) {
+  if (publication?.ok !== true || publication.testOnly || !Number.isSafeInteger(publication.sent) || (publication.sent ?? 0) <= 0) {
     return { started: false, reason: "publication_failed" };
   }
   if (!Number.isSafeInteger(adminUserId) || adminUserId <= 0 || !Number.isSafeInteger(preflightMessageId) || preflightMessageId <= 0 || !topic.trim() || topic.length > 500) {
@@ -177,14 +178,14 @@ export async function startMeetingDiscussionAfterPublish(
   const done = (async (): Promise<DiscussionDeliveryResult> => {
     let deliveredParts = 0;
     try {
-      // Always the approving admin's private chat, never any publication target.
-      await telegram.sendMessage(adminUserId, "🗣 Анонс опубликован. Готовлю 20 коротких вопросов с армянским переводом и отдельно проверяю, чтобы ответы на них не повторялись…");
-      const generated = await generateMeetingDiscussion(topic, caption.slice(0, 8000), options);
+      // Use only the approved topic. Never read a newer meeting or pass along private notes.
+      const generated = await generateMeetingDiscussion(topic, `Тема: ${topic}`, options);
       if (!generated.ok) throw new Error(generated.error);
       state.status = "sending"; state.questionJobId = generated.jobId; state.discussion = generated.discussion;
       await save();
       for (const part of formatMeetingDiscussion(generated.discussion)) {
-        await telegram.sendMessage(adminUserId, part);
+        if (deliveredParts > 0) await new Promise(resolve => setTimeout(resolve, 1100));
+        await telegram.sendMessage(QUESTIONS_ADMIN_CHAT_ID, part);
         deliveredParts++;
         state.deliveredParts = deliveredParts;
         await save();
@@ -197,8 +198,8 @@ export async function startMeetingDiscussionAfterPublish(
       await save().catch(() => {});
       await telegram.sendMessage(adminUserId,
         deliveredParts > 0
-          ? "⚠️ Анонс уже опубликован, но не все вопросы удалось доставить в личку. Результат сохранён; повторной публикации и автоматической повторной рассылки не будет."
-          : "⚠️ Анонс уже опубликован, но 20 вопросов сейчас подготовить или отправить не удалось. Сам анонс повторно не отправляю.").catch(() => {});
+          ? "⚠️ Анонс опубликован, но в чат администраторов дошла только часть вопросов. Повторно анонс не отправляйте."
+          : "⚠️ Анонс опубликован, но подготовить или доставить вопросы в чат администраторов не удалось. Повторно анонс не отправляйте.").catch(() => {});
       return { ok: false, deliveredParts };
     }
   })();
