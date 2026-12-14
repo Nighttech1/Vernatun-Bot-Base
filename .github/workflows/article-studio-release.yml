@@ -13,9 +13,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Test queue, revisions, images and publication receipts
-        run: python3 -B -m unittest discover -s scripts/articles
-      - name: Release only the article service
+      - name: Verify article service readiness
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
@@ -37,16 +35,46 @@ jobs:
           unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
           opts=(-p 22 -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
           remote="$SSH_USER@$SSH_HOST"
-          tar czf "$ssh_dir/service.tgz" -C scripts/articles desk.py produce.py syndicate.py install.sh
-          archive="/home/Infinity/vernatun-articles-$GITHUB_SHA.tgz"
-          ssh -T "${opts[@]}" "$remote" "set -Ce; umask 077; cat > '$archive'" < "$ssh_dir/service.tgz"
-          trap 'ssh -T "${opts[@]}" "$remote" "rm -f -- $archive" || true; rm -rf "$ssh_dir"' EXIT
-          ssh -T "${opts[@]}" "$remote" "sudo -n bash -s -- $GITHUB_SHA" <<'VPS'
-          set -euo pipefail
-          [[ "$1" =~ ^[0-9a-f]{40}$ ]]
-          stage=$(mktemp -d)
-          trap 'rm -rf "$stage"' EXIT
-          tar xzf "/home/Infinity/vernatun-articles-$1.tgz" --no-same-owner -C "$stage"
-          bash "$stage/install.sh"
+          ssh -T "${opts[@]}" "$remote" "sudo -n bash -s" <<'VPS'
+          set -eu
+          for i in {1..5}; do
+           if find /var/lib/vernatun-articles -name 'preview-*.json' -print -quit | grep -q .; then break; fi
+           sleep 15
+          done
+          cd /
+          runuser -u content-factory -- node - <<'NODE'
+          const fs=require('fs'),base='/var/lib/vernatun-articles/';
+          const entries=fs.readdirSync(base).filter(x=>x.startsWith('V-'));
+          const hash=b=>require('crypto').createHash('sha256').update(b).digest('hex');
+          let topics=0;
+          for (const id of entries) {
+            const path=base+id+'/';
+            if(JSON.parse(fs.readFileSync(path+'meta.json')).id===id) topics++;
+            if (!fs.existsSync(path+'article.json'))continue;
+            let data=fs.readFileSync(path+'article.json');
+            const a=JSON.parse(data),photos=a.blocks.filter(b=>b.type==='image');
+            if(!photos.every(b=>hash(fs.readFileSync(path+b.file))===b.sha256)) throw Error('media mismatch');
+            console.log('EDITOR_OK',id,a.revision,a.reviewedByEditor,photos.length);
+            let file=path+'preview-'+a.revision+'.json';
+            if(fs.existsSync(file))console.log('PREVIEW_CONFIRMED',id,JSON.parse(fs.readFileSync(file)).hash===hash(data));
+          }
+          console.log('FACTORY_TOPICS',topics);
+          NODE
+          journalctl -u vernatun-bot -n 220 -o cat | grep -F '[articles] review/delivery unavailable' | grep -v ' local$' | tail -3 || true
+          systemctl is-active vernatun-bot vernatun-site-publisher.timer
+          curl -L -4s -o /dev/null --max-time 12 -w 'CALENDAR %{http_code}\n' https://vernatunspeakclub.com/api/lounge/calendar || true
+          systemctl show vernatun-article-author -p ActiveState -p Result -p ExecMainStatus
+          python3 - <<'PY'
+          import json, pathlib, subprocess
+          for f in pathlib.Path('/var/lib/vernatun-article-jobs').glob('*/progress.json'):
+           x=json.loads(f.read_bytes())
+           print('ISSUE',f.parent.name,x.get('attempts'),str(x.get('reason'))[:40])
+          PY
+          journalctl -u vernatun-bot -n 160 -o cat | grep -F '[articles] review/delivery unavailable' | tail -4 || true
+          df -h /var/lib/vernatun-articles | tail -1
+          systemctl is-active vernatun-article-author.timer vernatun-article-import.timer
+          journalctl -u vernatun-article-author -u vernatun-article-import -n 75 --no-pager -o cat | grep -E '^(SHEET_|REVIEW_READY|ARTICLE_ERROR|PASSED|WRITING|EDITING|PHOTO|HOLD|PermissionError|FileNotFoundError|ValueError|Traceback|TypeError|ModuleNotFoundError|.*Failed at step)' | tail -20 || true
+          find /var/lib/vernatun-articles -mindepth 2 -maxdepth 2 -type f -printf '%f\n' | sort | uniq -c
+          find /var/lib/vernatun-article-jobs -type f -printf '%f\n' | cut -c1-12 | sort | uniq -c | head -18
+          echo "audit 457fb23c051f853f5718bfda9f3e6a4aa5270912"
           VPS
-          # revision bac4510d0e6e3d73e422050afe291fdbd787c52a
