@@ -1,0 +1,52 @@
+import unittest,tempfile,datetime
+from unittest.mock import patch
+import desk,produce
+from desk import topics, requested, sha, read, atomic, import_ready, Path
+
+def sample():
+    header=['ID']+['']*5+['Тема статьи']
+    row=['V-202612-ART-1406','','','','Образование','','Бесплатные курсы армянского языка','','Как выбрать курс','','https://www.example.org/a https://www.example.org/b','','','В очереди']+['']*7+['Факты\nВопрос?']
+    return ','.join(header)+'\n'+','.join(row)
+def fake(task, data, images=(),art=False):
+    if images:
+        assert len(images)==2
+        return dict(facts=True,images=True,layout=True,copy=True,remarks=[]),'editor'
+    section=[dict(type='p',text='Первый абзац про учёбу. '*12),dict(type='image',query='Yerevan',alt='Класс',visual='Школа'),dict(type='h2',text='Как выбрать'),dict(type='p',text='Второй абзац про учёбу. '*14)]
+    return dict(title='Зимняя школа в Армении',description='Как выбрать программу и понять, сколько времени понадобится.',slug='test-article',blocks=section*2),'writer'
+class DeskTests(unittest.TestCase):
+    def setUp(self):
+        self.day=datetime.date(2026,12,14)
+        self.meta=list(topics(sample(),self.day))[0]
+    def test_intake(self):
+        self.assertFalse(list(topics(sample(),self.day+datetime.timedelta(days=7))))
+        self.assertFalse(list(topics(sample().replace('Образование','Другой тег'),self.day)))
+        self.assertFalse(list(topics(sample().replace('В очереди','Выпущено'),self.day)))
+        self.assertFalse(list(topics(sample().replace('https:','file:'),self.day)))
+    def test_loop(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(produce,'run',fake), patch.object(produce,'image',lambda b,s:(b'\xff\xd8\xff'+bytes([len(s)])*10000,'CC0')):
+            root=Path(tmp)
+            d=root/self.meta['id'];d.mkdir();atomic(d/'meta.json',self.meta)
+            for rev in (1,2):
+                work=root/(d.name+'-'+str(rev));work.mkdir()
+                produce.generate(self.meta,requested(d),work)
+                import_ready(d,root)
+                a=d/'article.json'
+                self.assertEqual(read(a)['revision'],rev)
+                self.assertIsNone(requested(d))
+                vote=d/f'decision-{rev}.json'
+                decision=dict(id=d.name,revision=rev,hash='wrong',action='changes',comment='Проще')
+                atomic(vote,decision)
+                self.assertIsNone(requested(d))
+                decision.update(hash=sha(a.read_bytes()))
+                if rev==2: decision.update(action='approve')
+                atomic(vote,decision)
+            self.assertIsNone(requested(d))
+            self.assertTrue((d/'article-1.json').exists())
+    def test_rejected(self):
+        def reject(*args):
+            a,t=fake(*args)
+            if t=='editor': a['images']=False
+            return a,t
+        with tempfile.TemporaryDirectory() as tmp, patch.object(produce,'run',reject), patch.object(produce,'image',lambda b,s:(b'\xff\xd8\xff'+bytes([len(s)])*10000,'CC0')):
+            with self.assertRaises(produce.StageError): produce.generate(self.meta,(1,{},''),Path(tmp))
+            self.assertFalse((Path(tmp)/'ready.json').exists())

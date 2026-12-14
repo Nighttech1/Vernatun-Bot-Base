@@ -13,18 +13,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify read-only article source
-        run: |
-          python3 - <<'PY'
-          import urllib.request,csv,io
-          for url in ['export?format=csv&gid=1168447911','gviz/tq?tqx=out:csv&gid=1168447911&headers=1']:
-           try:
-            u='https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/'+url
-            r=list(csv.reader(io.StringIO(urllib.request.urlopen(u,timeout=15).read().decode("utf-8-sig"))))
-            print("SHEET_READ",len(r),r[0][0]=="ID" and r[0][6]=="Тема статьи")
-           except Exception as e:print("SHEET_ERROR", type(e).__name__,getattr(e,'code','-'))
-          PY
-      - name: Verify article service readiness
+      - name: Test queue, revisions, images and publication receipts
+        run: python3 -B -m unittest discover -s scripts/articles
+      - name: Release only the article service
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
@@ -46,14 +37,16 @@ jobs:
           unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
           opts=(-p 22 -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
           remote="$SSH_USER@$SSH_HOST"
-          ssh -T "${opts[@]}" "$remote" "sudo -n bash -s" <<'VPS'
-          set -eu
-          runuser -u vernatun-announce -- env CODEX_HOME=/var/lib/vernatun-announce/codex-home /opt/vernatun-announce/runtime/node_modules/.bin/codex login status
-          stat -c '%U:%G %a' /var/lib/vernatun-announce/codex-home
-          command -v curl
-          node -v
-          for query in 'export?format=csv&gid=1168447911' 'gviz/tq?tqx=out:csv&gid=1168447911&headers=1'; do
-           curl -4sfL --max-time 15 "https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/$query" | python3 -c 'import sys,csv; rows=list(csv.reader(sys.stdin)); print("SHEET",len(rows),bool(rows and "Тема статьи" in rows[0]))'
-          done
-          systemctl show vernatun-announce -p Environment --value | python3 -c 'import sys,shlex;print("RUNTIME_KEYS",[x.partition("=")[0] for x in shlex.split(sys.stdin.read()) if x.partition("=")[0] in ["HTTPS_PROXY","ALL_PROXY","CODEX_HOME","VERNATUN_CODEX_BIN"]])'
+          tar czf "$ssh_dir/service.tgz" -C scripts/articles desk.py produce.py syndicate.py install.sh
+          archive="/home/Infinity/vernatun-articles-$GITHUB_SHA.tgz"
+          ssh -T "${opts[@]}" "$remote" "set -Ce; umask 077; cat > '$archive'" < "$ssh_dir/service.tgz"
+          trap 'ssh -T "${opts[@]}" "$remote" "rm -f -- $archive" || true; rm -rf "$ssh_dir"' EXIT
+          ssh -T "${opts[@]}" "$remote" "sudo -n bash -s -- $GITHUB_SHA" <<'VPS'
+          set -euo pipefail
+          [[ "$1" =~ ^[0-9a-f]{40}$ ]]
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          tar xzf "/home/Infinity/vernatun-articles-$1.tgz" --no-same-owner -C "$stage"
+          bash "$stage/install.sh"
           VPS
+          # revision 189c2d2e4f540bfd17d13cb02900e95a8a336ccc
