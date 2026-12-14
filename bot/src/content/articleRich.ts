@@ -1,0 +1,104 @@
+import { createHash } from "node:crypto";
+import { lstat, readFile } from "node:fs/promises";
+import path from "node:path";
+import { Input, type Telegram } from "telegraf";
+import sharp from "sharp";
+
+type ImageBlock = { type: "image"; url: string; file?: string; sha256?: string; alt: string; rights: string };
+type ArticleBlock = { type: "p" | "h2" | "h3"; text: string } | ImageBlock;
+export type ArticleDraft = {
+  id: string; revision: number; status: string; reviewedByEditor: boolean;
+  slug: string; tag: string; title: string; description: string;
+  blocks: ArticleBlock[]; sources: {title: string; url: string}[];
+};
+export type Version = { article: ArticleDraft; dir: string; hash: string };
+export const articleId = /^V-\d{6}-ART-\d{1,12}$/;
+export const digest = (raw: Buffer) => createHash("sha256").update(raw).digest("hex");
+const esc = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+
+function https(raw: string) {
+  const u = new URL(raw);
+  if (u.protocol !== "https:" || u.username || u.password || u.port || raw.length > 2000) throw Error("Unsafe link");
+  return esc(u.href);
+}
+
+export async function loadVersion(root: string, id: string): Promise<Version> {
+  if (!articleId.test(id)) throw Error("Invalid article ID");
+  const dir = path.join(root, id), filename = path.join(dir, "article.json");
+  const file = await lstat(filename);
+  if (!file.isFile() || file.size > 300_000 || !(await lstat(dir)).isDirectory()) throw Error("Invalid draft");
+  const raw = await readFile(filename);
+  const article: ArticleDraft = JSON.parse(raw.toString("utf8"));
+  if (article.id !== id || !Number.isSafeInteger(article.revision) || article.revision < 1 ||
+      !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(article.slug) || !article.title.trim() || !article.tag.trim() ||
+      !Array.isArray(article.blocks) || article.blocks.length > 400 || !Array.isArray(article.sources) || article.sources.length > 30)
+    throw Error("Invalid article fields");
+  return { article, dir, hash: digest(raw) };
+}
+
+export async function renderArticle({article: a, dir}: Version) {
+  const lines = [`<p><b>ВЕРНАТУН · ${esc(a.tag)}</b></p>`, `<h1>${esc(a.title)}</h1>`];
+  if (a.description && a.blocks[0]?.type === "p" && a.blocks[0].text !== a.description)
+    lines.push(`<p><i>${esc(a.description)}</i></p>`);
+  const media: { id:string; media: {type:"photo";media:string} }[] = [];
+  const attachments: Record<string, ReturnType<typeof Input.fromBuffer>> = {};
+  let images = 0, afterParagraph = false, hasInterior = false, seenParagraph = false, bytes = 0;
+  for (const block of a.blocks) {
+    if (block.type === "image") {
+      if (++images > 50 || !block.alt.trim() || !block.rights.trim()) throw Error("Invalid photo");
+      if (seenParagraph) afterParagraph = true;
+      let url: string;
+      const file = block.file ?? (block.url?.startsWith("media/") ? block.url : undefined);
+      if (file) {
+        if (!/^media\/[A-Za-z0-9_-]{1,120}\.(?:jpg|jpeg|webp|png)$/i.test(file)) throw Error("Invalid media name");
+        const location = path.join(dir, file);
+        const item = await lstat(location);
+        if (!(await lstat(path.join(dir, "media"))).isDirectory() || !item.isFile() || item.size > 10_000_000 ||
+            (bytes += item.size) > 46_000_000) throw Error("Invalid local media");
+        const data = await readFile(location);
+        if (digest(data) !== block.sha256) throw Error("Media changed since editor review");
+        // Telegram treats WebP as stickers in some paths. Normalize images for reliable photo uploads.
+        const jpeg = await sharp(data, {limitInputPixels: 40_000_000}).rotate().resize({ width: 2200, height: 2200, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 90 }).toBuffer();
+        const id = "pic" + images;
+        attachments[id] = Input.fromBuffer(jpeg, id + ".jpg");
+        media.push({id, media:{type:"photo", media:"attach://" + id}});
+        url = "tg://photo?id=" + id;
+      } else url = https(block.url);
+      lines.push(`<figure><img src="${url}"/><figcaption>${esc(block.alt)}<cite>${esc(block.rights)}</cite></figcaption></figure>`);
+    } else if (["p","h2","h3"].includes(block.type) && block.text.trim()) {
+      if (block.type === "p") {
+        seenParagraph = true;
+        if (afterParagraph) hasInterior = true;
+      }
+      lines.push(`<${block.type}>${esc(block.text)}</${block.type}>`);
+    } else throw Error("Invalid text block");
+  }
+  if (!hasInterior) throw Error("An image between paragraphs is required");
+  if (a.sources.length) {
+    lines.push("<hr/><h3>Источники</h3>");
+    for (const src of a.sources) lines.push(`<p><a href="${https(src.url)}">${esc(src.title)}</a></p>`);
+  }
+  const html = lines.join("\n");
+  if (html.length > 32768) throw Error("Article exceeds Telegram limits");
+  return { html, media, attachments };
+}
+
+// Telegraf 4 does not yet type sendRichMessage. Its raw callApi still handles multipart,
+// proxy and cancellation. In multipart mode rich_message must be serialized explicitly.
+export async function sendArticle(telegram: Telegram, recipient: string | number, content: Awaited<ReturnType<typeof renderArticle>>, preview?: {revision:number; key:string}) {
+  const {html, media, attachments} = content;
+  const prefix = preview ? `<p><b>Статья подготовлена на согласование · версия ${preview.revision}</b></p>\n` : "";
+  if (prefix.length + html.length > 32768) throw Error("Preview exceeds Telegram limits");
+  const rich = { html: prefix + html, ...(media.length ? { media } : {}) };
+  const payload = {
+    chat_id: recipient, rich_message: media.length ? JSON.stringify(rich) : rich, ...attachments,
+    ...(preview ? {protect_content: true, reply_markup: {inline_keyboard:[[
+      {text:"Аппрув",callback_data:"art:ok:"+preview.key},
+      {text:"Замечания",callback_data:"art:rev:"+preview.key},
+    ]]}} : {}),
+  };
+  const api = telegram as unknown as {callApi(method: "sendRichMessage", args: typeof payload, options: {signal: AbortSignal}): Promise<{message_id:number}>};
+  const sent = await api.callApi("sendRichMessage", payload, {signal:AbortSignal.timeout(90_000)});
+  if (!Number.isSafeInteger(sent.message_id) || sent.message_id <= 0) throw Error("Unconfirmed send");
+  return sent.message_id;
+}
