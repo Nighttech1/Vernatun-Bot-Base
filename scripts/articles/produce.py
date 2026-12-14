@@ -1,6 +1,6 @@
 """One writer per timer invocation. Never writes approval records or contacts Telegram."""
 from desk import (ROOT,JOBS,TAGS,atomic,read,dirs,requested,require,validate,sha,today)
-import json,os,subprocess,tempfile,time,re,urllib.parse,shutil
+import json,os,subprocess,tempfile,time,re,urllib.parse
 from pathlib import Path
 HOME=Path(os.environ.get('CODEX_HOME','/var/lib/vernatun-announce/codex-home'))
 BIN=os.environ.get('VERNATUN_CODEX_BIN','/opt/vernatun-announce/runtime/node_modules/.bin/codex')
@@ -53,7 +53,8 @@ def image(block,skip):
             re.fullmatch(r'exec-[a-f0-9-]+\.png',path.name) and path.stat().st_mtime>start-10 and 5000<path.stat().st_size<9900000)
     raw=path.read_bytes()
     require(raw.startswith(b'\x89PNG') and sha(raw) not in skip)
-    return raw,'Иллюстрация Вернатуна, создана с помощью ИИ'
+    # Only this invocation's generated PNG. Never touch other jobs' images.
+    return raw,'Иллюстрация Вернатуна, создана с помощью ИИ',path
 
 WRITER="""Ты автор русскоязычного журнала для армянской диаспоры. Проверь обе ссылки поиском, сопоставь с актуальными первоисточниками. Не копируй их текст. 
 Напиши полезную живую статью с конкретными примерами. Сними просроченную привязку, исключи сомнительные факты. Если тема потеряла смысл или не удалось проверить — {"hold":true}.
@@ -66,7 +67,10 @@ EDITOR="""Ты независимый начальник отдела стате
 def generate(meta,job,work):
     rev,previous,comment=job
     brief=dict(topic=meta,previous=previous,ownerFeedback=comment)
-    for attempt in range(2):
+    checkpoint=read(work/'edit.json')
+    first=checkpoint.get('next',0)
+    if first: brief.update(editorFeedback=checkpoint['remarks'],previous=checkpoint['article'])
+    for attempt in range(first, first+2):
         print('WRITING',meta['id'],rev,attempt,flush=True)
         cache=work/f'copy-{attempt}.json'
         if not cache.exists():
@@ -87,11 +91,14 @@ def generate(meta,job,work):
             print('PHOTO',meta['id'],len(images)+1,flush=True)
             key=work/f'photo-{attempt}-{len(images)}.json'
             if not key.exists():
-                raw,rights=image(b,used)
+                raw,rights,*generated=image(b,used)
                 digest=sha(raw)
                 fname=f'v{rev}-{digest}.'+('png' if raw.startswith(b'\x89PNG') else 'jpg')
                 atomic(work/fname,raw)
                 atomic(key,dict(file=fname,rights=rights,sha256=digest))
+                if generated and sha((work/fname).read_bytes())==digest:
+                    try: generated[0].unlink()
+                    except OSError: pass
             entry=read(key)
             require(re.fullmatch('v[0-9]+-[a-f0-9]{64}[.](png|jpg)',entry['file']))
             location=work/entry['file']
@@ -102,13 +109,32 @@ def generate(meta,job,work):
         print('EDITING',meta['id'],flush=True)
         verdict,reviewer=run(EDITOR,dict(article=a,ownerFeedback=comment),images)
         require(reviewer!=saved['thread'])
+        atomic(work/f'review-{attempt}.json',verdict)
+        print('REVIEW_FLAGS',meta['id'],','.join(k for k in ('facts','images','layout','copy') if verdict.get(k) is not True) or 'checked',flush=True)
         if all(verdict.get(k) is True for k in ['facts','images','layout','copy']) and verdict.get('remarks')==[]:
             a.update(status='review',reviewedByEditor=True)
             validate(a,meta,rev)
             atomic(work/'ready.json',a)
             return
         brief.update(editorFeedback=verdict.get('remarks'),previous=a)
+        atomic(work/'edit.json',dict(next=attempt+1,article=a,remarks=verdict.get('remarks')))
     raise StageError('editor_hold')
+
+def release_staging(d):
+    # Release only duplicate stage images after the bot owns the same approved bytes.
+    a=read(d/'article.json')
+    if not a: return
+    work=JOBS/(d.name+'-'+str(a['revision']))
+    if not work.is_dir() or work.is_symlink() or read(work/'ready.json')!=a: return
+    for b in a['blocks']:
+        if b['type']=='image':
+            require(re.fullmatch(r'media/v[0-9]+-[a-f0-9]{64}\.(jpg|png)',b['file']))
+            require(sha((d/b['file']).read_bytes())==b['sha256'])
+    for p in work.iterdir():
+        if re.fullmatch(r'v[0-9]+-[a-f0-9]{64}\.(jpg|png)',p.name):
+            p.unlink()
+    atomic(work/'collected.json',dict(revision=a['revision']))
+    (work/'ready.json').unlink()
 
 def produce():
     busy=read(Path('/var/lib/vernatun-announce/worker-status.json'))
@@ -117,6 +143,7 @@ def produce():
     for d in dirs():
         meta=read(d/'meta.json')
         if not meta or meta['id']!=d.name or meta['tag'] not in TAGS: continue
+        release_staging(d)
         job=requested(d)
         if not job: continue
         work=JOBS/(d.name+'-'+str(job[0]))

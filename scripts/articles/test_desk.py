@@ -32,6 +32,11 @@ class DeskTests(unittest.TestCase):
                 import_ready(d,root)
                 a=d/'article.json'
                 self.assertEqual(read(a)['revision'],rev)
+                with patch.object(produce,'JOBS',root):
+                    produce.release_staging(d)
+                    self.assertTrue((work/'collected.json').exists())
+                    self.assertFalse(list(work.glob('*.jpg')))
+                    self.assertTrue(all((d/b['file']).is_file() for b in read(a)['blocks'] if b['type']=='image'))
                 self.assertIsNone(requested(d))
                 vote=d/f'decision-{rev}.json'
                 decision=dict(id=d.name,revision=rev,hash='wrong',action='changes',comment='Проще')
@@ -50,3 +55,4 @@ class DeskTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(produce,'run',reject), patch.object(produce,'image',lambda b,s:(b'\xff\xd8\xff'+bytes([len(s)])*10000,'CC0')):
             with self.assertRaises(produce.StageError): produce.generate(self.meta,(1,{},''),Path(tmp))
             self.assertFalse((Path(tmp)/'ready.json').exists())
+            self.assertEqual(read(Path(tmp)/'edit.json')['next'],2)
