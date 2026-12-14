@@ -37,18 +37,20 @@ jobs:
           remote="$SSH_USER@$SSH_HOST"
           ssh -T "${opts[@]}" "$remote" "sudo -n bash -s" <<'VPS'
           set -eu
-          d=/var/lib/vernatun-articles/V-202612-ART-1406
-          namei -l "$d/meta.json"
-          id -nG content-factory | tr ' ' '\n' | grep '^vernatun-articles$' || echo NEEDS_GROUP
-          stat -c '%U %G %a %n' /var/lib/vernatun-articles /var/lib/vernatun-article-jobs
-          find /var/lib/vernatun-articles -type d -maxdepth 1 -exec stat -c '%U %G %a' {} + | sort | uniq -c
-          if ! runuser -u content-factory -- test -r "$d/meta.json"; then
-            usermod -aG vernatun-articles content-factory
-            if ! runuser -u content-factory -- test -r "$d/meta.json"; then
-             find /var/lib/vernatun-articles -maxdepth 3 -type d -user vernatun-bot -exec chgrp vernatun-articles {} + -exec chmod 2750 {} +
-             find /var/lib/vernatun-articles -maxdepth 3 -type f -user vernatun-bot \( -name meta.json -o -name article.json -o -name '*.jpg' -o -name '*.png' \) -exec chgrp vernatun-articles {} + -exec chmod 640 {} +
-            fi
-          fi
+          cd /
+          runuser -u content-factory -- id -Gn | tr ' ' '\n' | grep vernatun-articles || echo NO_RUNTIME_GROUP
+          runuser -u content-factory -- node - <<'NODE'
+          const fs=require('fs'),base='/var/lib/vernatun-articles/';
+          try {console.log('FACTORY_LIST',fs.readdirSync(base).filter(x=>x.startsWith("V-")).length);
+          const file=base+'V-202612-ART-1406/meta.json';
+          console.log('FACTORY_READ_REAL', JSON.parse(fs.readFileSync(file,'utf8')).id==="V-202612-ART-1406");
+          try{fs.accessSync(file,fs.constants.W_OK);console.log('unexpected writable')}catch{console.log('FACTORY_READ_ONLY')}
+          }catch(e){ console.log("FACTORY_ERR",e.code); }
+          NODE
+          command -v test
+          test -x /usr/bin/test && echo TEST_BIN
+          if command -v getfacl >/dev/null; then getfacl -n /var/lib/vernatun-articles/V-202612-ART-1406/meta.json; fi
+          journalctl -u vernatun-article-author -n 20 -o cat | grep -E '^ *(PermissionError|[[:alpha:]]*Error|HOLD|PASSED|EDITING|PHOTO|WRITING)' || true
           runuser -u content-factory -- test -r /var/lib/vernatun-articles/V-202612-ART-1406/meta.json && echo FACTORY_READ_OK || echo FACTORY_READ_FAILED
           systemctl show vernatun-article-author -p ActiveState -p Result -p ExecMainStatus
           python3 - <<'PY'
@@ -63,5 +65,5 @@ jobs:
           journalctl -u vernatun-article-author -u vernatun-article-import -n 75 --no-pager -o cat | grep -E '^(SHEET_|REVIEW_READY|ARTICLE_ERROR|PASSED|WRITING|EDITING|PHOTO|HOLD|PermissionError|FileNotFoundError|ValueError|Traceback|TypeError|ModuleNotFoundError|.*Failed at step)' | tail -20 || true
           find /var/lib/vernatun-articles -mindepth 2 -maxdepth 2 -type f -printf '%f\n' | sort | uniq -c
           find /var/lib/vernatun-article-jobs -type f -printf '%f\n' | cut -c1-12 | sort | uniq -c | head -18
-          echo "audit 51c9e24b9fda8689c8aa52c228fe8b142f47b627"
+          echo "audit dd96a08c5897ab70dc200e5da23e96d6ba11d743"
           VPS
