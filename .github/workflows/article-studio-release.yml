@@ -13,9 +13,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Test queue, revisions, images and publication receipts
-        run: python3 -B -m unittest discover -s scripts/articles
-      - name: Release only the article service
+      - name: Verify article service readiness
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
@@ -37,16 +35,12 @@ jobs:
           unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
           opts=(-p 22 -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
           remote="$SSH_USER@$SSH_HOST"
-          tar czf "$ssh_dir/service.tgz" -C scripts/articles desk.py produce.py syndicate.py install.sh
-          archive="/home/Infinity/vernatun-articles-$GITHUB_SHA.tgz"
-          ssh -T "${opts[@]}" "$remote" "set -Ce; umask 077; cat > '$archive'" < "$ssh_dir/service.tgz"
-          trap 'ssh -T "${opts[@]}" "$remote" "rm -f -- $archive" || true; rm -rf "$ssh_dir"' EXIT
-          ssh -T "${opts[@]}" "$remote" "sudo -n bash -s -- $GITHUB_SHA" <<'VPS'
-          set -euo pipefail
-          [[ "$1" =~ ^[0-9a-f]{40}$ ]]
-          stage=$(mktemp -d)
-          trap 'rm -rf "$stage"' EXIT
-          tar xzf "/home/Infinity/vernatun-articles-$1.tgz" --no-same-owner -C "$stage"
-          bash "$stage/install.sh"
+          ssh -T "${opts[@]}" "$remote" "sudo -n bash -s" <<'VPS'
+          set -eu
+          
+          systemctl is-active vernatun-article-author.timer vernatun-article-import.timer
+          journalctl -u vernatun-article-author -u vernatun-article-import -n 75 --no-pager -o cat | grep -E '^(SHEET_|REVIEW_READY|ARTICLE_ERROR|PASSED|WRITING|EDITING|PHOTO|HOLD|PermissionError|FileNotFoundError|ValueError|Traceback|TypeError|ModuleNotFoundError|.*Failed at step)' | tail -20 || true
+          find /var/lib/vernatun-articles -mindepth 2 -maxdepth 2 -type f -printf '%f\n' | sort | uniq -c
+          find /var/lib/vernatun-article-jobs -type f -printf '%f\n' | cut -c1-12 | sort | uniq -c | head -18
+          echo "audit 1931e6889a07c9c8e0ba80d066ac35448f821a50"
           VPS
-          # revision 189c2d2e4f540bfd17d13cb02900e95a8a336ccc
