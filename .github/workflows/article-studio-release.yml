@@ -37,7 +37,7 @@ jobs:
           remote="$SSH_USER@$SSH_HOST"
           ssh -T "${opts[@]}" "$remote" "sudo -n bash -s" <<'VPS'
           set -eu
-          for i in {1..5}; do
+          for i in {1..12}; do
            if find /var/lib/vernatun-articles -name 'preview-*.json' -print -quit | grep -q .; then break; fi
            sleep 15
           done
@@ -76,5 +76,5 @@ jobs:
           journalctl -u vernatun-article-author -u vernatun-article-import -n 75 --no-pager -o cat | grep -E '^(SHEET_|REVIEW_READY|ARTICLE_ERROR|PASSED|WRITING|EDITING|PHOTO|HOLD|PermissionError|FileNotFoundError|ValueError|Traceback|TypeError|ModuleNotFoundError|.*Failed at step)' | tail -20 || true
           find /var/lib/vernatun-articles -mindepth 2 -maxdepth 2 -type f -printf '%f\n' | sort | uniq -c
           find /var/lib/vernatun-article-jobs -type f -printf '%f\n' | cut -c1-12 | sort | uniq -c | head -18
-          echo "audit 457fb23c051f853f5718bfda9f3e6a4aa5270912"
+          echo "audit d035deae04c1b5d210117ccd3162fa61719c254a"
           VPS
