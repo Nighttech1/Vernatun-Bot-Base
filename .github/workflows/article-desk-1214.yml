@@ -95,7 +95,7 @@ jobs:
               if "index." in name:
                   assert not any("articleDesk" in l for l in lines)
                   insertions=[("import { startArticleAnnouncements }","import { registerArticleDesk }"),
-                              ("registerGrowthAttendance(bot,","const articleDesk ="),
+                              ("registerPrivateGuestGate(bot,","const articleDesk ="),
                               ("let articleAnnouncementTimer","let articleDeskTimer"),
                               ("const articleChannel =","articleDeskTimer ="),
                               ("if (articleAnnouncementTimer)", "if (articleDeskTimer)")]
