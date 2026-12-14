@@ -37,10 +37,19 @@ jobs:
           remote="$SSH_USER@$SSH_HOST"
           ssh -T "${opts[@]}" "$remote" "sudo -n bash -s" <<'VPS'
           set -eu
-          
+          runuser -u content-factory -- test -r /var/lib/vernatun-articles/V-202612-ART-1406/meta.json && echo FACTORY_READ_OK || echo FACTORY_READ_FAILED
+          systemctl show vernatun-article-author -p ActiveState -p Result -p ExecMainStatus
+          python3 - <<'PY'
+          import json, pathlib, subprocess
+          for f in pathlib.Path('/var/lib/vernatun-article-jobs').glob('*/progress.json'):
+           x=json.loads(f.read_bytes())
+           print('ISSUE',f.parent.name,x.get('attempts'),str(x.get('reason'))[:40])
+          PY
+          journalctl -u vernatun-bot -n 160 -o cat | grep -F '[articles] review/delivery unavailable' | tail -4 || true
+          df -h /var/lib/vernatun-articles | tail -1
           systemctl is-active vernatun-article-author.timer vernatun-article-import.timer
           journalctl -u vernatun-article-author -u vernatun-article-import -n 75 --no-pager -o cat | grep -E '^(SHEET_|REVIEW_READY|ARTICLE_ERROR|PASSED|WRITING|EDITING|PHOTO|HOLD|PermissionError|FileNotFoundError|ValueError|Traceback|TypeError|ModuleNotFoundError|.*Failed at step)' | tail -20 || true
           find /var/lib/vernatun-articles -mindepth 2 -maxdepth 2 -type f -printf '%f\n' | sort | uniq -c
           find /var/lib/vernatun-article-jobs -type f -printf '%f\n' | cut -c1-12 | sort | uniq -c | head -18
-          echo "audit 1931e6889a07c9c8e0ba80d066ac35448f821a50"
+          echo "audit df76b7966fa52e2eb2dde549197a745f2dc2a0b8"
           VPS
