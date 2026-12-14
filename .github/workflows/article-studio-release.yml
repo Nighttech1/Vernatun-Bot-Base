@@ -37,6 +37,18 @@ jobs:
           remote="$SSH_USER@$SSH_HOST"
           ssh -T "${opts[@]}" "$remote" "sudo -n bash -s" <<'VPS'
           set -eu
+          d=/var/lib/vernatun-articles/V-202612-ART-1406
+          namei -l "$d/meta.json"
+          id -nG content-factory | tr ' ' '\n' | grep '^vernatun-articles$' || echo NEEDS_GROUP
+          stat -c '%U %G %a %n' /var/lib/vernatun-articles /var/lib/vernatun-article-jobs
+          find /var/lib/vernatun-articles -type d -maxdepth 1 -exec stat -c '%U %G %a' {} + | sort | uniq -c
+          if ! runuser -u content-factory -- test -r "$d/meta.json"; then
+            usermod -aG vernatun-articles content-factory
+            if ! runuser -u content-factory -- test -r "$d/meta.json"; then
+             find /var/lib/vernatun-articles -maxdepth 3 -type d -user vernatun-bot -exec chgrp vernatun-articles {} + -exec chmod 2750 {} +
+             find /var/lib/vernatun-articles -maxdepth 3 -type f -user vernatun-bot \( -name meta.json -o -name article.json -o -name '*.jpg' -o -name '*.png' \) -exec chgrp vernatun-articles {} + -exec chmod 640 {} +
+            fi
+          fi
           runuser -u content-factory -- test -r /var/lib/vernatun-articles/V-202612-ART-1406/meta.json && echo FACTORY_READ_OK || echo FACTORY_READ_FAILED
           systemctl show vernatun-article-author -p ActiveState -p Result -p ExecMainStatus
           python3 - <<'PY'
@@ -51,5 +63,5 @@ jobs:
           journalctl -u vernatun-article-author -u vernatun-article-import -n 75 --no-pager -o cat | grep -E '^(SHEET_|REVIEW_READY|ARTICLE_ERROR|PASSED|WRITING|EDITING|PHOTO|HOLD|PermissionError|FileNotFoundError|ValueError|Traceback|TypeError|ModuleNotFoundError|.*Failed at step)' | tail -20 || true
           find /var/lib/vernatun-articles -mindepth 2 -maxdepth 2 -type f -printf '%f\n' | sort | uniq -c
           find /var/lib/vernatun-article-jobs -type f -printf '%f\n' | cut -c1-12 | sort | uniq -c | head -18
-          echo "audit df76b7966fa52e2eb2dde549197a745f2dc2a0b8"
+          echo "audit 51c9e24b9fda8689c8aa52c228fe8b142f47b627"
           VPS
