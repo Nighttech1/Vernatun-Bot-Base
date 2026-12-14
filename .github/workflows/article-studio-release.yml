@@ -38,32 +38,30 @@ jobs:
           ssh -T "${opts[@]}" "$remote" "sudo -n bash -s" <<'VPS'
           set -eu
           cd /
-          runuser -u content-factory -- id -Gn | tr ' ' '\n' | grep vernatun-articles || echo NO_RUNTIME_GROUP
           runuser -u content-factory -- node - <<'NODE'
           const fs=require('fs'),base='/var/lib/vernatun-articles/';
-          try {console.log('FACTORY_LIST',fs.readdirSync(base).filter(x=>x.startsWith("V-")).length);
-          const file=base+'V-202612-ART-1406/meta.json';
-          console.log('FACTORY_READ_REAL', JSON.parse(fs.readFileSync(file,'utf8')).id==="V-202612-ART-1406");
-          try{fs.accessSync(file,fs.constants.W_OK);console.log('unexpected writable')}catch{console.log('FACTORY_READ_ONLY')}
-          }catch(e){ console.log("FACTORY_ERR",e.code); }
+          const entries=fs.readdirSync(base).filter(x=>x.startsWith('V-'));
+          const hash=b=>require('crypto').createHash('sha256').update(b).digest('hex');
+          let topics=0;
+          for (const id of entries) {
+            const path=base+id+'/';
+            if(JSON.parse(fs.readFileSync(path+'meta.json')).id===id) topics++;
+            if (!fs.existsSync(path+'article.json'))continue;
+            let data=fs.readFileSync(path+'article.json');
+            const a=JSON.parse(data),photos=a.blocks.filter(b=>b.type==='image');
+            if(!photos.every(b=>hash(fs.readFileSync(path+b.file))===b.sha256)) throw Error('media mismatch');
+            console.log('EDITOR_OK',id,a.revision,a.reviewedByEditor,photos.length);
+            let file=path+'preview-'+a.revision+'.json';
+            if(fs.existsSync(file))console.log('PREVIEW_CONFIRMED',id,JSON.parse(fs.readFileSync(file)).hash===hash(data));
+          }
+          console.log('FACTORY_TOPICS',topics);
           NODE
-          command -v test
-          test -x /usr/bin/test && echo TEST_BIN
-          if command -v getfacl >/dev/null; then getfacl -n /var/lib/vernatun-articles/V-202612-ART-1406/meta.json; fi
-          journalctl -u vernatun-article-author -n 20 -o cat | grep -E '^ *(PermissionError|[[:alpha:]]*Error|HOLD|PASSED|EDITING|PHOTO|WRITING)' || true
-          runuser -u content-factory -- test -r /var/lib/vernatun-articles/V-202612-ART-1406/meta.json && echo FACTORY_READ_OK || echo FACTORY_READ_FAILED
-          systemctl show vernatun-article-author -p ActiveState -p Result -p ExecMainStatus
-          python3 - <<'PY'
-          import json, pathlib, subprocess
-          for f in pathlib.Path('/var/lib/vernatun-article-jobs').glob('*/progress.json'):
-           x=json.loads(f.read_bytes())
-           print('ISSUE',f.parent.name,x.get('attempts'),str(x.get('reason'))[:40])
-          PY
-          journalctl -u vernatun-bot -n 160 -o cat | grep -F '[articles] review/delivery unavailable' | tail -4 || true
-          df -h /var/lib/vernatun-articles | tail -1
+          journalctl -u vernatun-bot -n 220 -o cat | grep -F '[articles] review/delivery unavailable' | grep -v ' local$' | tail -3 || true
+          systemctl is-active vernatun-bot vernatun-site-publisher.timer
+          curl -L -4s -o /dev/null --max-time 12 -w 'CALENDAR %{http_code}\n' https://vernatunspeakclub.com/api/lounge/calendar || true
           systemctl is-active vernatun-article-author.timer vernatun-article-import.timer
           journalctl -u vernatun-article-author -u vernatun-article-import -n 75 --no-pager -o cat | grep -E '^(SHEET_|REVIEW_READY|ARTICLE_ERROR|PASSED|WRITING|EDITING|PHOTO|HOLD|PermissionError|FileNotFoundError|ValueError|Traceback|TypeError|ModuleNotFoundError|.*Failed at step)' | tail -20 || true
           find /var/lib/vernatun-articles -mindepth 2 -maxdepth 2 -type f -printf '%f\n' | sort | uniq -c
           find /var/lib/vernatun-article-jobs -type f -printf '%f\n' | cut -c1-12 | sort | uniq -c | head -18
-          echo "audit dd96a08c5897ab70dc200e5da23e96d6ba11d743"
+          echo "audit b431a404c6176683ea53f4beb1b247a0e8acadae"
           VPS
