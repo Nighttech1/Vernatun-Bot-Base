@@ -6,6 +6,7 @@ import { Telegraf } from "telegraf";
 import { createTelegramProxyAgent } from "./telegram/proxy.js";
 import { pingAi } from "./aiPing.js";
 import { formatBroadcastTargetsHint, resolveBroadcastTargets } from "./content/targetChat.js";
+import { registerArticleDesk } from "./content/articleDesk.js";
 import { startArticleAnnouncements } from "./content/articleAnnouncements.js";
 import { startContentScheduler } from "./content/scheduler.js";
 import {
@@ -130,6 +131,7 @@ if (resolveBotCreatorTelegramUserId(env) == null) {
 /** Переключатель строгого режима тем — до общего tap_*, иначе tap_forum_gate попадёт в симуляцию команды. */
 registerForumGateTapHandler(bot, prisma, env);
 /** Личка для не-Картеля: только /start, «Вступить в семью» и опросы — до tap_* и команд. */
+const articleDesk = registerArticleDesk(bot, env, buildAiKeys(env));
 registerGrowthAttendance(bot, prisma, env, buildAiKeys(env));
 registerPrivateGuestGate(bot, prisma, env);
 /** Расписание: личный ввод Картеля и голосовые — до остальных режимов захвата. */
@@ -386,6 +388,7 @@ registerContentPanel(bot, prisma, env, () => ({
 /** Lowest-priority private conversation: existing commands and admin captures run first. */
 registerCreatorConversation(bot, env, buildAiKeys(env), "private");
 
+let articleDeskTimer: NodeJS.Timeout | undefined;
 let articleAnnouncementTimer: NodeJS.Timeout | undefined;
 let contentSchedulerTimer: NodeJS.Timeout | undefined;
 
@@ -499,6 +502,7 @@ async function main() {
       } catch (e) {
         console.error("Одноразовая очистка админок под звания:", e);
       }
+      articleDeskTimer = articleDesk.start();
       const articleChannel = process.env.VERNATUN_ARTICLE_CHANNEL?.trim();
       if (articleChannel) articleAnnouncementTimer = startArticleAnnouncements(prisma, bot.telegram, articleChannel);
       contentSchedulerTimer = startContentScheduler({
@@ -531,6 +535,7 @@ void main().catch((e) => {
 });
 
 async function shutdown(signal: string) {
+  if (articleDeskTimer) clearInterval(articleDeskTimer);
   if (articleAnnouncementTimer) clearInterval(articleAnnouncementTimer);
   if (contentSchedulerTimer) clearInterval(contentSchedulerTimer);
   bot.stop(signal);
