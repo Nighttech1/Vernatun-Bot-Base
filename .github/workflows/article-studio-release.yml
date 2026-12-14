@@ -37,6 +37,11 @@ jobs:
           remote="$SSH_USER@$SSH_HOST"
           ssh -T "${opts[@]}" "$remote" "sudo -n bash -s" <<'VPS'
           set -eu
+          for i in {1..11}; do
+           if find /var/lib/vernatun-articles -name 'preview-*.json' -print -quit | grep -q .; then break; fi
+           if find /var/lib/vernatun-article-jobs -name progress.json -print -quit | grep -q .; then break; fi
+           sleep 10
+          done
           cd /
           runuser -u content-factory -- node - <<'NODE'
           const fs=require('fs'),base='/var/lib/vernatun-articles/';
@@ -59,9 +64,18 @@ jobs:
           journalctl -u vernatun-bot -n 220 -o cat | grep -F '[articles] review/delivery unavailable' | grep -v ' local$' | tail -3 || true
           systemctl is-active vernatun-bot vernatun-site-publisher.timer
           curl -L -4s -o /dev/null --max-time 12 -w 'CALENDAR %{http_code}\n' https://vernatunspeakclub.com/api/lounge/calendar || true
+          systemctl show vernatun-article-author -p ActiveState -p Result -p ExecMainStatus
+          python3 - <<'PY'
+          import json, pathlib, subprocess
+          for f in pathlib.Path('/var/lib/vernatun-article-jobs').glob('*/progress.json'):
+           x=json.loads(f.read_bytes())
+           print('ISSUE',f.parent.name,x.get('attempts'),str(x.get('reason'))[:40])
+          PY
+          journalctl -u vernatun-bot -n 160 -o cat | grep -F '[articles] review/delivery unavailable' | tail -4 || true
+          df -h /var/lib/vernatun-articles | tail -1
           systemctl is-active vernatun-article-author.timer vernatun-article-import.timer
           journalctl -u vernatun-article-author -u vernatun-article-import -n 75 --no-pager -o cat | grep -E '^(SHEET_|REVIEW_READY|ARTICLE_ERROR|PASSED|WRITING|EDITING|PHOTO|HOLD|PermissionError|FileNotFoundError|ValueError|Traceback|TypeError|ModuleNotFoundError|.*Failed at step)' | tail -20 || true
           find /var/lib/vernatun-articles -mindepth 2 -maxdepth 2 -type f -printf '%f\n' | sort | uniq -c
           find /var/lib/vernatun-article-jobs -type f -printf '%f\n' | cut -c1-12 | sort | uniq -c | head -18
-          echo "audit b431a404c6176683ea53f4beb1b247a0e8acadae"
+          echo "audit 1470d0f28b00cf6d2e3107fd0f9db80c1bc5e5a6"
           VPS
