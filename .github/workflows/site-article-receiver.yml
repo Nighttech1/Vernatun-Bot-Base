@@ -1,0 +1,68 @@
+name: Install approved site article receiver
+on:
+  push:
+    branches: [codex/site-article-receiver]
+    paths: [.github/workflows/site-article-receiver.yml]
+permissions:
+  contents: read
+concurrency:
+  group: vernatun-site-article-receiver
+  cancel-in-progress: false
+jobs:
+  test-and-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Nighttech1/Vernatun-site
+          ref: 586ef59aec536ecacb613ac42b39d93ddb013c9f
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/articles
+            test
+      - name: Verify offline approvals, media, restoration and retry
+        run: |
+          node --test test/article-distribution.test.mjs test/article-receiver.test.mjs
+          bash -n scripts/articles/install-receiver.sh
+      - name: Install article-only timer
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
+          SSH_USER: ${{ vars.VERNATUN_SSH_USER || secrets.VERNATUN_SSH_USER }}
+          SSH_KNOWN_HOSTS: ${{ vars.VERNATUN_SSH_KNOWN_HOSTS || secrets.VERNATUN_SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.VERNATUN_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ ]]
+          [[ "$SSH_USER" == Infinity ]]
+          test -n "$SSH_PRIVATE_KEY"
+          test -n "$SSH_KNOWN_HOSTS"
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+          options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
+          tar -C scripts/articles -czf "$ssh_dir/receiver.tgz" install-receiver.sh receiver.mjs factory.mjs distribution.mjs lib.mjs
+          digest=$(sha256sum "$ssh_dir/receiver.tgz" | cut -d' ' -f1)
+          archive="/home/Infinity/article-receiver-$GITHUB_SHA.tgz"
+          ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "set -Ce; umask 077; cat > '$archive'" < "$ssh_dir/receiver.tgz"
+          trap 'ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "rm -f -- $archive" || true; rm -rf "$ssh_dir"' EXIT
+          ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash -s -- $archive $digest" <<'VPS'
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          cp "$1" "$tmp/receiver.tgz"
+          cd "$tmp"
+          echo "$2  receiver.tgz" | sha256sum -c -
+          tar xzf receiver.tgz --no-same-owner
+          bash install-receiver.sh
+          VPS
+      - name: Verify public article pages and RSS
+        run: |
+          curl -fsSL --retry 3 https://vernatunspeakclub.com/articles -o /dev/null
+          curl -fsSL --retry 3 https://vernatunspeakclub.com/articles/rss.xml -o rss.xml
+          curl -fsSL --retry 3 https://vernatunspeakclub.com/articles/releases.json -o index.json
+          python3 -c 'import xml.etree.ElementTree as ET,json; assert ET.parse("rss.xml").getroot().tag=="rss"; assert json.load(open("index.json"))["version"]==1; print("PUBLIC_ARTICLES_AND_RSS_OK")'
