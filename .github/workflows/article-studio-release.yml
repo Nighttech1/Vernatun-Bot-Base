@@ -1,0 +1,62 @@
+name: Vernatun editorial service
+on:
+  push:
+    branches: [codex/articles-production-1214]
+    paths: [.github/workflows/article-studio-release.yml]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify article service readiness
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
+          SSH_USER: ${{ vars.VERNATUN_SSH_USER || secrets.VERNATUN_SSH_USER }}
+          SSH_KNOWN_HOSTS: ${{ vars.VERNATUN_SSH_KNOWN_HOSTS || secrets.VERNATUN_SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.VERNATUN_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for setting in SSH_HOST SSH_USER SSH_KNOWN_HOSTS SSH_PRIVATE_KEY; do
+            test -n "${!setting}" || { echo "::error::Missing $setting"; exit 1; }
+          done
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || { echo "::error::Invalid SSH host"; exit 1; }
+          [[ "$SSH_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || { echo "::error::Invalid SSH user"; exit 1; }
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+          opts=(-p 22 -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
+          remote="$SSH_USER@$SSH_HOST"
+          ssh -T "${opts[@]}" "$remote" "sudo -n bash -s" <<'VPS'
+          set -euo pipefail
+          groupadd -f --system vernatun-articles
+          if ! test -d /var/lib/vernatun-articles; then install -d -o vernatun-bot -g vernatun-articles -m2750 /var/lib/vernatun-articles; fi
+          if id content-factory >/dev/null 2>&1; then usermod -aG vernatun-articles content-factory; echo FACTORY_READ_OK; fi
+          stat -c '%U:%G %a' /var/lib/vernatun-articles
+          systemctl show vernatun-announce -p User -p Group -p EnvironmentFiles
+          for f in /var/lib/vernatun-announce/codex-home /opt/vernatun-announce/runtime/node_modules/.bin/codex /usr/local/bin/codex /usr/bin/convert /usr/bin/python3; do if test -e "$f"; then echo "FOUND $f"; fi; done
+          python3 - <<'PY'
+          from importlib.util import find_spec
+          import urllib.request,csv,io
+          print("PIL",bool(find_spec("PIL")))
+          try:
+           u='https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/export?format=csv&gid=1168447911'
+           r=list(csv.reader(io.StringIO(urllib.request.urlopen(u,timeout=15).read().decode("utf-8-sig"))))
+           print("SHEET_READ",len(r),r[0][0]=="ID" and r[0][6]=="Тема статьи")
+          except Exception as e:print("SHEET_ERROR",type(e).__name__)
+          PY
+          cd /opt/vernatun-bot/bot
+          node --input-type=module <<'NODE'
+          import {config} from "dotenv";config({path:"../.env"});
+          console.log('SHEETS_WRITE_CONFIGURED',Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS||process.env.GOOGLE_SERVICE_ACCOUNT_JSON));
+          console.log('VC_CONFIGURED',Boolean(process.env.VC_RU_TOKEN||process.env.VC_RU_API_TOKEN));
+          NODE
+          VPS
