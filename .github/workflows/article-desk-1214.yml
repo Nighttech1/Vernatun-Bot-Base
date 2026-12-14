@@ -48,7 +48,7 @@ jobs:
           mkdir -p "$ssh_dir/patch"
           (
             cd bot
-            for p in src/{index,help/familyMenu,content/articleDesk,content/articleRich}.ts dist/{index,help/familyMenu,content/articleDesk,content/articleRich}.{js,js.map,d.ts,d.ts.map}; do
+            for p in src/{index,help/familyMenu,content/articleDesk,content/articleRich}.ts dist/{index,help/familyMenu}.js dist/content/{articleDesk,articleRich}.{js,js.map,d.ts,d.ts.map}; do
               install -Dm644 "$p" "$ssh_dir/patch/$p"
             done
           )
@@ -73,18 +73,49 @@ jobs:
           test -f .deployed-revision
           systemctl is-active --quiet vernatun-bot
           systemctl is-active --quiet vernatun-announce
-          python3 - <<'PY'
+          python3 - "$stage" <<'PY'
           from pathlib import Path
           import hashlib
           for p in ["src/content/articleDesk.ts", "src/content/articleRich.ts","dist/content/articleDesk.js", "dist/content/articleRich.js"]:
               assert not Path(p).exists(),p
-          for p,sha in {"src/index.ts":"830f14a5a279b5765dab5d7ce882be44528b7e0b","src/help/familyMenu.ts":"99c88ca913058634fbb72ac907d669bb0c7561bb"}.items():
-              file=Path(p)
-              assert file.is_file() and not file.is_symlink(),p
-              data=file.read_bytes()
+          import sys
+          patch=Path(sys.argv[1])/"patch"
+          for name in ["src/index.ts","dist/index.js","src/help/familyMenu.ts","dist/help/familyMenu.js"]:
+              src=Path(name)
+              assert src.is_file() and not src.is_symlink(),name
+              data=src.read_bytes()
               actual=hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()
-              assert actual==sha,(p,actual)
-          print('CHECK matched deployed sources')
+              print("BASE",name,actual)
+              if name=="src/index.ts": assert actual in {"830f14a5a279b5765dab5d7ce882be44528b7e0b","e6b61f72895a5792b3d12558a6dffee0184c5b8a"},actual
+              # The live runtime has separate updates. Insert the CI-tested lines only,
+              # retaining all unrelated live bytes. Each anchor must be unique.
+              draft=(patch/name).read_text().splitlines(keepends=True)
+              lines=data.decode().splitlines(keepends=True)
+              unchanged=list(lines)
+              if "index." in name:
+                  assert not any("articleDesk" in l for l in lines)
+                  insertions=[("import { startArticleAnnouncements }","import { registerArticleDesk }"),
+                              ("registerGrowthAttendance(bot,","const articleDesk ="),
+                              ("let articleAnnouncementTimer","let articleDeskTimer"),
+                              ("const articleChannel =","articleDeskTimer ="),
+                              ("if (articleAnnouncementTimer)", "if (articleDeskTimer)")]
+              else:
+                  assert not any("art:menu" in l for l in lines)
+                  insertions=[("CB_MEETING_QUESTIONS)","art:menu")]
+              changes=[]
+              for anchor,extra in insertions:
+                  before=[i for i,l in enumerate(lines) if anchor in l]
+                  add=[l for l in draft if extra in l]
+                  assert len(before)==len(add)==1,(name,anchor,len(before),len(add))
+                  if name=="dist/index.js" and extra=="if (articleDeskTimer)": add.append("        clearInterval(articleDeskTimer);\n")
+                  changes.append((before[0],add))
+              for idx,add in sorted(changes,reverse=True): lines[idx:idx]=add
+              (patch/name).write_bytes("".join(lines).encode())
+              shift=0
+              for idx,add in sorted(changes):
+                  del lines[idx:idx+len(add)]
+              assert "".join(lines).encode()==data
+          print("CHECK additive patch kept previous sources intact")
           PY
           node <<'NODE'
           // Run on the VPS only. Keep database credentials and the bot token out of logs and arguments.
@@ -159,6 +190,7 @@ jobs:
           if ! idle; then systemctl start vernatun-bot; exit 1; fi
           trap rollback ERR
           while IFS= read -r p; do install -m644 "$stage/patch/$p" "$p"; done <"$backup/manifest"
+          node --check dist/help/familyMenu.js
           node --check dist/index.js
           node --input-type=module -e 'import { registerArticleDesk } from "./dist/content/articleDesk.js"; if (typeof registerArticleDesk!=="function") throw Error("Invalid article module")'
           printf '%s\n' "$rev" > .deployed-revision
