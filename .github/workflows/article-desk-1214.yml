@@ -1,0 +1,175 @@
+name: Vernatun article desk release
+on:
+  push:
+    branches: [codex/article-desk-1214]
+    paths: [.github/workflows/article-desk-1214.yml]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Offline article review and publication dry run
+        working-directory: bot
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+          node --import tsx scripts/article-desk-selftest.ts
+          node --import tsx scripts/article-announcement-selftest.ts
+          node --import tsx scripts/bot-command-audit-selftest.ts
+      - name: Check channel permissions without posting and apply the isolated article patch
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
+          SSH_USER: ${{ vars.VERNATUN_SSH_USER || secrets.VERNATUN_SSH_USER }}
+          SSH_KNOWN_HOSTS: ${{ vars.VERNATUN_SSH_KNOWN_HOSTS || secrets.VERNATUN_SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.VERNATUN_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for setting in SSH_HOST SSH_USER SSH_KNOWN_HOSTS SSH_PRIVATE_KEY; do
+            test -n "${!setting}" || { echo "::error::Missing $setting"; exit 1; }
+          done
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || { echo "::error::Invalid SSH host"; exit 1; }
+          [[ "$SSH_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || { echo "::error::Invalid SSH user"; exit 1; }
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+          opts=(-p 22 -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
+          remote="$SSH_USER@$SSH_HOST"
+          rev=2923cf20d547bd30a35b63c0c5917b84e6c600ad
+          mkdir -p "$ssh_dir/patch"
+          (
+            cd bot
+            for p in src/{index,help/familyMenu,content/articleDesk,content/articleRich}.ts dist/{index,help/familyMenu,content/articleDesk,content/articleRich}.{js,js.map,d.ts,d.ts.map}; do
+              install -Dm644 "$p" "$ssh_dir/patch/$p"
+            done
+          )
+          (cd "$ssh_dir" && find patch -type f -print0 | xargs -0 sha256sum >checksums && tar czf patch.tgz patch checksums)
+          archive="/home/Infinity/article-desk-$rev.tgz"
+          ssh -T "${opts[@]}" "$remote" "set -Ce; umask 077; cat > '$archive'" < "$ssh_dir/patch.tgz"
+          trap 'ssh -T "${opts[@]}" "$remote" "rm -f -- $archive" || true; rm -rf "$ssh_dir"' EXIT
+          ssh -T "${opts[@]}" "$remote" "sudo -n bash -s -- $rev" <<'VPS'
+          set -Eeuo pipefail
+          umask 077
+          rev=$1
+          [[ "$rev" =~ ^[a-f0-9]{40}$ ]]
+          exec 9>/var/lock/vernatun-bot-deploy.lock
+          flock -w 45 9
+          live=/opt/vernatun-bot/bot
+          stage=$(mktemp -d /opt/.vernatun-proof-XXXXXXXX)
+          trap 'rm -rf -- "$stage"' EXIT
+          tar xzf "/home/Infinity/article-desk-$rev.tgz" --no-same-owner -C "$stage"
+          cd "$stage"
+          sha256sum --quiet -c checksums
+          cd "$live"
+          test -f .deployed-revision
+          systemctl is-active --quiet vernatun-bot
+          systemctl is-active --quiet vernatun-announce
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          for p in ["src/content/articleDesk.ts", "src/content/articleRich.ts","dist/content/articleDesk.js", "dist/content/articleRich.js"]:
+              assert not Path(p).exists(),p
+          for p,sha in {"src/index.ts":"830f14a5a279b5765dab5d7ce882be44528b7e0b","src/help/familyMenu.ts":"99c88ca913058634fbb72ac907d669bb0c7561bb"}.items():
+              file=Path(p)
+              assert file.is_file() and not file.is_symlink(),p
+              data=file.read_bytes()
+              actual=hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()
+              assert actual==sha,(p,actual)
+          print('CHECK matched deployed sources')
+          PY
+          node <<'NODE'
+          // Run on the VPS only. Keep database credentials and the bot token out of logs and arguments.
+          const { readFileSync, writeFileSync } = require("node:fs");
+          const { spawnSync } = require("node:child_process");
+          const { parse } = require("/opt/vernatun-bot/bot/node_modules/dotenv");
+          const cfg = parse(readFileSync("/opt/vernatun-bot/.env"));
+          const expectedUrl = "https://vernatunspeakclub.com/club-app";
+          const api = async (method, params) => {
+            const { Telegram } = require("/opt/vernatun-bot/bot/node_modules/telegraf");
+            const { createTelegramProxyAgent } = await import("file:///opt/vernatun-bot/bot/dist/telegram/proxy.js");
+            let proxy = cfg.TELEGRAM_PROXY_URL;
+            if (!proxy) {
+              const pid = spawnSync("systemctl", ["show", "vernatun-bot", "-p", "MainPID", "--value"], {encoding:"utf8"}).stdout.trim();
+              if (/^[1-9][0-9]*$/.test(pid)) {
+                const entry = readFileSync("/proc/" + pid + "/environ","utf8").split("\0").find(v=>v.startsWith("TELEGRAM_PROXY_URL="));
+                if (entry) proxy = entry.slice("TELEGRAM_PROXY_URL=".length);
+              }
+            }
+            const agent = createTelegramProxyAgent(proxy);
+            try {
+              return await new Telegram(cfg.BOT_TOKEN, agent ? {agent} : {}).callApi(method, params, {signal:AbortSignal.timeout(20000)});
+            } finally { agent?.destroy(); }
+          };
+          (async () => {
+          let step="getMe";
+          try {
+            const id = "@mosarmclub";
+            const me = await api("getMe",{});
+            step="getChat"; const chat = await api(step,{chat_id:id});
+            step="getChatMember"; const member = await api(step,{chat_id:id,user_id:me.id});
+            const allowed = member.status==="creator" || member.status==="administrator" && member.can_post_messages;
+            if (me.username?.toLowerCase()!=="vernatunbot" || chat.type!=="channel" || !allowed) {
+              console.error("CHANNEL_ACCESS denied",member.status); process.exit(1);
+            }
+            console.log("CHANNEL_ACCESS OK",member.status,"can_post=true");
+            console.log("OWNER_CONFIGURED",Boolean(cfg.BOT_CREATOR_TELEGRAM_USER_ID || cfg.CONTENT_MODERATION_TELEGRAM_USER_ID));
+            console.log("VOICE_CONFIGURED",Boolean(cfg.POLZA_API_KEY || cfg.OPENAI_API_KEY));
+          } catch (e) { console.error("CHANNEL_ACCESS unconfirmed",step,Number(e.response?.error_code)||0); process.exit(1); }
+          })();
+          NODE
+          service_pid=$(systemctl show vernatun-bot -p MainPID --value)
+          if grep -zqx 'VERNATUN_ARTICLE_CHANNEL=@mosarmclub' "/proc/$service_pid/environ" || grep -qx 'VERNATUN_ARTICLE_CHANNEL=@mosarmclub' ../.env; then echo "CHANNEL_DESTINATION_OK"; else echo "Check article channel config"; exit 1; fi
+          getent group vernatun-articles >/dev/null || groupadd --system vernatun-articles
+          spool=/var/lib/vernatun-articles
+          test ! -L "$spool"
+          if ! test -d "$spool"; then install -d -m2750 -o vernatun-bot -g vernatun-articles "$spool"; fi
+          runuser -u vernatun-bot -- test -w "$spool"
+          idle() {
+           node - <<'NODE'
+          const fs=require("fs"),root="/var/lib/vernatun-announce";
+          const s=JSON.parse(fs.readFileSync(root+"/worker-status.json"));
+          if(s.busy || !s.ready || Math.abs(Date.now()-s.updatedAt)>45000 || ["queue","running"].some(k=>fs.readdirSync(root+"/"+k).some(n=>n.endsWith(".json"))))process.exit(1);
+          NODE
+          }
+          for i in {1..90}; do if idle; then break; fi; sleep 5; done
+          idle
+          backup=$(mktemp -d /var/backups/vernatun-article-desk-XXXXXXXX)
+          mkdir "$backup/files"
+          (cd "$stage/patch" && find . -type f) >"$backup/manifest"
+          while IFS= read -r p; do if test -e "$p"; then cp -a --parents "$p" "$backup/files"; fi; done <"$backup/manifest"
+          cp -a .deployed-revision "$backup/revision"
+          rollback() {
+            rc=$?; trap - ERR; set +e
+            systemctl stop vernatun-bot
+            while IFS= read -r p; do if test -f "$backup/files/$p"; then cp -a "$backup/files/$p" "$p"; else rm -f -- "$p"; fi; done <"$backup/manifest"
+            cp -a "$backup/revision" .deployed-revision
+            systemctl start vernatun-bot
+            echo "ROLLBACK attempted"; exit "$rc"
+          }
+          systemctl stop vernatun-bot
+          if ! idle; then systemctl start vernatun-bot; exit 1; fi
+          trap rollback ERR
+          while IFS= read -r p; do install -m644 "$stage/patch/$p" "$p"; done <"$backup/manifest"
+          node --check dist/index.js
+          node --input-type=module -e 'import { registerArticleDesk } from "./dist/content/articleDesk.js"; if (typeof registerArticleDesk!=="function") throw Error("Invalid article module")'
+          printf '%s\n' "$rev" > .deployed-revision
+          systemctl start vernatun-bot
+          pid=$(systemctl show vernatun-bot -p MainPID --value)
+          sleep 12
+          systemctl is-active --quiet vernatun-bot
+          systemctl is-active --quiet vernatun-announce
+          test "$pid" = "$(systemctl show vernatun-bot -p MainPID --value)"
+          while IFS= read -r p; do cmp "$stage/patch/$p" "$p"; done <"$backup/manifest"
+          trap - ERR
+          echo "DEPLOY OK $rev"
+
+          VPS
