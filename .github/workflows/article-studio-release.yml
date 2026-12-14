@@ -13,6 +13,17 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Verify read-only article source
+        run: |
+          python3 - <<'PY'
+          import urllib.request,csv,io
+          for url in ['export?format=csv&gid=1168447911','gviz/tq?tqx=out:csv&gid=1168447911&headers=1']:
+           try:
+            u='https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/'+url
+            r=list(csv.reader(io.StringIO(urllib.request.urlopen(u,timeout=15).read().decode("utf-8-sig"))))
+            print("SHEET_READ",len(r),r[0][0]=="ID" and r[0][6]=="Тема статьи")
+           except Exception as e:print("SHEET_ERROR", type(e).__name__,getattr(e,'code','-'))
+          PY
       - name: Verify article service readiness
         shell: bash
         env:
@@ -36,27 +47,13 @@ jobs:
           opts=(-p 22 -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
           remote="$SSH_USER@$SSH_HOST"
           ssh -T "${opts[@]}" "$remote" "sudo -n bash -s" <<'VPS'
-          set -euo pipefail
-          groupadd -f --system vernatun-articles
-          if ! test -d /var/lib/vernatun-articles; then install -d -o vernatun-bot -g vernatun-articles -m2750 /var/lib/vernatun-articles; fi
-          if id content-factory >/dev/null 2>&1; then usermod -aG vernatun-articles content-factory; echo FACTORY_READ_OK; fi
-          stat -c '%U:%G %a' /var/lib/vernatun-articles
-          systemctl show vernatun-announce -p User -p Group -p EnvironmentFiles
-          for f in /var/lib/vernatun-announce/codex-home /opt/vernatun-announce/runtime/node_modules/.bin/codex /usr/local/bin/codex /usr/bin/convert /usr/bin/python3; do if test -e "$f"; then echo "FOUND $f"; fi; done
-          python3 - <<'PY'
-          from importlib.util import find_spec
-          import urllib.request,csv,io
-          print("PIL",bool(find_spec("PIL")))
-          try:
-           u='https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/export?format=csv&gid=1168447911'
-           r=list(csv.reader(io.StringIO(urllib.request.urlopen(u,timeout=15).read().decode("utf-8-sig"))))
-           print("SHEET_READ",len(r),r[0][0]=="ID" and r[0][6]=="Тема статьи")
-          except Exception as e:print("SHEET_ERROR",type(e).__name__)
-          PY
-          cd /opt/vernatun-bot/bot
-          node --input-type=module <<'NODE'
-          import {config} from "dotenv";config({path:"../.env"});
-          console.log('SHEETS_WRITE_CONFIGURED',Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS||process.env.GOOGLE_SERVICE_ACCOUNT_JSON));
-          console.log('VC_CONFIGURED',Boolean(process.env.VC_RU_TOKEN||process.env.VC_RU_API_TOKEN));
-          NODE
+          set -eu
+          runuser -u vernatun-announce -- env CODEX_HOME=/var/lib/vernatun-announce/codex-home /opt/vernatun-announce/runtime/node_modules/.bin/codex login status
+          stat -c '%U:%G %a' /var/lib/vernatun-announce/codex-home
+          command -v curl
+          node -v
+          for query in 'export?format=csv&gid=1168447911' 'gviz/tq?tqx=out:csv&gid=1168447911&headers=1'; do
+           curl -4sfL --max-time 15 "https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/$query" | python3 -c 'import sys,csv; rows=list(csv.reader(sys.stdin)); print("SHEET",len(rows),bool(rows and "Тема статьи" in rows[0]))'
+          done
+          systemctl show vernatun-announce -p Environment --value | python3 -c 'import sys,shlex;print("RUNTIME_KEYS",[x.partition("=")[0] for x in shlex.split(sys.stdin.read()) if x.partition("=")[0] in ["HTTPS_PROXY","ALL_PROXY","CODEX_HOME","VERNATUN_CODEX_BIN"]])'
           VPS
