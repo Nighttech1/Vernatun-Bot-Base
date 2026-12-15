@@ -92,7 +92,7 @@ export async function sendArticle(telegram: Telegram, recipient: string | number
   const rich = { html: prefix + html, ...(media.length ? { media } : {}) };
   const payload = {
     chat_id: recipient, rich_message: media.length ? JSON.stringify(rich) : rich, ...attachments,
-    ...(preview ? {protect_content: true, reply_markup: {inline_keyboard:[[
+    ...(preview ? {reply_markup: {inline_keyboard:[[
       {text:"Аппрув",callback_data:"art:ok:"+preview.key},
       {text:"Замечания",callback_data:"art:rev:"+preview.key},
     ]]}} : {}),
