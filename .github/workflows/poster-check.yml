@@ -26,6 +26,6 @@ jobs:
         run: ./node_modules/.bin/tsx scripts/announce-poster-review-selftest.ts
         env:
           BOT_TOKEN: "123456:offline-test"
-          TELEGRAM_BOT_TOKEN: "123456:offline-test"
+          TEST_CHAT_ID: "-10000000001"
           DATABASE_URL: "postgresql://localhost:5432/offline"
           OPENAI_API_KEY: "offline-test"
