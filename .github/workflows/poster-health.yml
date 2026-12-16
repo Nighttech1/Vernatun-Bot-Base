@@ -36,11 +36,16 @@ jobs:
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
           unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
           options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
-          timeout 40 ssh -T -p 22 "${options[@]}" "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          timeout 120 ssh -T -p 22 "${options[@]}" "$SSH_USER@$SSH_HOST" 'sudo -n bash -s' <<'REMOTE'
           echo READY
           for file in /proc/loadavg /proc/pressure/{io,cpu,memory} /proc/meminfo; do
             echo "$file"
             while read -r line; do case "$line" in (some*|full*|Mem*|Swap*|Dirty*|[0-9]*) echo "$line";; esac; done < "$file"
           done
           systemctl show vernatun-bot -p ActiveState -p ActiveEnterTimestamp -p NRestarts
+          if [[ -e /sys/class/zram-control || -f /lib/modules/$(uname -r)/kernel/drivers/block/zram/zram.ko* ]]; then echo ZRAM_PRESENT; fi
+          grep -oE '"(ready|busy)": *(true|false)' /var/lib/vernatun-announce/worker-status.json || :
+          cat /opt/vernatun-bot/bot/.deployed-revision
+          echo
+          ps -eo pid,comm,stat,etimes,rss --sort=-rss | grep -E 'chrome|node|codex|playwright|sharp' | head -28 || :
           REMOTE
