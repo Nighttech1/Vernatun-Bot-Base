@@ -1,7 +1,7 @@
 {
-  "bytes": 41777,
-  "run_id": "run-6913d16cf96849a9ab560766d88e6d6d",
-  "sha256": "1d1bf2fe6106bd1c8f931720c604b96f0755bbaaeaae121d106bf97f492245e7",
-  "snapshot_utc": "2026-12-15T00:00:01.620963+00:00",
+  "bytes": 42120,
+  "run_id": "run-ffb1aed34d5940b2abcc79937d989b7d",
+  "sha256": "3e027e29824387ed20e1d6726af38a4f28f199b696b7302669aa49d80f22237d",
+  "snapshot_utc": "2026-12-16T00:00:01.916919+00:00",
   "version": 1
 }
