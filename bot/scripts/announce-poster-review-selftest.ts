@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +9,7 @@ import type { Telegraf } from "telegraf";
 import type { EnvShape } from "../src/env.js";
 import { loadClubLogoPng } from "../src/modules/shared/clubLogo.js";
 import { chooseWordmarkVariant, containAnnouncePoster, recolorClubWordmark } from "../src/modules/preflightPoster/posterLogo.js";
-import { renderAiAnnouncePhoto } from "../src/modules/preflightPoster/renderAiAnnouncePhoto.js";
+import { aiAnnouncePhotoHtml, renderAiAnnouncePhoto } from "../src/modules/preflightPoster/renderAiAnnouncePhoto.js";
 import { reviewSubscriptionAnnouncePoster } from "../src/modules/preflightPoster/announcementDirector.js";
 import { canApproveAnnounceDraft } from "../src/modules/preflightPoster/types.js";
 import { registerPreflightPoster, runAnnounceDraftPipeline } from "../src/modules/preflightPoster/registerPreflightPoster.js";
@@ -86,6 +87,24 @@ try {
   if (!rendered.ok) throw new Error(rendered.error);
   assert.ok(rendered.html.includes("data:font/otf;base64,") && rendered.html.includes(fields.title));
   assert.equal(rendered.logo.variant, "black");
+  // A flat fixture compresses to a few KB and cannot expose the production timeout.
+  const pixels = randomBytes(1080 * 1350 * 3);
+  const dense = await sharp(pixels, { raw: { width: 1080, height: 1350, channels: 3 } }).png().toBuffer();
+  assert.ok(dense.length > 4_000_000);
+  assert.ok(!aiAnnouncePhotoHtml(null, logo).includes('<img class="photo"'));
+  const proofPhoto = await renderAiAnnouncePhoto(dense, fields);
+  if (!proofPhoto.ok) throw new Error(proofPhoto.error);
+  assert.match(proofPhoto.html, /<img class="photo" alt="" src="data:image\/png;base64,/);
+  assert.doesNotMatch(proofPhoto.html, /poster-background|poster-photo/);
+  const frame = await sharp(proofPhoto.png).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  assert.deepEqual([frame.info.width, frame.info.height], [1080, 1350]);
+  const at = (x: number, y: number) => (1080 * y + x) * 3;
+  for (let y = 0; y < 500; y++) {
+    assert.ok(frame.data.subarray(at(0, y), at(800, y)).equals(pixels.subarray(at(0, y), at(800, y))), "Uncovered photo must survive exactly");
+  }
+  assert.ok(!frame.data.subarray(at(0, 1250)).equals(pixels.subarray(at(0, 1250))), "Missing text and shading");
+  const badPhoto = await renderAiAnnouncePhoto(Buffer.from("invalid"), fields);
+  assert.ok(!badPhoto.ok && /фотограф/.test(badPhoto.error) && !/Chromium/.test(badPhoto.error));
   const sourceId = "12345678-1234-4234-9234-123456789abc";
   const layouts = ["left-editorial", "bottom-cinema", "upper-left-open", "central-pause", "diagonal-story", "lower-left-observation"];
   for (const layout of layouts) {

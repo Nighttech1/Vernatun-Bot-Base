@@ -23,7 +23,11 @@ const layouts: Record<string, { align: Align; facts?: Align }> = {
   "lower-left-observation": { align: "right", facts: "left" },
 };
 
-export function aiAnnouncePhotoHtml(photoPng: Buffer, logoPng: Buffer, background = { r: 23, g: 23, b: 23 }, fields?: PosterText, fonts = "", layoutId?: string): string {
+function photoTag(photo: Buffer) {
+  return `<img class="photo" alt="" src="data:image/png;base64,${photo.toString("base64")}">`;
+}
+
+export function aiAnnouncePhotoHtml(photoPng: Buffer | null, logoPng: Buffer, background = { r: 23, g: 23, b: 23 }, fields?: PosterText, fonts = "", layoutId?: string): string {
   const layout = layoutId && Object.prototype.hasOwnProperty.call(layouts, layoutId) ? layouts[layoutId] : layouts["bottom-cinema"];
   const dateTime = fields && [fields.date, fields.time].filter(Boolean).map(escapeText).join(" · ");
   const copy = fields ? `<main style="text-align:${layout.align};--detail-align:${layout.facts ?? layout.align}">
@@ -43,20 +47,37 @@ footer p+p{margin-top:8px}
 p:empty{display:none}
 main:before{content:"";position:absolute;inset:0;pointer-events:none}
 main:before{background:linear-gradient(to top,rgba(9,7,6,.84),rgba(9,7,6,.57) var(--base,36%),transparent calc(var(--base,36%) + 17%))}
-html,body{margin:0;width:1080px;height:1350px;overflow:hidden;background:rgb(${background.r},${background.g},${background.b})}
+html,body{margin:0;width:1080px;height:1350px;overflow:hidden;background:${photoPng ? `rgb(${background.r},${background.g},${background.b})` : "/*poster-background*/transparent"}}
 .photo{position:absolute;inset:0;width:1080px;height:1350px;object-fit:contain}
 .logo{position:absolute;top:${CLUB_LOGO_LAYOUT.marginTop}px;right:${CLUB_LOGO_LAYOUT.marginRight}px;width:${CLUB_LOGO_LAYOUT.maxWidth}px;height:auto;object-fit:contain}
-</style></head><body><img class="photo" alt="" src="data:image/png;base64,${photoPng.toString("base64")}">${copy}<img class="logo" alt="" src="data:image/png;base64,${logoPng.toString("base64")}"></body></html>`;
+</style></head><body>${photoPng ? photoTag(photoPng) : "<!--poster-photo-->"}${copy}<img class="logo" alt="" src="data:image/png;base64,${logoPng.toString("base64")}"></body></html>`;
 }
+
+const renderErrors = {
+  photo: "Не удалось обработать фотографию для афиши. Попробуйте создать её заново.",
+  logo: "Не удалось подготовить логотип клуба. Проверьте файл логотипа и прозрачность фона.",
+  fonts: "Не удалось загрузить шрифты афиши. Проверьте файлы Glanz и Noto Sans Armenian.",
+  browser: "Не удалось запустить браузер для сборки афиши. Проверьте установку Chromium на сервере.",
+  layout: "Не удалось сверстать текст и логотип афиши. Попробуйте ещё раз.",
+  screenshot: "Не удалось сохранить слой с текстом и логотипом. Попробуйте ещё раз.",
+  composite: "Не удалось соединить фотографию с текстом афиши. Попробуйте ещё раз.",
+};
 
 export async function renderAiAnnouncePhoto(photo: Buffer, fields?: PosterText, layoutId?: string): Promise<
   { ok: true; png: Buffer; html: string; logo: PosterLogoMetadata } | { ok: false; error: string }
 > {
+  return renderAttempt(photo, fields, layoutId, true);
+}
+
+async function renderAttempt(photo: Buffer, fields: PosterText | undefined, layoutId: string | undefined,
+  canRetry: boolean): ReturnType<typeof renderAiAnnouncePhoto> {
   const logo = await loadClubLogoPng();
   if (!logo) return { ok: false, error: "Не найден оригинальный логотип клуба для HTML-слоя." };
+  let stage: keyof typeof renderErrors = "photo";
   let browser;
   try {
     const contained = await containAnnouncePoster(photo);
+    stage = "logo";
     const variant = await chooseWordmarkVariant(contained.png, logo);
     const recolored = await recolorClubWordmark(logo, variant);
     const logoMeta = await sharp(logo).metadata();
@@ -67,11 +88,17 @@ export async function renderAiAnnouncePhoto(photo: Buffer, fields?: PosterText, 
     const wordmarkBounds = { left: bounds.left + Math.floor(native.left * scale), top: bounds.top + Math.floor(native.top * scale),
       width: Math.ceil((native.left + native.width) * scale) - Math.floor(native.left * scale),
       height: Math.ceil((native.top + native.height) * scale) - Math.floor(native.top * scale) };
-    let html = aiAnnouncePhotoHtml(contained.png, recolored.png, contained.background, fields, fields ? await brandFontCss() : "", layoutId);
+    stage = "fonts";
+    const fonts = fields ? await brandFontCss() : "";
+    // Keep the multi-megabyte photograph out of the browser's HTML and protocol.
+    // Chromium only needs to lay out the text, shading and logo at native size.
+    let html = aiAnnouncePhotoHtml(null, recolored.png, contained.background, fields, fonts, layoutId);
+    stage = "browser";
     browser = await chromium.launch({ headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
     const context = await browser.newContext({ viewport: { width: 1080, height: 1350 }, deviceScaleFactor: 1, offline: true });
     await context.route("**/*", (route) => route.abort());
     const page = await context.newPage();
+    stage = "layout";
     await page.setContent(html, { waitUntil: "load", timeout: 20_000 });
     await page.waitForFunction("Array.from(document.images).every(image => image.complete && image.naturalWidth > 0)", undefined, { timeout: 10_000 });
     if (fields) {
@@ -98,11 +125,27 @@ export async function renderAiAnnouncePhoto(photo: Buffer, fields?: PosterText, 
       if (fits) html = await page.content();
       if (!fits) return { ok: false, error: "Текст афиши не помещается. Сократите заголовок или описание." };
     }
-    const png = await page.screenshot({ type: "png", animations: "disabled" });
+    stage = "screenshot";
+    const overlay = await page.screenshot({ type: "png", animations: "disabled", omitBackground: true });
+    stage = "composite";
+    const { r, g, b } = contained.background;
+    const png = await sharp(contained.png).flatten({ background: contained.background })
+      .composite([{ input: overlay, left: 0, top: 0 }]).png().toBuffer();
+    // Preserve the standalone, fully fitted HTML proof for callers.
+    html = html.replace("/*poster-background*/transparent", `rgb(${r},${g},${b})`)
+      .replace("<!--poster-photo-->", () => photoTag(contained.png));
     return { ok: true, png, html, logo: { variant, bounds, wordmarkTop: recolored.wordmarkTop, wordmarkBounds } };
-  } catch {
-    return { ok: false, error: "Не удалось собрать HTML-слой с логотипом. Проверьте установленный Chromium и PLAYWRIGHT_BROWSERS_PATH." };
+  } catch (error) {
+    const kind = error instanceof Error ? error.name : "Error";
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    console.error("[preflightPoster] render failed", { stage, kind, code });
+    const transient = kind === "TimeoutError" || kind === "TargetClosedError";
+    if (!canRetry || !transient || !["browser", "layout", "screenshot"].includes(stage)) {
+      return { ok: false, error: renderErrors[stage] };
+    }
   } finally {
     await browser?.close().catch(() => {});
   }
+  // Retry only the local render, after releasing the first browser. No new AI job.
+  return renderAttempt(photo, fields, layoutId, false);
 }
