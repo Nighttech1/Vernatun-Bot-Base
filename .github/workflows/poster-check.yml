@@ -1,0 +1,66 @@
+name: Check Vernatun poster rendering
+on:
+  push:
+    branches: [bot-code]
+    paths: [.github/workflows/poster-check.yml]
+permissions:
+  contents: read
+concurrency:
+  group: vernatun-production-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify current poster renderer without publishing
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
+          SSH_USER: ${{ vars.VERNATUN_SSH_USER || secrets.VERNATUN_SSH_USER }}
+          SSH_KNOWN_HOSTS: ${{ vars.VERNATUN_SSH_KNOWN_HOSTS || secrets.VERNATUN_SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.VERNATUN_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ ]]
+          [[ "$SSH_USER" == Infinity ]]
+          test -n "$SSH_PRIVATE_KEY"
+          test -n "$SSH_KNOWN_HOSTS"
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+          options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
+          ssh -T -p 22 "${options[@]}" "$SSH_USER@$SSH_HOST" 'cd /opt/vernatun-bot/bot && sudo -n -u vernatun-bot /usr/bin/node --input-type=module' <<'NODE'
+          import fs from 'node:fs';
+          import sharp from 'sharp';
+          import dotenv from 'dotenv';
+          const env = dotenv.parse(fs.readFileSync('../.env'));
+          if (env.PLAYWRIGHT_BROWSERS_PATH) process.env.PLAYWRIGHT_BROWSERS_PATH = env.PLAYWRIGHT_BROWSERS_PATH;
+          const {chromium} = await import('playwright');
+          const {loadClubLogoPng} = await import('./dist/modules/shared/clubLogo.js');
+          const {brandFontCss} = await import('./dist/modules/shared/announceFont.js');
+          const {recolorClubWordmark} = await import('./dist/modules/preflightPoster/posterLogo.js');
+          const {renderAiAnnouncePhoto} = await import('./dist/modules/preflightPoster/renderAiAnnouncePhoto.js');
+          const logo = await loadClubLogoPng();
+          const meta = await sharp(logo).metadata();
+          console.log('CHECK logo',meta.width,meta.height,meta.hasAlpha);
+          for (const [name,run] of Object.entries({
+            logoSplit:()=>recolorClubWordmark(logo,'white'),
+            fonts:()=>brandFontCss(),
+            browser:async()=>{const b=await chromium.launch({args:['--no-sandbox','--disable-dev-shm-usage']});await b.close()},
+            poster:async()=>{
+              const photo=await sharp({create:{width:1080,height:1350,channels:3,background:'#845433'}}).png().toBuffer();
+              const result=await renderAiAnnouncePhoto(photo,{title:'Итоги года',subtitle:'',date:'19.12.26',time:'15:00',location:'ДК Гайдаровец, ул. Земляной Вал д.27 стр.3;'});
+              if(!result.ok)throw Error(result.error);
+            }
+          })) {
+            try {await run(); console.log('CHECK',name,'ok')}
+            catch(e){console.log('CHECK',name,e.message.split('\n')[0].slice(0,160));process.exitCode=1}
+          }
+          NODE
