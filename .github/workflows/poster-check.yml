@@ -36,18 +36,23 @@ jobs:
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
           unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
           options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
-          ssh -T -p 22 "${options[@]}" "$SSH_USER@$SSH_HOST" 'cd /opt/vernatun-bot/bot && sudo -n -u vernatun-bot /usr/bin/node --input-type=module' <<'NODE'
+          ssh -T -p 22 "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n -u vernatun-bot /bin/bash -c 'cd /opt/vernatun-bot/bot && exec /usr/bin/node --input-type=module'" <<'NODE'
           import fs from 'node:fs';
           import sharp from 'sharp';
           import dotenv from 'dotenv';
           const env = dotenv.parse(fs.readFileSync('../.env'));
           if (env.PLAYWRIGHT_BROWSERS_PATH) process.env.PLAYWRIGHT_BROWSERS_PATH = env.PLAYWRIGHT_BROWSERS_PATH;
           const {chromium} = await import('playwright');
+          console.log('CHECK runtime',process.version,chromium.executablePath(),fs.existsSync(chromium.executablePath()));
+          const cache = '/var/cache/content-factory/ms-playwright';
+          try {console.log('CHECK installed', fs.readdirSync(cache).filter(x=>x.startsWith('chromium')))}catch(e){console.log('CHECK cache',e.code)}
           const {loadClubLogoPng} = await import('./dist/modules/shared/clubLogo.js');
           const {brandFontCss} = await import('./dist/modules/shared/announceFont.js');
           const {recolorClubWordmark} = await import('./dist/modules/preflightPoster/posterLogo.js');
           const {renderAiAnnouncePhoto} = await import('./dist/modules/preflightPoster/renderAiAnnouncePhoto.js');
+          console.log('CHECK renderer', (await import('node:crypto')).createHash('sha256').update(fs.readFileSync('./src/modules/preflightPoster/renderAiAnnouncePhoto.ts')).digest('hex'));
           const logo = await loadClubLogoPng();
+          if (!logo) throw Error('Missing club logo');
           const meta = await sharp(logo).metadata();
           console.log('CHECK logo',meta.width,meta.height,meta.hasAlpha);
           for (const [name,run] of Object.entries({
@@ -58,6 +63,8 @@ jobs:
               const photo=await sharp({create:{width:1080,height:1350,channels:3,background:'#845433'}}).png().toBuffer();
               const result=await renderAiAnnouncePhoto(photo,{title:'Итоги года',subtitle:'',date:'19.12.26',time:'15:00',location:'ДК Гайдаровец, ул. Земляной Вал д.27 стр.3;'});
               if(!result.ok)throw Error(result.error);
+              const m = await sharp(result.png).metadata();
+              console.log('CHECK output',m.format,m.width,m.height,result.logo.variant);
             }
           })) {
             try {await run(); console.log('CHECK',name,'ok')}
