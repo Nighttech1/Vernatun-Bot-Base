@@ -1,3 +1,7 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { ANNOUNCE_FONT_FILE, BRAND_FONT_DIR } from "../shared/announceFont.js";
+
 import { chromium } from "playwright";
 import sharp from "sharp";
 import { CLUB_LOGO_LAYOUT, loadClubLogoPng } from "../shared/clubLogo.js";
@@ -53,6 +57,87 @@ html,body{margin:0;width:1080px;height:1350px;overflow:hidden;background:${photo
 </style></head><body>${photoPng ? photoTag(photoPng) : "<!--poster-photo-->"}${copy}<img class="logo" alt="" src="data:image/png;base64,${logoPng.toString("base64")}"></body></html>`;
 }
 
+// Under sustained disk stalls starting an entire browser can take minutes.
+// Check only Linux pressure metrics, never infer load from the amount of free RAM.
+async function preferNativeOverlay(): Promise<boolean> {
+  if (process.env.VERNATUN_POSTER_NATIVE === "1") return true;
+  if (process.env.VERNATUN_POSTER_NATIVE === "0") return false;
+  if (process.platform !== "linux") return false;
+  try {
+    const memory = await readFile("/proc/meminfo", "utf8");
+    const available = Number(/^MemAvailable:\s+(\d+)/m.exec(memory)?.[1]);
+    if (available < 1280 * 1024) return true;
+    const pressure = await readFile("/proc/pressure/io", "utf8");
+    return Number(/^full avg10=([\d.]+)/m.exec(pressure)?.[1]) >= 10;
+  } catch { return false; }
+}
+
+async function nativeOverlay(logo: Buffer, fields?: PosterText, layoutId?: string): Promise<Buffer | null> {
+  const mark = await sharp(logo).resize(CLUB_LOGO_LAYOUT.maxWidth).png().toBuffer();
+  const layers: sharp.OverlayOptions[] = [];
+  if (fields) {
+    const layout = layoutId && Object.hasOwn(layouts, layoutId) ? layouts[layoutId] : layouts["bottom-cinema"];
+    const heading = fields.title.trim(), subtitle = fields.subtitle.trim();
+    const when = [fields.date, fields.time].filter(Boolean).join(" · ");
+    const where = fields.location.replace(/((?:д|стр|корп)\.)\s+(?=\d)/giu, "$1\u00a0")
+      .replace(/(\d)\s+(?=(?:стр|корп)\.)/giu, "$1\u00a0");
+    const armenian = /[\u0530-\u058F]/u.test([heading, subtitle, where, when].join(""));
+    if (armenian) {
+      // Register the Armenian fallback in the same Pango font map as Glanz.
+      await sharp({ text: { text: "Ա", font: "Noto Sans Armenian 24",
+        fontfile: path.join(BRAND_FONT_DIR, "NotoSansArmenian.ttf") } }).metadata();
+    }
+    const block = async (value: string, size: number, align: Align) => {
+      if (!value.trim()) return { width: 0, height: 0, image: null, align };
+      const image = sharp({ text: {
+        text: `<span foreground="#ffffff">${escapeText(value)}</span>`,
+        font: `Glanz, Noto Sans Armenian ${size}`, fontfile: ANNOUNCE_FONT_FILE,
+        width: 950, wrap: "word", align: align === "center" ? "centre" : align, rgba: true,
+      } });
+      const { width, height } = await image.metadata();
+      return { width: width!, height: height!, image, align };
+    };
+    const fit = async (first: string, second: string, align: Align, facts: boolean, limit: number) => {
+      const gap = !first || !second ? 0 : facts ? 8 : 14;
+      for (let size = facts ? 54 : 142; size >= (facts ? 40 : 72); size -= 2) {
+        const a = await block(first, size, align);
+        if (a.width > 950 || a.height > limit) continue;
+        const b = await block(second, facts ? size : 52, align);
+        const height = a.height + gap + b.height;
+        if (height <= limit && b.width <= 950) return { a, b, gap, height };
+      }
+      return null;
+    };
+    const footer = await fit(when, where, layout.facts ?? layout.align, true, 212);
+    if (!footer) return null;
+    const facts = footer.height ? footer.height + 28 : 0;
+    const header = await fit(heading, subtitle, layout.align, false, 486 - facts);
+    if (!header) return null;
+    const top = 1350 - 68 - facts - header.height;
+    const shade = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1350">
+      <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="${(top - 230) / 1350}" stop-color="#090706" stop-opacity="0"/>
+      <stop offset="${top / 1350}" stop-color="#090706" stop-opacity=".57"/>
+      <stop offset="1" stop-color="#090706" stop-opacity=".84"/></linearGradient></defs>
+      <rect width="1080" height="1350" fill="url(#g)"/></svg>`);
+    layers.push({ input: shade, top: 0, left: 0 });
+    const draw = async (panel: NonNullable<typeof header>, y: number) => {
+      for (const line of [panel.a, panel.b]) {
+        if (line.image) {
+          const left = line.align === "left" ? 65 : line.align === "right" ? 1015 - line.width : Math.round((1080 - line.width) / 2);
+          layers.push({ input: await line.image.png().toBuffer(), left, top: y });
+        }
+        y += line.height + panel.gap;
+      }
+    };
+    await draw(header, top);
+    await draw(footer, 1350 - 68 - footer.height);
+  }
+  layers.push({ input: mark, left: 1080 - CLUB_LOGO_LAYOUT.marginRight - CLUB_LOGO_LAYOUT.maxWidth, top: CLUB_LOGO_LAYOUT.marginTop });
+  return sharp({ create: { width: 1080, height: 1350, channels: 4, background: "#00000000" } })
+    .composite(layers).png().toBuffer();
+}
+
 const renderErrors = {
   photo: "Не удалось обработать фотографию для афиши. Попробуйте создать её заново.",
   logo: "Не удалось подготовить логотип клуба. Проверьте файл логотипа и прозрачность фона.",
@@ -88,6 +173,18 @@ async function renderAttempt(photo: Buffer, fields: PosterText | undefined, layo
     const wordmarkBounds = { left: bounds.left + Math.floor(native.left * scale), top: bounds.top + Math.floor(native.top * scale),
       width: Math.ceil((native.left + native.width) * scale) - Math.floor(native.left * scale),
       height: Math.ceil((native.top + native.height) * scale) - Math.floor(native.top * scale) };
+    const metadata = { variant, bounds, wordmarkTop: recolored.wordmarkTop, wordmarkBounds };
+    if (!canRetry || await preferNativeOverlay()) {
+      stage = "layout";
+      console.log("[preflightPoster] native overlay", canRetry ? "resource budget" : "browser fallback");
+      const overlay = await nativeOverlay(recolored.png, fields, layoutId);
+      if (!overlay) return { ok: false, error: "Текст афиши не помещается. Сократите заголовок или описание." };
+      stage = "composite";
+      const png = await sharp(contained.png).flatten({ background: contained.background })
+        .composite([{ input: overlay, left: 0, top: 0 }]).png().toBuffer();
+      const html = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0}</style></head><body>${photoTag(png)}</body></html>`;
+      return { ok: true, png, html, logo: metadata };
+    }
     stage = "fonts";
     const fonts = fields ? await brandFontCss() : "";
     // Keep the multi-megabyte photograph out of the browser's HTML and protocol.
@@ -134,18 +231,18 @@ async function renderAttempt(photo: Buffer, fields: PosterText | undefined, layo
     // Preserve the standalone, fully fitted HTML proof for callers.
     html = html.replace("/*poster-background*/transparent", `rgb(${r},${g},${b})`)
       .replace("<!--poster-photo-->", () => photoTag(contained.png));
-    return { ok: true, png, html, logo: { variant, bounds, wordmarkTop: recolored.wordmarkTop, wordmarkBounds } };
+    return { ok: true, png, html, logo: metadata };
   } catch (error) {
     const kind = error instanceof Error ? error.name : "Error";
     const code = (error as NodeJS.ErrnoException | null)?.code;
     console.error("[preflightPoster] render failed", { stage, kind, code });
     const transient = kind === "TimeoutError" || kind === "TargetClosedError";
-    if (!canRetry || !transient || !["browser", "layout", "screenshot"].includes(stage)) {
+    if (!canRetry || !(stage === "browser" || (transient && ["layout", "screenshot"].includes(stage)))) {
       return { ok: false, error: renderErrors[stage] };
     }
   } finally {
     await browser?.close().catch(() => {});
   }
-  // Retry only the local render, after releasing the first browser. No new AI job.
+  // Retry only the local render, without starting a second browser or AI job.
   return renderAttempt(photo, fields, layoutId, false);
 }

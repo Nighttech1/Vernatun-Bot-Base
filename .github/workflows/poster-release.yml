@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Compile bot and run the offline regression suite
+      - name: Build and check both browser and low-memory renderers
         working-directory: bot
         env:
           BOT_TOKEN: "123456:offline-test"
@@ -91,6 +91,7 @@ jobs:
           import assert from 'node:assert/strict';
           import {registerHooks} from 'node:module';
           const config=dotenv.parse(fs.readFileSync('../.env'));
+          if (process.argv[2]!=='live')process.env.VERNATUN_POSTER_NATIVE='1';
           if(config.PLAYWRIGHT_BROWSERS_PATH)process.env.PLAYWRIGHT_BROWSERS_PATH=config.PLAYWRIGHT_BROWSERS_PATH;
           if(process.argv[2]!=='live'){
             registerHooks({load(url,ctx,next){
@@ -135,7 +136,7 @@ jobs:
           if(s.busy || !s.ready || Math.abs(Date.now()-s.updatedAt)>45000 || ['queue','running'].some(k=>fs.readdirSync(root+'/'+k).some(n=>n.endsWith('.json'))))process.exit(1);
           NODE
           }
-          for i in {1..60}; do if idle; then break; fi; sleep 5; done
+          for i in {1..30}; do if idle; then break; fi; sleep 5; done
           idle
           backup=$(mktemp -d /var/backups/vernatun-poster-XXXXXXXX)
           files=("$src" "$js" .deployed-revision)

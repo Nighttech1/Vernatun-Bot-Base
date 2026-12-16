@@ -82,6 +82,7 @@ async function respondReview(job: { id: string; sourceJobId: string }, verdict: 
 try {
   for (const name of ["queue", "results"]) await fs.mkdir(path.join(root, name));
   await heartbeat();
+  process.env.VERNATUN_POSTER_NATIVE = "0";
   const rendered = await renderAiAnnouncePhoto(white, fields);
   assert.equal(rendered.ok, true);
   if (!rendered.ok) throw new Error(rendered.error);
@@ -105,6 +106,20 @@ try {
   assert.ok(!frame.data.subarray(at(0, 1250)).equals(pixels.subarray(at(0, 1250))), "Missing text and shading");
   const badPhoto = await renderAiAnnouncePhoto(Buffer.from("invalid"), fields);
   assert.ok(!badPhoto.ok && /фотограф/.test(badPhoto.error) && !/Chromium/.test(badPhoto.error));
+  process.env.VERNATUN_POSTER_NATIVE = "1";
+  const native = await renderAiAnnouncePhoto(dense, { ...fields, title: "Новогодние истории", subtitle: "Վերնատուն", location: "Циферблат, 1-я Тверская-Ямская улица, 16/23с1" });
+  if (!native.ok) throw Error(native.error);
+  const nativeRaw = await sharp(native.png).removeAlpha().raw().toBuffer();
+  assert.equal(nativeRaw.length, pixels.length);
+  assert.ok(nativeRaw.subarray(0, at(0, 35)).equals(pixels.subarray(0, at(0, 35))));
+  assert.ok(!nativeRaw.subarray(at(0, 36), at(0, 236)).equals(pixels.subarray(at(0, 36), at(0, 236))));
+  let bright = 0;
+  for (let i = at(0, 1040); i < nativeRaw.length; i += 3) {
+    if (nativeRaw[i]! > 245 && nativeRaw[i+1]! > 245 && nativeRaw[i+2]! > 245) bright++;
+  }
+  assert.ok(bright > 1000, "Native text must be visible above the gradient");
+  assert.equal((await renderAiAnnouncePhoto(white, { ...fields, title: "Ш".repeat(160) })).ok, false);
+  process.env.VERNATUN_POSTER_NATIVE = "0";
   const sourceId = "12345678-1234-4234-9234-123456789abc";
   const layouts = ["left-editorial", "bottom-cinema", "upper-left-open", "central-pause", "diagonal-story", "lower-left-observation"];
   for (const layout of layouts) {
