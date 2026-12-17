@@ -32,31 +32,21 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
           unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
-          options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
+          options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=150 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
           
-          ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash -s" <<'REMOTE'
+          timeout 240 ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash -s" <<'REMOTE'
           set -euo pipefail
+          date -u
+          for f in /proc/loadavg /proc/pressure/{io,memory};do cat "$f";done
+          free -m
           cd /opt/vernatun-bot/bot
-          systemctl show vernatun-announce -p User -p WorkingDirectory -p ActiveState
-          stat -c '%a %U %G %n' /opt/vernatun-announce /opt/vernatun-miniapp/releases
-          sha256sum src/modules/preflightPoster/registerPreflightPoster.ts dist/modules/calendar/service.js src/modules/calendar/service.ts
-          find src dist -type l | wc -l
-          find dist src -type f | sed -E 's/.*\.([^.]+)$/\1/' | sort | uniq -c | head -20
-          find /opt/vernatun-miniapp/current/ -type l | head -10
-          du -sh /opt/vernatun-bot/.rollback-* || :
-          sudo -n -u vernatun-announce node --input-type=module <<'NODE'
-          import fs from 'node:fs';
-          import {parseCopywriterResponse,chooseLayout} from '/opt/vernatun-announce/worker.mjs';
-          const root='/var/lib/vernatun-announce/workspaces/';
-          for(const id of fs.readdirSync(root+'jobs')){
-           const f=root+'jobs/'+id+'/copywriter.jsonl';
-           if(!fs.existsSync(f)||Math.abs(fs.statSync(f).mtimeMs-Date.parse('2026-12-17T06:49:25Z'))>10000)continue;
-           const job=JSON.parse(fs.readFileSync(root+'completed/'+id+'.json'));
-           const history=JSON.parse(fs.readFileSync(root+'art-direction-history.json'));
-           const saved=fs.readFileSync(f,'utf8');
-           const data=parseCopywriterResponse(saved,chooseLayout(id,history),history,job.brief);
-           console.log('SAVED_RESULT_VALID',data.fields.date,data.fields.time,data.fields.post_text.length);
-          }
-          NODE
-          for url in https://vernatunspeakclub.com/ https://vernatunspeakclub.com/club-app/api/health https://vernatunspeakclub.com/club-app/ http://127.0.0.1:91/club-app/api/calendar; do curl -LsS --max-time 20 -o /dev/null -w '%{http_code}\n' "$url" || :; done
+          stat -c '%a %U %G %n' dist/modules/preflightPoster/registerPreflightPoster.* dist/modules/calendar/service.* /opt/vernatun-announce/worker.mjs
+          systemctl show vernatun-bot vernatun-announce -p MainPID -p ActiveState -p MemoryCurrent -p NRestarts -p WorkingDirectory
+          cat /var/lib/vernatun-announce/worker-status.json
+          echo
+          ps -eo comm,stat,rss,etimes --sort=-rss | head -22 || :
+          for srv in vernatun-announce vernatun-bot vernatun-article-author; do
+            echo "$srv"
+            systemctl show "$srv" -p IOReadBytes -p IOWriteBytes -p MemoryCurrent -p TasksCurrent
+          done
           REMOTE
