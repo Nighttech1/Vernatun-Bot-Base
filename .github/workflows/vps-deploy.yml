@@ -37,7 +37,9 @@ jobs:
           npx --no-install playwright install chromium --only-shell
           ./node_modules/.bin/tsx scripts/announce-poster-review-selftest.ts
       - name: Test rotation and rollback
-        run: python3 scripts/release/test_release.py
+        run: |
+          python3 scripts/release/test_release.py
+          python3 scripts/release/test_pipeline.py
       - name: Package bot for guarded deployment
         run: bash scripts/release/pack.sh bot
       - name: Check disk, verify and rotate bot

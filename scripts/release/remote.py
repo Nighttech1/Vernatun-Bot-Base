@@ -88,7 +88,7 @@ def fresh(idle=False):
         (not s['busy'] and not any(any((QUEUE/k).glob('*.json')) for k in ['running','queue'])))
 
 def wait_ready(idle=False):
-    for _ in range(90):
+    for _ in range(120):
         if fresh(idle): return
         time.sleep(2)
     raise RuntimeError('worker not ready or still processing jobs')
@@ -333,6 +333,11 @@ class Delivery:
     def initialize(self):
         if self.s['history']: return
         rev=(APP/'current').resolve().name if self.mini else (BOT/'.deployed-revision').read_text().strip()
+        initial={'dist/modules/calendar/service.js':'70bf85963c79736ee412a47856e19858e850e320f998279bc341d1feef1c6d0a'} if self.mini else {
+            'worker.mjs':'fdd30c9dfa4c3529c23b3ef57a5deb658e11d793715f65f962b38b26aa666252',
+            'dist/modules/preflightPoster/registerPreflightPoster.js':'8b45425af89b67092e3e23429ee6f441b2f95cec0e55fd11e77dc595bd5e8d3e'}
+        if BOT==Path('/opt/vernatun-bot/bot'):
+            for key,expected in initial.items(): require(digest(self.targets[key])==expected,'unreviewed live code '+key)
         directory=self.release(rev)
         require(not directory.exists(),'unmanaged release collision')
         snapshot=self.pending/'baseline'

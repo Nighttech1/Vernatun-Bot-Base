@@ -584,7 +584,7 @@ async function execute(bin, args, options = {}) {
 
 async function chatgptLogin(bin, env) {
   try {
-    const status = await execute(bin, ['login', 'status'], { env, timeoutMs: 45_000 });
+    const status = await execute(bin, ['login', 'status'], { env, timeoutMs: 90_000 });
     return status.code === 0 && /logged in using ChatGPT/i.test(status.stdout + status.stderr);
   } catch { return false; }
 }
@@ -880,7 +880,7 @@ export async function runWorker() {
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { stopping = true; ready = false; void publishStatus(); });
   try {
     while (!stopping) {
-      if (Date.now() - lastAuthCheck > (ready ? 60_000 : 10_000)) {
+      if (Date.now() - lastAuthCheck > (ready ? 180_000 : 30_000)) {
         ready = await chatgptLogin(bin, env);
         lastAuthCheck = Date.now();
       }
@@ -894,6 +894,12 @@ export async function runWorker() {
           busy = true;
           await publishStatus();
           await processJob(claimed, config);
+          // Avoid a slow separate CLI login probe between generating and reviewing a photo.
+          // A failed task never extends the readiness window.
+          try {
+            const result = JSON.parse(await fs.readFile(path.join(root, 'results', name), 'utf8'));
+            if (result.ok === true && result.builtInImageGeneration === true) lastAuthCheck = Date.now();
+          } catch { /* Cancelled job, no status to reuse. */ }
           busy = false;
           await publishStatus();
           // Re-read after every claim: the bot may just have enqueued its visual review.

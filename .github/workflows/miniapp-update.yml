@@ -41,7 +41,9 @@ jobs:
           NEXT_TELEMETRY_DISABLED: "1"
         run: bash scripts/calendar-refresh/build.sh
       - name: Test rotation and rollback
-        run: python3 scripts/release/test_release.py
+        run: |
+          python3 scripts/release/test_release.py
+          python3 scripts/release/test_pipeline.py
       - name: Package miniapp for guarded deployment
         run: bash scripts/release/pack.sh miniapp
       - name: Check disk, verify and rotate miniapp
