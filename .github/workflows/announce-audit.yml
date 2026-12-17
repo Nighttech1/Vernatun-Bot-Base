@@ -1,19 +1,22 @@
-name: Diagnose bot and inspect deployment paths
+name: Confirm delayed turn recovery and a fresh unpublished announcement
 on:
   push:
     branches: [bot-code]
     paths: [.github/workflows/announce-audit.yml]
+concurrency:
+  group: vernatun-production-deploy
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 34
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Check announcement stages without messages or data changes
+      - name: Replay the delayed writer and verify a fresh private generation and review
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
@@ -32,18 +35,77 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
           unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
-          options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=150 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
+          options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=150 -o ConnectionAttempts=2 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
           
-          timeout 270 ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash -s" <<'REMOTE'
+          ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash -s" <<'REMOTE'
           set -euo pipefail
-          date -u
-          cat /proc/pressure/{io,memory}
-          cat /var/lib/vernatun-announce/worker-status.json
-          echo
           cd /opt/vernatun-bot/bot
-          cat .deployed-revision
-          ps -e -o pid,ppid,comm,etimes,stat,rss,wchan:18 | grep -E 'python3|node |flock|curl |[Cc]odex|chrom(e|ium)|sshd|systemctl' | tail -38 || :
-          systemctl show vernatun-bot vernatun-announce vernatun-miniapp -p MainPID -p ActiveState -p NRestarts
-          for file in /opt/vernatun-bot/.delivery/{current,previous,transaction.json,incoming};do if [ -e "$file" ]; then ls -ld "$file";fi;done
-          date -u
+          systemctl is-active --quiet vernatun-announce
+          systemctl is-active --quiet vernatun-bot
+          test "$(readlink -e /opt/vernatun-bot/.delivery/current)" = "/opt/vernatun-bot/.delivery/releases/9f000875a2ec66a6bbb10297cdb576817ee24d58"
+          grep -q 'function completedTurn' /opt/vernatun-announce/worker.mjs
+          sudo -n -u vernatun-announce bash -c 'cd /var/lib/vernatun-announce && node --input-type=module' <<'NODE'
+          import fs from 'node:fs';
+          import os from 'node:os';
+          import path from 'node:path';
+          import assert from 'node:assert/strict';
+          import {generateWithCopywriter} from '/opt/vernatun-announce/worker.mjs';
+          const root='/var/lib/vernatun-announce/workspaces';
+          const workspace=fs.mkdtempSync(path.join(os.tmpdir(),'vernatun-check-'));
+          try {
+           let found=0;
+           for(const id of fs.readdirSync(root+'/jobs')){
+            const file=root+'/jobs/'+id+'/copywriter.jsonl';
+            if(!fs.existsSync(file)||Math.abs(fs.statSync(file).mtimeMs-Date.parse('2026-12-17T06:49:25Z'))>10000)continue;
+            const job=JSON.parse(fs.readFileSync(root+'/completed/'+id+'.json'));
+            const saved=fs.readFileSync(file,'utf8');
+            let images=0;
+            const result=await generateWithCopywriter(job,{privateRoot:workspace,timeoutMs:600000,env:{},bin:'offline'},workspace,undefined,async(_,args)=>{
+             if(args.includes('--disable'))return {stdout:saved,stderr:'',timedOut:true,code:null};
+             images++;
+             return {stdout:'',stderr:'',code:0};
+            });
+            if(images!==1||result.locked.fields.date!=='19.12.26'||result.locked.fields.time!=='15:00')throw Error('wrong turn or duplicate');
+            found++;
+            console.log('RECOVERY_OK',images,result.locked.fields.post_text.length);
+           }
+           assert.equal(found,1);
+          }finally{fs.rmSync(workspace,{recursive:true,force:true})}
+          NODE
+          sudo -n -u vernatun-bot node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import sharp from 'sharp';
+          import dotenv from 'dotenv';
+          dotenv.config({path:'../.env'});
+          const base='./dist/modules/preflightPoster/';
+          const {fetchAnnouncementFromSheet}=await import(base+'fetchAnnouncementSheet.js');
+          const {readTopicContext}=await import(base+'topicPlanner.js');
+          const {env}=await import('./dist/env.js');
+          const {PrismaClient}=await import('@prisma/client');
+          const {resolveAnnounceGenerationSystemPrompt}=await import(base+'generateAnnounce.js');
+          const {generateSubscriptionAnnouncePhoto}=await import(base+'subscriptionPhoto.js');
+          const {renderAiAnnouncePhoto}=await import(base+'renderAiAnnouncePhoto.js');
+          const {reviewSubscriptionAnnouncePoster}=await import(base+'announcementDirector.js');
+          const clock=Date.now();
+          const sheet=await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl,{readContext:()=>readTopicContext()});
+          if(!sheet.ok||sheet.event.date!=='19.12.26'||sheet.event.time!=='15:00')throw Error('slot changed');
+          const root='/var/lib/vernatun-announce';
+          const state=JSON.parse(fs.readFileSync(root+'/worker-status.json'));
+          if(!state.ready||state.busy||['queue','running'].some(k=>fs.readdirSync(root+'/'+k).some(n=>n.endsWith('.json'))))throw Error('busy or unavailable');
+          const prisma=new PrismaClient({log:[]});
+          let prompt;
+          try{prompt=await resolveAnnounceGenerationSystemPrompt(prisma)}catch{throw Error('read of generation settings failed')}finally{await prisma.$disconnect()}
+          const gen=await generateSubscriptionAnnouncePhoto(0,sheet.brief,prompt);
+          if(!gen.ok)throw Error(gen.error);
+          console.log('FRESH_TEXT_AND_IMAGE_OK',gen.data.date,gen.data.time,Math.round((Date.now()-clock)/1000));
+          if(gen.data.title!==sheet.event.topic||gen.data.date!==sheet.event.date||gen.data.time!==sheet.event.time)throw Error('fields mismatch');
+          const r=await renderAiAnnouncePhoto(gen.photo,gen.data,gen.layoutId);
+          if(!r.ok)throw Error(r.error);
+          const m=await sharp(r.png).metadata();
+          console.log('POSTER',m.width,m.height,m.format);
+          const review=await reviewSubscriptionAnnouncePoster(gen.jobId,r.png,gen.data,r.logo,{timeoutMs:210000});
+          if(!review.ok)throw Error(review.error);
+          console.log('LIVE_REVIEW',review.review.verdict,review.review.remarks.length,'elapsed',Math.round((Date.now()-clock)/1000));
+          console.log('NO_TELEGRAM_SEND');
+          NODE
           REMOTE
