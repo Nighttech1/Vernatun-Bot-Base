@@ -33,6 +33,10 @@ import {
   formatSheetEventPreviewPlain,
 } from "./fetchAnnouncementSheet.js";
 
+const CB_RECHECK = "pf_ann_recheck";
+const REVIEW_WAIT_MS = 8 * 60_000;
+type ReviewSource = { jobId: string; logo: import("./posterLogo.js").PosterLogoMetadata; revisionRemarks: string[] };
+const reviewSources = new WeakMap<AnnounceDraftState, ReviewSource>();
 const CB_APPROVE = "pf_ann_ok";
 const CB_REGEN = "pf_ann_regen";
 const CB_CANCEL = "pf_ann_cancel";
@@ -167,11 +171,12 @@ async function processAnnounceBriefMessage(
   else if (!r.pending) await replyFn(announceDraftStartedMessage()).catch(() => {});
 }
 
-function preflightKeyboard(allowApprove = true) {
+function preflightKeyboard(allowApprove = true, canRecheck = false) {
   const rows = [
     [Markup.button.callback("🔄 Перегенерировать", CB_REGEN)],
     [Markup.button.callback("❌ Отменить", CB_CANCEL)],
   ];
+  if (!allowApprove && canRecheck) rows.unshift([Markup.button.callback("🔍 Проверить эту афишу ещё раз", CB_RECHECK)]);
   if (allowApprove) rows.unshift([Markup.button.callback("✅ Одобрить и отправить", CB_APPROVE)]);
   return Markup.inlineKeyboard(rows);
 }
@@ -250,6 +255,7 @@ async function buildAndSendAnnounceDraft(
   let img;
   let bgNumber: number | null = null;
   let bgFilename: string | undefined;
+  let reviewSource: ReviewSource | undefined;
   let directorReview: AnnounceDraftState["artDirectorReview"];
   if (subscriptionMode) {
     const jobOptions = { signal, revisionRemarks: options?.revisionRemarks ?? [] };
@@ -258,7 +264,8 @@ async function buildAndSendAnnounceDraft(
     img = await renderAiAnnouncePhoto(gen.photo, gen.data, gen.layoutId);
     if (!img.ok) return img;
     await onStage?.("🎨 Проверяю текст, дату и читаемость афиши…").catch(() => {});
-    const reviewed = await reviewSubscriptionAnnouncePoster(gen.jobId, img.png, gen.data, img.logo, { ...jobOptions, timeoutMs: 210_000 });
+    reviewSource = { jobId: gen.jobId, logo: img.logo, revisionRemarks: jobOptions.revisionRemarks };
+    const reviewed = await reviewSubscriptionAnnouncePoster(gen.jobId, img.png, gen.data, img.logo, { ...jobOptions, timeoutMs: REVIEW_WAIT_MS });
     directorReview = reviewed.ok ? reviewed.review : { verdict: "unavailable", remarks: [reviewed.error] };
   } else {
     console.log("[preflightPoster] Генерация текста (LLM)…");
@@ -277,7 +284,7 @@ async function buildAndSendAnnounceDraft(
   const allowApprove = canApproveAnnounceDraft({ generationProvider: subscriptionMode ? "codex-subscription" : undefined, artDirectorReview: directorReview });
   const reviewPlain = !directorReview ? "" : allowApprove
     ? "🎨 Афиша проверена. Публикация — после вашего подтверждения."
-    : ["🎨 " + (directorReview.verdict === "remarks" ? "Замечания к афише" : "Проверка недоступна"), ...directorReview.remarks.map(text => "• " + text), "Можно перегенерировать афишу."].join("\n");
+    : ["🎨 " + (directorReview.verdict === "remarks" ? "Замечания к афише" : "Проверка недоступна"), ...directorReview.remarks.map(text => "• " + text), directorReview.verdict === "unavailable" ? "Можно проверить эту же афишу ещё раз без новой генерации." : "Можно перегенерировать афишу."].join("\n");
 
   const previewDestination = resolveAnnouncePublishDestinations(env, (await getChatRoutingSnapshot(prisma)).listenMode);
   const destHint = formatPublishDestinationsHint(previewDestination) +
@@ -300,7 +307,7 @@ async function buildAndSendAnnounceDraft(
       {
         caption: plan.mode === "caption" ? plan.caption : plan.photoCaption,
         parse_mode: "HTML",
-        ...preflightKeyboard(allowApprove),
+        ...preflightKeyboard(allowApprove, directorReview?.verdict === "unavailable"),
       },
     );
     if (signal?.aborted) {
@@ -330,6 +337,7 @@ async function buildAndSendAnnounceDraft(
       generationProvider: subscriptionMode ? "codex-subscription" : undefined,
       artDirectorReview: directorReview,
     });
+    if (reviewSource && directorReview?.verdict === "unavailable") reviewSources.set(draftsByAdmin.get(adminUserId)!, reviewSource);
     previewDestinations.set(adminUserId, { messageId: sent.message_id, signature: destinationSignature(previewDestination) });
     console.log("[preflightPoster] Префлайт отправлен админу", adminUserId);
     return { ok: true };
@@ -487,6 +495,52 @@ export function registerPreflightPoster(
     } finally {
       publishingByAdmin.delete(uid);
     }
+  });
+
+  bot.action(CB_RECHECK, async (ctx) => {
+    const uid = ctx.from?.id;
+    if (!uid) return;
+    const draft = draftsByAdmin.get(uid);
+    const source = draft && reviewSources.get(draft);
+    if (!draft || !source || draft.artDirectorReview?.verdict !== "unavailable" ||
+        !isOwnPrivatePreview(ctx, uid, draft.preflightMessageId)) {
+      await ctx.answerCbQuery("Превью устарело или уже проверено").catch(() => {});
+      return;
+    }
+    if (!(await requirePrivateCartelMember(ctx, prisma, env))) return;
+    if (draftsByAdmin.get(uid) !== draft || backgroundAnnounceRuns.has(uid) ||
+        publishingByAdmin.has(uid) || !reviewSources.has(draft)) {
+      await ctx.answerCbQuery("Проверка уже запущена или завершена").catch(() => {});
+      return;
+    }
+    const controller = new AbortController();
+    backgroundAnnounceRuns.set(uid, controller);
+    await ctx.answerCbQuery("Проверяю готовую афишу без новой генерации").catch(() => {});
+    const current = () => !controller.signal.aborted && draftsByAdmin.get(uid) === draft;
+    // Do not hold the Telegraf handler open during a model call.
+    void reviewSubscriptionAnnouncePoster(source.jobId, draft.imagePng, draft.fields, source.logo,
+      { signal: controller.signal, revisionRemarks: source.revisionRemarks, timeoutMs: REVIEW_WAIT_MS })
+      .then(async result => {
+        if (!current()) return;
+        if (!result.ok) {
+          await ctx.reply(result.error + " Повторная проверка доступна на исходном превью.");
+          return;
+        }
+        const allowed = canApproveAnnounceDraft({ generationProvider: "codex-subscription", artDirectorReview: result.review });
+        await bot.telegram.editMessageReplyMarkup(uid, draft.preflightMessageId, undefined, preflightKeyboard(allowed).reply_markup);
+        if (!current()) {
+          await bot.telegram.editMessageReplyMarkup(uid, draft.preflightMessageId, undefined, { inline_keyboard: [] }).catch(() => {});
+          return;
+        }
+        draft.artDirectorReview = result.review;
+        reviewSources.delete(draft);
+        await ctx.reply(allowed ? "Афиша прошла проверку. Подтвердите публикацию на исходном превью." :
+          ["Замечания к афише", ...result.review.remarks].join("\n"));
+      }).catch(async () => {
+        if (current()) await ctx.reply("Не удалось обновить результат проверки. Ничего не опубликовано.").catch(() => {});
+      }).finally(() => {
+        if (backgroundAnnounceRuns.get(uid) === controller) backgroundAnnounceRuns.delete(uid);
+      });
   });
 
   bot.action(CB_REGEN, async (ctx) => {

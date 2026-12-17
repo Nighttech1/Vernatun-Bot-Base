@@ -773,7 +773,7 @@ async function processJob(file, config) {
       } else if (reviewing) {
         run = await execute(config.bin,
           ['exec', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'read-only', '--disable', 'image_generation', '--json', '-c', 'model_reasoning_effort="low"', '--image', reviewImage, '-C', workspace, '-'],
-          { env: config.env, cwd: workspace, input: directorPrompt(job), timeoutMs: 150_000, signal: controller.signal });
+          { env: config.env, cwd: workspace, input: directorPrompt(job), timeoutMs: 360_000, signal: controller.signal });
       } else {
         creative = await generateWithCopywriter(job, config, workspace, controller.signal);
         run = creative.run;
