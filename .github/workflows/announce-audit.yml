@@ -33,45 +33,39 @@ jobs:
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
           unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
           options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
-          git ls-files '.github/workflows/*' 'scripts/*' | grep -E 'workflows|deploy|release|rollback|server|\.sh$'
+          
           ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash -s" <<'REMOTE'
           set -euo pipefail
-          df -h /opt
-          free -m
-          cat /proc/pressure/io
-          systemctl list-units --all --no-legend 'vernatun*' | awk '{print $1,$3,$4}'
-          for srv in vernatun-bot vernatun-miniapp; do
-           systemctl show "$srv" -p User -p ActiveEnterTimestamp -p NRestarts -p WorkingDirectory
-          done
           cd /opt/vernatun-bot/bot
-          cat .deployed-revision
-          ls -ld . dist src ../.deploy-* ../.rollback-* /opt/vernatun-miniapp/{current,previous,releases/*} /opt/vernatun-bot/{current,previous,releases} 2>/dev/null | head -40 || :
-          du -sh dist src /opt/vernatun-miniapp/current/ /var/lib/vernatun-announce/results
-          sha256sum dist/modules/preflightPoster/{renderAiAnnouncePhoto,subscriptionPhoto,registerPreflightPoster,fetchAnnouncementSheet}.js /opt/vernatun-announce/worker.mjs package-lock.json
-          journalctl -u vernatun-bot --since '10 hours ago' --no-pager -o short-iso | python3 -c '
-          import re,sys
-          for l in sys.stdin:
-           m=re.search(r"\[(?:preflightPoster|announceSheet)\].{0,140}",l)
-           if m:print(l[:19],re.sub(r"\d{5,}","*",m[0]))' | tail -60
+          date -u
+          df -h .
+          cat /proc/pressure/{io,memory}
+          systemctl list-unit-files --no-legend 'vernatun*' | cut -d' ' -f1
           python3 - <<'PY'
-          import os,datetime,json,pathlib
-          p=pathlib.Path('/var/lib/vernatun-announce')
-          s=json.loads((p/'worker-status.json').read_text())
-          print('worker',s['ready'],s['busy'],s['updatedAt'])
-          for d in ['running','queue','results']:
-           files=sorted((p/d).glob('*.json'),key=lambda x:x.stat().st_mtime,reverse=True)
-           print(d,len(files))
-           for f in files[:16]:
-            j=json.loads(f.read_text())
-            print(datetime.datetime.utcfromtimestamp(f.stat().st_mtime).isoformat()[:19],j.get('kind','photo' if j.get('fields') else 'review' if j.get('review') else '?'),j.get('ok'),str(j.get('error',''))[:48],(j.get('review') or {}).get('verdict'),len((j.get('fields') or {}).get('title','')))
+          import re,json,datetime
+          from pathlib import Path
+          for root in [Path('/var/lib/vernatun-announce/workspaces'),Path('/var/lib/vernatun-announce-private')]:
+           if not (root/'jobs').is_dir():continue
+           print('WORKER ROOT',root)
+           for f in sorted((root/'jobs').glob('*/copywriter.jsonl'),key=lambda x:x.stat().st_mtime,reverse=True)[:5]:
+            items=[]
+            for l in f.read_text(errors='replace').splitlines():
+             try:
+              j=json.loads(l)
+              items.append(j.get('type','')+' '+str(j.get('item',{}).get('type','')))
+             except:pass
+            err=f.with_name('copywriter.stderr.log').read_text(errors='replace')
+            source=f.read_text(errors='replace')+err
+            print('COPY',datetime.datetime.utcfromtimestamp(f.stat().st_mtime).isoformat()[:19],f.stat().st_size,len(err),items[-8:],sorted(set(re.findall(r'(?i)rate limit|usage limit|unauthorized|forbidden|connection refused|failed to connect|timed out|timeout|quota|reconnecting|stream disconnected|connection closed|sandbox error|status (?:4\d\d|5\d\d)|out of memory|auth_required|model not found|temporarily unavailable|websocket|proxy error|TLS error|No space left|429 Too Many Requests|invalid_grant',source))))
+            if (f.parent/'locked-copywriter.json').exists():print('LOCKED')
+            completed=root/'completed'/(f.parent.name+'.json')
+            if completed.exists():
+             job=json.loads(completed.read_text())
+             print('DURATION',int(f.stat().st_mtime-job['createdAt']/1000),'brief size',len(job.get('brief','')),'exact fields',re.findall(r'^(Тема|Дата|Место|Время):',job.get('brief',''),re.M))
           PY
-          sudo -n -u vernatun-bot node --input-type=module <<'NODE'
-          import dotenv from 'dotenv';
-          dotenv.config({path:'../.env'});
-          const {fetchAnnouncementFromSheet}=await import('./dist/modules/preflightPoster/fetchAnnouncementSheet.js');
-          const {readTopicContext}=await import('./dist/modules/preflightPoster/topicPlanner.js');
-          const {env}=await import('./dist/env.js');
-          const r=await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl,{readContext:()=>readTopicContext(),maxAttempts:1});
-          console.log('schedule',r.ok?r.event.date+' '+r.event.time:r.reason);
-          NODE
+          stat -c '%a %U %G %n' /opt/vernatun-announce/worker.mjs /opt/vernatun-bot/bot/{dist,src} /opt/vernatun-miniapp
+          ls -ld /opt/vernatun-bot/bot/{.deploy-*,.rollback-*} 2>/dev/null | head -15 || :
+          ls -ld /opt/vernatun-announce/{releases,current,previous} 2>/dev/null || :
+          ls /opt/vernatun-miniapp/current | head
+          
           REMOTE
