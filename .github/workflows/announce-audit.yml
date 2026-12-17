@@ -49,8 +49,13 @@ jobs:
           import {canApproveAnnounceDraft} from "./dist/modules/preflightPoster/types.js";
           const j=JSON.parse(fs.readFileSync(0,"utf8"));
           const root="/var/lib/vernatun-announce/";
-          const status=JSON.parse(fs.readFileSync(root+"worker-status.json"));
-          if(!status.ready||status.busy)throw Error("worker busy");
+          for(let i=0;;i++){
+            const status=JSON.parse(fs.readFileSync(root+"worker-status.json"));
+            console.log("ready",status.ready,"busy",status.busy,"age",Math.round((Date.now()-status.updatedAt)/1000));
+            if(status.ready&&!status.busy&&Date.now()-status.updatedAt<60000)break;
+            if(status.busy||i>=20)throw Error("worker not available");
+            await new Promise(resolve=>setTimeout(resolve,10000));
+          }
           if(!/^[a-f0-9-]{36}\.review\.png$/.test(j.photoFile)||j.fields.date!=="19.12.26"||j.fields.time!=="15:00")throw Error("wrong input");
           const png=fs.readFileSync(root+"results/"+j.photoFile);
           const start=Date.now();
