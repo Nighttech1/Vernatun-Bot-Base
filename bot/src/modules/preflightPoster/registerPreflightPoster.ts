@@ -455,6 +455,7 @@ export function registerPreflightPoster(
     }
   });
 
+  // Bind each callback to its matching verdict, including on a rechecked poster.
   for (const action of [CB_APPROVE, CB_AS_IS]) bot.action(action, async (ctx) => {
     const uid = ctx.from?.id;
     if (!uid) return;

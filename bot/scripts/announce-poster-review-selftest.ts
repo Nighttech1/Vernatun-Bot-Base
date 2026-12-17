@@ -165,7 +165,7 @@ try {
       if (extra?.reply_markup) textControls.push({ id, buttons: extra.reply_markup.inline_keyboard.flat() });
       return { message_id: id };
     }, editMessageText: async (_uid: number, _id: number, _inline: unknown, message: string) => { progress.push(message); return true; }, editMessageReplyMarkup: async () => { strippedCanceledKeyboard = true; return true; },
-      sendPhoto: async (_id: number, _photo: unknown, extra: { reply_markup: { inline_keyboard: { callback_data?: string }[][] } }) => { sent.push(extra.reply_markup?.inline_keyboard ?? []); const message_id = ++nextMessageId; photoMessageIds.push(message_id); if (photoDelay) await photoDelay; return { message_id }; } },
+      sendPhoto: async (_id: number, _photo: unknown, extra: { reply_markup: { inline_keyboard: { callback_data?: string }[][] } }) => { if (_id !== 505 && _id !== 506) throw Error("offline public send"); sent.push(extra.reply_markup?.inline_keyboard ?? []); const message_id = ++nextMessageId; photoMessageIds.push(message_id); if (photoDelay) await photoDelay; return { message_id }; } },
   } as unknown as Telegraf;
   const prisma = { contentConfig: { findUnique: async () => null } } as unknown as PrismaClient;
   const env = { testChatId: "", mainChatId: "", telegramChannelId: "", cartelTelegramUserIdsFromEnv: [505, 506] } as unknown as EnvShape;
@@ -248,7 +248,7 @@ try {
   await respondReview(await nextJob("art-director-review"), "approve", []);
   for (let i = 0; i < 100 && sent.length < 4; i++) await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(sent.length, 4);
-  const pendingCancelContext = { ...failedPublishContext, callbackQuery: { message: { message_id: pendingCancelMessageId, chat: { id: 506, type: "private" } } } };
+  const pendingCancelContext = { ...failedPublishContext, editMessageText: async () => true, callbackQuery: { message: { message_id: pendingCancelMessageId, text: "pending", chat: { id: 506, type: "private" } } } };
   await handlers.get("pf_ann_cancel")!(pendingCancelContext);
   releasePhoto(); photoDelay = undefined;
   for (let i = 0; i < 100 && !strippedCanceledKeyboard; i++) await new Promise(resolve => setTimeout(resolve, 10));
@@ -283,6 +283,7 @@ try {
   for (let i = 0; i < 100 && !replies.some(x => x.includes("прошла проверку")); i++) await new Promise(resolve => setTimeout(resolve, 50));
   assert.ok(replies.some(x => x.includes("Афиша прошла проверку")));
   assert.equal(sent.length, 5);
+  console.log("OK long preview, private notes, explicit send as-is, stale and unavailable review blocked");
   console.log("OK private review retry with identical PNG and no extra generation");
   console.log("OK announce-poster-review-selftest: exact emblem/alpha, black-white wordmark contrast, whole native frame, real review queue contract, failed review blocks approval and stale publish callbacks");
 } finally {
