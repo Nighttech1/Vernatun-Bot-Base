@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+echo 'Retired. Use the guarded GitHub Actions workflow in scripts/release/README.md.' >&2
+exit 2
 # Выполнять на VPS после загрузки ~/bot-deploy.tgz (см. ZAPUSK-BOTA-NA-SERVERE.txt).
 # VERNATUN_DEPLOY_FAST=1 — пропуск npm install/assets:prepare при неизменном lock, короткий набор selftest.
 set -euo pipefail

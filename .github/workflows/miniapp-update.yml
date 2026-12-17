@@ -3,9 +3,9 @@ on:
   push:
     branches: [bot-code]
     paths:
-      - .github/workflows/miniapp-update.yml
-      - miniapp/src/app/page.tsx
-      - miniapp/src/app/schedule.css
+      - 'miniapp/**'
+      - scripts/release/miniapp.mode
+      - bot/src/modules/calendar/service.ts
   workflow_dispatch:
 permissions:
   contents: read
@@ -40,14 +40,11 @@ jobs:
           DATABASE_URL: postgresql://vern@127.0.0.1:5432/calendar_test
           NEXT_TELEMETRY_DISABLED: "1"
         run: bash scripts/calendar-refresh/build.sh
-      - name: Package the Mini App and schedule reader
-        run: |
-          stage=$(mktemp -d)
-          trap 'rm -rf "$stage"' EXIT
-          tar -xzf miniapp-release.tgz -C "$stage" app
-          (cd bot && install -Dm644 src/modules/calendar/service.ts "$stage/bot/src/modules/calendar/service.ts" && install -Dm644 dist/modules/calendar/service.js "$stage/bot/dist/modules/calendar/service.js")
-          tar -czf miniapp-only.tgz -C "$stage" app bot
-      - name: Deploy the Mini App
+      - name: Test rotation and rollback
+        run: python3 scripts/release/test_release.py
+      - name: Package miniapp for guarded deployment
+        run: bash scripts/release/pack.sh miniapp
+      - name: Check disk, verify and rotate miniapp
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
@@ -67,16 +64,6 @@ jobs:
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
           unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
           options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
-          remote_dir=$(ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" 'mktemp -d /home/Infinity/miniapp-release-XXXXXXXX')
-          [[ "$remote_dir" =~ ^/home/Infinity/miniapp-release-[a-zA-Z0-9]+$ ]]
-          scp "${options[@]}" miniapp-only.tgz scripts/miniapp-release/update.sh "$SSH_USER@$SSH_HOST:$remote_dir/"
-          result=0
-          ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash '$remote_dir/update.sh' '$remote_dir/miniapp-only.tgz' '$GITHUB_SHA'" || result=$?
-          ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "rm -rf -- '$remote_dir'"
-          exit "$result"
-      - name: Verify from outside the VPS
-        run: |
-          curl -fsS --retry 3 https://vernatunspeakclub.com/club-app/api/health | jq -e '.ok == true'
-          test "$(curl -s -o /dev/null -w '%{http_code}' https://vernatunspeakclub.com/club-app/api/calendar)" = 401
-          test "$(curl -s -o /dev/null -w '%{http_code}' https://vernatunspeakclub.com/club-app/api/family-invites)" = 401
-          test "$(curl -s -X POST -o /dev/null -w '%{http_code}' https://vernatunspeakclub.com/club-app/api/family-invites)" = 401
+          mode=$(cat scripts/release/miniapp.mode)
+          [[ "$mode" == preview || "$mode" == apply ]]
+          python3 scripts/release/send.py miniapp "$mode" "$GITHUB_SHA" "$SSH_USER@$SSH_HOST" "${options[@]}"

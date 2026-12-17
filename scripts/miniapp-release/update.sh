@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+echo 'Retired. Use the guarded GitHub Actions workflow in scripts/release/README.md.' >&2
+exit 2
 set -Eeuo pipefail
 umask 077
 archive=$1
