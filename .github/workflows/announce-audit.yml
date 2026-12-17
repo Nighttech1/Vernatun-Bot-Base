@@ -36,17 +36,22 @@ jobs:
           
           ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash -s" <<'REMOTE'
           set -euo pipefail
-          date -u
           cd /var/lib/vernatun-announce
-          python3 - <<'PY'
+          sudo -u vernatun-announce python3 - <<'PY'
           from pathlib import Path
-          import json,time
-          print({k:v for k,v in json.loads(Path("worker-status.json").read_text()).items() if k in ["ready","busy","updatedAt"]})
-          for d in ('running','queue','results'):
-           for f in sorted(Path(d).glob("*.json"),key=lambda f:-f.stat().st_mtime)[:3]:
-            j=json.loads(f.read_text())
-            print(d,round(time.time()-f.stat().st_mtime),j.get('kind') if j.get('kind') in ('art-director-review','meeting-discussion') else '-',j.get('ok') is True,str(j.get('error'))[:30] if str(j.get('error')).replace('_','').isalpha() else '-',(Path('queue')/(f.stem+'.cancel')).exists())
+          import datetime,json
+          expected=datetime.datetime.fromisoformat("2026-12-17T08:26:25+00:00").timestamp()
+          files=[p for p in Path('results').glob("*.json") if abs(p.stat().st_mtime-expected)<30]
+          assert len(files)==1
+          p=files[0]
+          v=json.loads(p.read_text())
+          assert v['review']['verdict']=='remarks'
+          for s in (Path("workspaces/jobs")/p.stem/"codex.jsonl").read_text().splitlines()[::-1]:
+           e=json.loads(s)
+           if e.get("type")!="item.completed" or e["item"]["type"]!="agent_message":continue
+           checks=json.loads(e["item"]["text"].strip().removeprefix("```json").removesuffix("```").strip())["checks"]
+           print('Failed checks only', [k for k in 'headline_present meeting_facts_correct text_legible frame_complete logo_position_correct wordmark_contrast_good no_overlap scene_reads_clearly subject_prominent center_engaged headline_hierarchy'.split() if checks.get(k) is False])
+           break
+          else: raise ValueError('missing checks')
           PY
-          ps -U vernatun-announce -o comm,stat,etimes,rss --sort=-rss | head -15
-          cat /proc/pressure/io
           REMOTE
