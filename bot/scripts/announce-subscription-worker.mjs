@@ -82,6 +82,32 @@ export function validateJob(job, now = Date.now()) {
   return job;
 }
 
+// The CLI may have completed the turn but still be flushing output on a busy
+// disk. A timed-out process is recoverable only with one complete JSONL turn.
+// All content, fact, native-image and review checks still run afterwards.
+export function completedTurn(stdout) {
+  try {
+    const events = stdout.trim().split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line));
+    const types = events.map(event => event.type);
+    const once = type => types.indexOf(type) >= 0 && types.indexOf(type) === types.lastIndexOf(type);
+    if (!once('thread.started') || !once('turn.started') || !once('turn.completed') ||
+        types.indexOf('thread.started') >= types.indexOf('turn.started') || types.at(-1) !== 'turn.completed' ||
+        types.some(type => ['error','turn.failed','turn.aborted','turn.cancelled'].includes(type))) return false;
+    const message = events.findLastIndex(e => e.type === 'item.completed' && e.item?.type === 'agent_message');
+    if (message <= types.indexOf('turn.started')) return false;
+    const { final } = finalResponse([events[types.indexOf('thread.started')], events[message]].map(e => JSON.stringify(e)).join('\n'));
+    return !!final && typeof final === 'object' && !Array.isArray(final);
+  } catch { return false; }
+}
+
+function checkAnnouncementRun(run, timeoutCode, failureCode) {
+  if (run.cancelled || run.overflow) throw new Error(failureCode);
+  if (run.timedOut) {
+    if (!completedTurn(run.stdout)) throw new Error(timeoutCode);
+    console.log('Recovered complete announcement turn after CLI timeout', timeoutCode);
+  } else if (run.code !== 0) throw new Error(failureCode);
+}
+
 function finalResponse(jsonl) {
   let threadId;
   let final;
@@ -558,7 +584,7 @@ async function execute(bin, args, options = {}) {
 
 async function chatgptLogin(bin, env) {
   try {
-    const status = await execute(bin, ['login', 'status'], { env, timeoutMs: 15_000 });
+    const status = await execute(bin, ['login', 'status'], { env, timeoutMs: 45_000 });
     return status.code === 0 && /logged in using ChatGPT/i.test(status.stdout + status.stderr);
   } catch { return false; }
 }
@@ -685,18 +711,18 @@ export async function generateWithCopywriter(job, config, workspace, signal, run
   const layout = chooseLayout(job.id, history);
   const writing = await runner(config.bin,
     ['exec', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'read-only', '--disable', 'image_generation', '--json', '-C', workspace, '-'],
-    { env: config.env, cwd: workspace, input: copywriterPrompt(job, layout, history), timeoutMs: Math.min(120_000, config.timeoutMs), signal });
+    { env: config.env, cwd: workspace, input: copywriterPrompt(job, layout, history), timeoutMs: Math.min(240_000, config.timeoutMs), signal });
   await fs.writeFile(path.join(workspace, 'copywriter.jsonl'), writing.stdout, { mode: 0o600 });
   await fs.writeFile(path.join(workspace, 'copywriter.stderr.log'), writing.stderr, { mode: 0o600 });
   if (writing.cancelled || signal?.aborted) throw new Error('copywriter_unavailable');
-  if (writing.timedOut) throw new Error('copywriter_timeout');
-  if (writing.overflow || writing.code !== 0) throw new Error('copywriter_unavailable');
+  checkAnnouncementRun(writing, 'copywriter_timeout', 'copywriter_unavailable');
   let locked;
   try { locked = parseCopywriterResponse(writing.stdout, layout, history, job.brief); }
   catch { throw new Error('copywriter_unavailable'); }
   await atomicJson(path.join(workspace, 'locked-copywriter.json'), locked, 0o600);
   const remaining = config.timeoutMs - (Date.now() - startedAt);
   if (remaining <= 0) throw new Error('generation_timeout');
+  if (signal?.aborted) throw new Error('generation_cancelled');
   const generationStartedAt = Date.now();
   const run = await runner(config.bin,
     ['exec', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'workspace-write', '--enable', 'image_generation', '--json', '-C', workspace, '-'],
@@ -747,7 +773,7 @@ async function processJob(file, config) {
       } else if (reviewing) {
         run = await execute(config.bin,
           ['exec', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'read-only', '--disable', 'image_generation', '--json', '-c', 'model_reasoning_effort="low"', '--image', reviewImage, '-C', workspace, '-'],
-          { env: config.env, cwd: workspace, input: directorPrompt(job), timeoutMs: 45_000, signal: controller.signal });
+          { env: config.env, cwd: workspace, input: directorPrompt(job), timeoutMs: 150_000, signal: controller.signal });
       } else {
         creative = await generateWithCopywriter(job, config, workspace, controller.signal);
         run = creative.run;
@@ -756,8 +782,10 @@ async function processJob(file, config) {
     await fs.writeFile(path.join(workspace, 'codex.jsonl'), run.stdout, { mode: 0o600 });
     await fs.writeFile(path.join(workspace, 'codex.stderr.log'), run.stderr, { mode: 0o600 });
     if (await isCancelled()) return;
-    if (run.timedOut) throw new Error(planningTopics ? 'topics_timeout' : discussing ? 'discussion_timeout' : reviewing ? 'review_timeout' : 'generation_timeout');
-    if (run.overflow || run.code !== 0) throw new Error(planningTopics ? 'topics_unavailable' : discussing ? 'discussion_unavailable' : reviewing ? 'director_unavailable' : 'generation_failed');
+    if (creative || reviewing) {
+      checkAnnouncementRun(run, reviewing ? 'review_timeout' : 'generation_timeout', reviewing ? 'director_unavailable' : 'generation_failed');
+    } else if (run.timedOut) throw new Error(planningTopics ? 'topics_timeout' : discussing ? 'discussion_timeout' : reviewing ? 'review_timeout' : 'generation_timeout');
+    else if (run.overflow || run.code !== 0) throw new Error(planningTopics ? 'topics_unavailable' : discussing ? 'discussion_unavailable' : reviewing ? 'director_unavailable' : 'generation_failed');
     if (planningTopics) {
       const topics = parseTopicsResponse(run.stdout, job);
       await atomicJson(resultFile, { version: 1, id, ok: true, topics });

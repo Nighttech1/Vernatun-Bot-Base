@@ -294,6 +294,27 @@ try {
   }), /copywriter_unavailable/);
   assert.equal(failedCalls, 1, 'failed copywriter must not invoke image generation or retry');
   await assert.rejects(generateWithCopywriter(job, config, creativeWorkspace, undefined, async () => ({ code: 0, stdout: '', stderr: '', timedOut: true })), /copywriter_timeout/);
+  const done = value => [resultEvents(value).split('\n')[0], '{"type":"turn.started"}', ...resultEvents(value).split('\n').slice(1), '{"type":"turn.completed"}'].join('\n');
+  const complete = done(writer);
+  assert.equal(calls[0].options.timeoutMs, 240_000);
+  const late = { code: null, timedOut: true, stderr: '', stdout: complete };
+  let generated = 0;
+  const recovered = await generateWithCopywriter(job, config, creativeWorkspace, undefined, async (_, args) => {
+    if (args.includes('--disable')) return late;
+    generated++;
+    return { code: 0, stdout: resultEvents(final), stderr: '' };
+  });
+  assert.equal(generated, 1);
+  assert.equal(recovered.locked.fields.title, fields.title);
+  for (const bad of [
+    { stdout: resultEvents(writer) }, { stdout: complete + '\n{' }, { stdout: complete.replace('turn.started','turn.failed') },
+    { cancelled: true }, { overflow: true }, { stdout: done({ ...writer, checks: {} }) }, { stdout: complete + '\n' + complete }
+  ]) {
+    await assert.rejects(generateWithCopywriter(job, config, creativeWorkspace, undefined, async (_, args) => {
+      assert.ok(args.includes('--disable'));
+      return { ...late, ...bad };
+    }), /copywriter_(unavailable|timeout)/);
+  }
   await fs.writeFile(path.join(root, 'art-direction-history.json'), JSON.stringify(prior));
   const withHistory = await generateWithCopywriter(job, config, creativeWorkspace, undefined, async (bin, args, options) => ({ code: 0, stdout: resultEvents(args.includes('--disable') ? writer : final), stderr: '' }));
   assert.notEqual(withHistory.locked.layout.id, layout.id);

@@ -1,8 +1,15 @@
-name: Deploy Vernatun bot safely
+name: Vernatun bot delivery
 on:
   push:
     branches: [bot-code]
-    paths: [.github/workflows/vps-deploy.yml]
+    paths:
+      - .github/workflows/vps-deploy.yml
+      - scripts/release/bot.mode
+      - bot/scripts/announce-subscription-worker.mjs
+      - bot/src/modules/preflightPoster/registerPreflightPoster.ts
+      - scripts/release/remote.py
+      - scripts/release/pack.sh
+      - scripts/release/send.py
 permissions:
   contents: read
 concurrency:
@@ -16,7 +23,24 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Stage, test and deploy the article announcement worker
+      - name: Build and check both browser and low-memory renderers
+        working-directory: bot
+        env:
+          BOT_TOKEN: "123456:offline-test"
+          TEST_CHAT_ID: "-10000000001"
+          DATABASE_URL: "postgresql://localhost:5432/offline"
+          OPENAI_API_KEY: "offline-test"
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          node scripts/announce-worker-selftest.mjs
+          npx --no-install playwright install chromium --only-shell
+          ./node_modules/.bin/tsx scripts/announce-poster-review-selftest.ts
+      - name: Test rotation and rollback
+        run: python3 scripts/release/test_release.py
+      - name: Package bot for guarded deployment
+        run: bash scripts/release/pack.sh bot
+      - name: Check disk, verify and rotate bot
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
@@ -36,30 +60,6 @@ jobs:
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
           unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
           options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
-          tar -czf release.tgz --exclude=bot/assets bot
-          remote_archive="/home/Infinity/vernatun-release-$GITHUB_SHA.tgz"
-          remote_script="/home/Infinity/vernatun-deploy-$GITHUB_SHA.sh"
-          scp -P 22 "${options[@]}" release.tgz "$SSH_USER@$SSH_HOST:$remote_archive"
-          scp -P 22 "${options[@]}" scripts/deploy-bot-safe.sh "$SSH_USER@$SSH_HOST:$remote_script"
-          result=0
-          ssh -T -p 22 "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n env VERNATUN_DEPLOY_STAGE_ONLY=0 VERNATUN_SCHEDULE_ASR_SMOKE=0 VERNATUN_DEPLOY_ARTICLE_CHANNEL=@mosarmclub bash '$remote_script' '$remote_archive' '$GITHUB_SHA'" || result=$?
-          mkdir -p evidence
-          scp -P 22 "${options[@]}" "$SSH_USER@$SSH_HOST:/home/Infinity/vernatun-deploy-evidence/*" evidence/ || true
-          exit "$result"
-      - name: Preserve synthetic renderer evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: vocabulary-renderer-evidence
-          path: evidence/
-          if-no-files-found: ignore
-          retention-days: 7
-
-# Retry after inspecting the sole CRLF/LF migration difference.
-
-# Verify queue access using the same Node runtime as the deployed bot.
-
-
-
-
-# Active-meeting freshness, read-only context fallback and health-check release.
+          mode=$(cat scripts/release/bot.mode)
+          [[ "$mode" == preview || "$mode" == apply ]]
+          python3 scripts/release/send.py bot "$mode" "$GITHUB_SHA" "$SSH_USER@$SSH_HOST" "${options[@]}"

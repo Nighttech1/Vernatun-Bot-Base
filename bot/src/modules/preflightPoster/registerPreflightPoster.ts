@@ -258,7 +258,7 @@ async function buildAndSendAnnounceDraft(
     img = await renderAiAnnouncePhoto(gen.photo, gen.data, gen.layoutId);
     if (!img.ok) return img;
     await onStage?.("🎨 Проверяю текст, дату и читаемость афиши…").catch(() => {});
-    const reviewed = await reviewSubscriptionAnnouncePoster(gen.jobId, img.png, gen.data, img.logo, { ...jobOptions, timeoutMs: 60_000 });
+    const reviewed = await reviewSubscriptionAnnouncePoster(gen.jobId, img.png, gen.data, img.logo, { ...jobOptions, timeoutMs: 210_000 });
     directorReview = reviewed.ok ? reviewed.review : { verdict: "unavailable", remarks: [reviewed.error] };
   } else {
     console.log("[preflightPoster] Генерация текста (LLM)…");
