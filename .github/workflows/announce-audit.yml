@@ -1,17 +1,14 @@
-name: Review the previously generated PNG without creating a new image
+name: Diagnose bot and inspect deployment paths
 on:
   push:
     branches: [bot-code]
     paths: [.github/workflows/announce-audit.yml]
-concurrency:
-  group: vernatun-production-deploy
-  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 22
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -39,43 +36,12 @@ jobs:
           
           ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash -s" <<'REMOTE'
           set -euo pipefail
-          cd /opt/vernatun-bot/bot
-          test "$(readlink -e /opt/vernatun-bot/.delivery/current)" = "/opt/vernatun-bot/.delivery/releases/60f61290086abc8d4218931a16bbf3d0533a54ae"
-          systemctl is-active --quiet vernatun-announce
-          systemctl is-active --quiet vernatun-bot
-          recheck=$(cat <<'NODE'
-          import fs from "node:fs";
-          import {reviewSubscriptionAnnouncePoster} from "./dist/modules/preflightPoster/announcementDirector.js";
-          import {canApproveAnnounceDraft} from "./dist/modules/preflightPoster/types.js";
-          const j=JSON.parse(fs.readFileSync(0,"utf8"));
-          const root="/var/lib/vernatun-announce/";
-          for(let i=0;;i++){
-            const status=JSON.parse(fs.readFileSync(root+"worker-status.json"));
-            console.log("ready",status.ready,"busy",status.busy,"age",Math.round((Date.now()-status.updatedAt)/1000));
-            if(status.ready&&!status.busy&&Date.now()-status.updatedAt<60000)break;
-            if(status.busy||i>=20)throw Error("worker not available");
-            await new Promise(resolve=>setTimeout(resolve,10000));
-          }
-          if(!/^[a-f0-9-]{36}\.review\.png$/.test(j.photoFile)||j.fields.date!=="19.12.26"||j.fields.time!=="15:00")throw Error("wrong input");
-          const png=fs.readFileSync(root+"results/"+j.photoFile);
-          const start=Date.now();
-          const result=await reviewSubscriptionAnnouncePoster(j.sourceJobId,png,j.fields,j.logo,{revisionRemarks:j.revisionRemarks??[],timeoutMs:480000});
-          if(!result.ok)throw Error(result.error);
-          const enabled=canApproveAnnounceDraft({generationProvider:"codex-subscription",artDirectorReview:result.review});
-          console.log("REVIEW_COMPLETE",result.review.verdict,"remarks",result.review.remarks.length,"seconds",Math.round((Date.now()-start)/1000),"eligible_for_manual_approval",enabled);
-          console.log("NO_NEW_IMAGE_NO_TELEGRAM");
-          NODE
-          )
-          sudo -n -u vernatun-announce bash -c 'cd /var/lib/vernatun-announce && python3 -' <<'PY' | sudo -n -u vernatun-bot node --input-type=module -e "$recheck"
-          from pathlib import Path
-          import json,datetime
-          expected=datetime.datetime.fromisoformat("2026-12-17T07:51:04+00:00").timestamp()
-          matches=[f for f in Path("results").glob("*.json") if abs(f.stat().st_mtime-expected)<2]
-          if len(matches)!=1:raise RuntimeError("unknown previous result")
-          f=matches[0]
-          if json.loads(f.read_text()).get("error")!="review_timeout":raise RuntimeError("already reviewed")
-          job=json.loads((Path("workspaces/completed")/f.name).read_text())
-          if job["kind"]!="art-director-review" or job["id"]!=f.stem:raise RuntimeError("unexpected task")
-          print(json.dumps({key:job.get(key) for key in ("fields","photoFile","sourceJobId","logo","revisionRemarks")}))
-          PY
+          date -u
+          cd /var/lib/vernatun-announce
+          grep -oE '"(ready|busy|updatedAt)":(true|false|[0-9]+)' worker-status.json
+          for d in running queue; do echo "$d"; find "$d" -maxdepth 1 -name '*.json' -printf x | wc -c; done
+          cat /proc/pressure/io /proc/pressure/memory
+          grep -E 'MemAvailable|SwapFree' /proc/meminfo
+          ps -U vernatun-announce -o comm,stat,etimes,rss --sort=-rss | head -15
+          systemctl is-active vernatun-announce vernatun-bot vernatun-miniapp
           REMOTE
