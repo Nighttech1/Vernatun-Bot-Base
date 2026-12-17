@@ -34,19 +34,16 @@ jobs:
           unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
           options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=150 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
           
-          timeout 240 ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash -s" <<'REMOTE'
+          timeout 270 ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash -s" <<'REMOTE'
           set -euo pipefail
           date -u
-          for f in /proc/loadavg /proc/pressure/{io,memory};do cat "$f";done
-          free -m
-          cd /opt/vernatun-bot/bot
-          stat -c '%a %U %G %n' dist/modules/preflightPoster/registerPreflightPoster.* dist/modules/calendar/service.* /opt/vernatun-announce/worker.mjs
-          systemctl show vernatun-bot vernatun-announce -p MainPID -p ActiveState -p MemoryCurrent -p NRestarts -p WorkingDirectory
+          cat /proc/pressure/{io,memory}
           cat /var/lib/vernatun-announce/worker-status.json
           echo
-          ps -eo comm,stat,rss,etimes --sort=-rss | head -22 || :
-          for srv in vernatun-announce vernatun-bot vernatun-article-author; do
-            echo "$srv"
-            systemctl show "$srv" -p IOReadBytes -p IOWriteBytes -p MemoryCurrent -p TasksCurrent
-          done
+          cd /opt/vernatun-bot/bot
+          cat .deployed-revision
+          ps -e -o pid,ppid,comm,etimes,stat,rss,wchan:18 | grep -E 'python3|node |flock|curl |[Cc]odex|chrom(e|ium)|sshd|systemctl' | tail -38 || :
+          systemctl show vernatun-bot vernatun-announce vernatun-miniapp -p MainPID -p ActiveState -p NRestarts
+          for file in /opt/vernatun-bot/.delivery/{current,previous,transaction.json,incoming};do if [ -e "$file" ]; then ls -ld "$file";fi;done
+          date -u
           REMOTE
