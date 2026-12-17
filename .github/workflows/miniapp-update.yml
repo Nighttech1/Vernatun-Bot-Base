@@ -4,7 +4,7 @@ on:
     branches: [bot-code]
     paths:
       - 'miniapp/**'
-      - scripts/release/miniapp.mode
+      - scripts/release/miniapp.preview
       - bot/src/modules/calendar/service.ts
   workflow_dispatch:
 permissions:
@@ -66,6 +66,7 @@ jobs:
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
           unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
           options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=150 -o ConnectionAttempts=2 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
-          mode=$(cat scripts/release/miniapp.mode)
+          mode=apply
+          if [[ -f scripts/release/miniapp.preview ]]; then mode=preview; fi
           [[ "$mode" == preview || "$mode" == apply ]]
           python3 scripts/release/send.py miniapp "$mode" "$GITHUB_SHA" "$SSH_USER@$SSH_HOST" "${options[@]}"
