@@ -155,11 +155,17 @@ try {
   let photoDelay: Promise<void> | undefined; let strippedCanceledKeyboard = false;
   const replies: string[] = [];
   const privateMessages: string[] = [];
+  const textControls: { id: number; buttons: { callback_data?: string }[] }[] = [];
   const progress: string[] = [];
   const mockBot = {
     command: () => {}, action: (name: string, handler: (ctx: unknown) => Promise<void>) => handlers.set(name, handler),
-    telegram: { sendMessage: async (_id: number, text: string) => { privateMessages.push(text); return { message_id: ++nextMessageId }; }, editMessageText: async (_uid: number, _id: number, _inline: unknown, message: string) => { progress.push(message); return true; }, editMessageReplyMarkup: async () => { strippedCanceledKeyboard = true; return true; },
-      sendPhoto: async (_id: number, _photo: unknown, extra: { reply_markup: { inline_keyboard: { callback_data?: string }[][] } }) => { sent.push(extra.reply_markup.inline_keyboard); const message_id = ++nextMessageId; photoMessageIds.push(message_id); if (photoDelay) await photoDelay; return { message_id }; } },
+    telegram: { sendMessage: async (_id: number, text: string, extra?: { reply_markup?: { inline_keyboard: { callback_data?: string }[][] } }) => {
+      privateMessages.push(text);
+      const id = ++nextMessageId;
+      if (extra?.reply_markup) textControls.push({ id, buttons: extra.reply_markup.inline_keyboard.flat() });
+      return { message_id: id };
+    }, editMessageText: async (_uid: number, _id: number, _inline: unknown, message: string) => { progress.push(message); return true; }, editMessageReplyMarkup: async () => { strippedCanceledKeyboard = true; return true; },
+      sendPhoto: async (_id: number, _photo: unknown, extra: { reply_markup: { inline_keyboard: { callback_data?: string }[][] } }) => { sent.push(extra.reply_markup?.inline_keyboard ?? []); const message_id = ++nextMessageId; photoMessageIds.push(message_id); if (photoDelay) await photoDelay; return { message_id }; } },
   } as unknown as Telegraf;
   const prisma = { contentConfig: { findUnique: async () => null } } as unknown as PrismaClient;
   const env = { testChatId: "", mainChatId: "", telegramChannelId: "", cartelTelegramUserIdsFromEnv: [505, 506] } as unknown as EnvShape;
@@ -167,13 +173,27 @@ try {
   assert.deepEqual(await runAnnounceDraftPipeline(mockBot, prisma, 505, {}, env, "Ереван, 8 ноября 19:00, Клуб"), { ok: true, pending: true });
   const generationJob = await nextJob("generation");
   await fs.writeFile(path.join(root, "results", `${generationJob.id}.photo.png`), white);
-  await fs.writeFile(path.join(root, "results", `${generationJob.id}.json`), JSON.stringify({ version: 1, id: generationJob.id, ok: true, builtInImageGeneration: true, photoFile: `${generationJob.id}.photo.png`, fields }));
+  await fs.writeFile(path.join(root, "results", `${generationJob.id}.json`), JSON.stringify({ version: 1, id: generationJob.id, ok: true, builtInImageGeneration: true, photoFile: `${generationJob.id}.photo.png`, fields: { ...fields, post_text: "Обсуждаем Ереван. ".repeat(80) } }));
   await fs.unlink(path.join(root, "queue", `${generationJob.id}.json`));
   await respondReview(await nextJob("art-director-review"), "remarks", ["Нужен более читаемый заголовок"]);
   for (let i = 0; i < 100 && !sent.length; i++) await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(sent.length, 1, "Show the first rendered draft even when corrections are needed");
-  assert.equal(sent[0]!.flat().some(button => button.callback_data === "pf_ann_ok"), false);
-  assert.ok(sent[0]!.flat().some(button => button.callback_data === "pf_ann_regen"));
+  assert.equal(sent[0]!.flat().length, 0, "Long previews put controls only below the text");
+  const controls = textControls.at(-1)!;
+  assert.equal(controls.id, nextMessageId);
+  assert.deepEqual(controls.buttons.map(b => b.callback_data), ["pf_ann_as_is", "pf_ann_remarks", "pf_ann_regen", "pf_ann_cancel"]);
+  assert.ok(!privateMessages.some(text => text.includes("Нужен более читаемый")));
+  const notes: string[] = [];
+  const context = (id: number) => ({ from: { id: 505 }, chat: { id: 505, type: "private" },
+    callbackQuery: { message: { message_id: id, chat: { id: 505, type: "private" }, text: "preview" } },
+    telegram: mockBot.telegram, answerCbQuery: async () => {}, reply: async (text: string) => { notes.push(text); } });
+  await handlers.get("pf_ann_as_is")!(context(photoMessageIds[0]!));
+  await handlers.get("pf_ann_ok")!(context(controls.id));
+  assert.equal(notes.length, 0);
+  await handlers.get("pf_ann_remarks")!(context(controls.id));
+  assert.ok(notes.some(text => text.includes("Нужен более читаемый")));
+  await handlers.get("pf_ann_as_is")!(context(controls.id));
+  assert.ok(notes.some(text => text.includes("Ошибка публикации")), "Explicit acceptance reaches the offline publisher");
   assert.equal((await fs.readdir(path.join(root, "queue"))).filter(name => name.endsWith(".json")).length, 0);
   // A properly approved preview still must not request questions when publication
   // fails (here: no configured channel/chat destinations). No live sends or data writes.
@@ -250,6 +270,8 @@ try {
   assert.ok(sent.at(-1)!.flat().some(button => button.callback_data === "pf_ann_recheck"));
   assert.ok(!sent.at(-1)!.flat().some(button => button.callback_data === "pf_ann_ok"));
   const retryContext = { ...failedPublishContext, callbackQuery: { message: { message_id: photoMessageIds.at(-1), chat: { id: 506, type: "private" } } } };
+  assert.ok(!sent.at(-1)!.flat().some(button => button.callback_data === "pf_ann_as_is"));
+  await handlers.get("pf_ann_as_is")!(retryContext);
   await handlers.get("pf_ann_recheck")!(oldContext);
   assert.equal((await fs.readdir(path.join(root, "queue"))).filter(name => name.endsWith(".json")).length, 0);
   await Promise.all([handlers.get("pf_ann_recheck")!(retryContext),handlers.get("pf_ann_recheck")!(retryContext)]);
