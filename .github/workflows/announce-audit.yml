@@ -1,22 +1,19 @@
-name: Confirm delayed turn recovery and a fresh unpublished announcement
+name: Diagnose bot and inspect deployment paths
 on:
   push:
     branches: [bot-code]
     paths: [.github/workflows/announce-audit.yml]
-concurrency:
-  group: vernatun-production-deploy
-  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 34
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Replay the delayed writer and verify a fresh private generation and review
+      - name: Check announcement stages without messages or data changes
         shell: bash
         env:
           SSH_HOST: ${{ vars.VERNATUN_SSH_HOST || secrets.VERNATUN_SSH_HOST }}
@@ -35,77 +32,36 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
           unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
-          options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=150 -o ConnectionAttempts=2 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
+          options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=150 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
           
           ssh -T "${options[@]}" "$SSH_USER@$SSH_HOST" "sudo -n bash -s" <<'REMOTE'
           set -euo pipefail
-          cd /opt/vernatun-bot/bot
-          systemctl is-active --quiet vernatun-announce
-          systemctl is-active --quiet vernatun-bot
-          test "$(readlink -e /opt/vernatun-bot/.delivery/current)" = "/opt/vernatun-bot/.delivery/releases/8a0f459ace34b45cfdf93ad7e6ce9246f7836fce"
-          grep -q 'function completedTurn' /opt/vernatun-announce/worker.mjs
-          sudo -n -u vernatun-announce bash -c 'cd /var/lib/vernatun-announce && node --input-type=module' <<'NODE'
-          import fs from 'node:fs';
-          import os from 'node:os';
-          import path from 'node:path';
-          import assert from 'node:assert/strict';
-          import {generateWithCopywriter} from '/opt/vernatun-announce/worker.mjs';
-          const root='/var/lib/vernatun-announce/workspaces';
-          const workspace=fs.mkdtempSync(path.join(os.tmpdir(),'vernatun-check-'));
-          try {
-           let found=0;
-           for(const id of fs.readdirSync(root+'/jobs')){
-            const file=root+'/jobs/'+id+'/copywriter.jsonl';
-            if(!fs.existsSync(file)||Math.abs(fs.statSync(file).mtimeMs-Date.parse('2026-12-17T06:49:25Z'))>10000)continue;
-            const job=JSON.parse(fs.readFileSync(root+'/completed/'+id+'.json'));
-            const saved=fs.readFileSync(file,'utf8');
-            let images=0;
-            const result=await generateWithCopywriter(job,{privateRoot:workspace,timeoutMs:600000,env:{},bin:'offline'},workspace,undefined,async(_,args)=>{
-             if(args.includes('--disable'))return {stdout:saved,stderr:'',timedOut:true,code:null};
-             images++;
-             return {stdout:'',stderr:'',code:0};
-            });
-            if(images!==1||result.locked.fields.date!=='19.12.26'||result.locked.fields.time!=='15:00')throw Error('wrong turn or duplicate');
-            found++;
-            console.log('RECOVERY_OK',images,result.locked.fields.post_text.length);
-           }
-           assert.equal(found,1);
-          }finally{fs.rmSync(workspace,{recursive:true,force:true})}
-          NODE
-          sudo -n -u vernatun-bot node --input-type=module <<'NODE'
-          import fs from 'node:fs';
-          import sharp from 'sharp';
-          import dotenv from 'dotenv';
-          dotenv.config({path:'../.env'});
-          const base='./dist/modules/preflightPoster/';
-          const {fetchAnnouncementFromSheet}=await import(base+'fetchAnnouncementSheet.js');
-          const {readTopicContext}=await import(base+'topicPlanner.js');
-          const {env}=await import('./dist/env.js');
-          const {PrismaClient}=await import('@prisma/client');
-          const {resolveAnnounceGenerationSystemPrompt}=await import(base+'generateAnnounce.js');
-          const {generateSubscriptionAnnouncePhoto}=await import(base+'subscriptionPhoto.js');
-          const {renderAiAnnouncePhoto}=await import(base+'renderAiAnnouncePhoto.js');
-          const {reviewSubscriptionAnnouncePoster}=await import(base+'announcementDirector.js');
-          const clock=Date.now();
-          const sheet=await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl,{readContext:()=>readTopicContext()});
-          if(!sheet.ok||sheet.event.date!=='19.12.26'||sheet.event.time!=='15:00')throw Error('slot changed');
-          const root='/var/lib/vernatun-announce';
-          const state=JSON.parse(fs.readFileSync(root+'/worker-status.json'));
-          if(!state.ready||state.busy||['queue','running'].some(k=>fs.readdirSync(root+'/'+k).some(n=>n.endsWith('.json'))))throw Error('busy or unavailable');
-          const prisma=new PrismaClient({log:[]});
-          let prompt;
-          try{prompt=await resolveAnnounceGenerationSystemPrompt(prisma)}catch{throw Error('read of generation settings failed')}finally{await prisma.$disconnect()}
-          const gen=await generateSubscriptionAnnouncePhoto(0,sheet.brief,prompt);
-          if(!gen.ok)throw Error(gen.error);
-          console.log('FRESH_TEXT_AND_IMAGE_OK',gen.data.date,gen.data.time,Math.round((Date.now()-clock)/1000));
-          if(gen.data.title!==sheet.event.topic||gen.data.date!==sheet.event.date||gen.data.time!==sheet.event.time)throw Error('fields mismatch');
-          const r=await renderAiAnnouncePhoto(gen.photo,gen.data,gen.layoutId);
-          if(!r.ok)throw Error(r.error);
-          const m=await sharp(r.png).metadata();
-          console.log('POSTER',m.width,m.height,m.format);
-          const review=await reviewSubscriptionAnnouncePoster(gen.jobId,r.png,gen.data,r.logo,{timeoutMs:210000});
-          if(!review.ok)throw Error(review.error);
-          console.log('LIVE_REVIEW',review.review.verdict,review.review.remarks.length,'elapsed',Math.round((Date.now()-clock)/1000));
-          console.log('NO_TELEGRAM_SEND');
-          NODE
+          cd /var/lib/vernatun-announce
+          date -u
+          cat /proc/pressure/io
+          python3 - <<'PY'
+          from pathlib import Path
+          import json,re,datetime
+          for f in sorted(Path("results").glob('*.json'),key=lambda f:f.stat().st_mtime,reverse=True)[:3]:
+           id=f.stem
+           r=json.loads(f.read_text())
+           d=Path("workspaces/jobs")/id
+           print(datetime.datetime.fromtimestamp(f.stat().st_mtime,datetime.timezone.utc),r.get("ok"),str(r.get("error"))[:48],(r.get('review') or {}).get('verdict'))
+           for name in ['copywriter','codex']:
+            jf=d/(name+'.jsonl')
+            if not jf.exists(): continue
+            source=jf.read_text(errors='replace')+(d/(name+'.stderr.log')).read_text(errors='replace')
+            items=[]
+            for line in jf.read_text(errors='replace').splitlines():
+             try:
+              j=json.loads(line)
+              items.append(j.get('type','')+' '+str(j.get('item',{}).get('type','')))
+              if j.get('item',{}).get('type')=='agent_message':
+               try:
+                payload=json.loads(j['item']['text'])
+                if payload.get('status')=='reviewed':print('review attributes',payload.get('verdict'),len(payload.get('remarks',[])),list(payload.get('checks',{}).keys())[:14])
+               except:pass
+             except:pass
+            print(name,jf.stat().st_size,len(source),items[-8:],sorted(set(re.findall(r'(?i)rate limit|usage limit|unauthorized|forbidden|connection refused|failed to connect|timed out|timeout|quota|reconnecting|stream disconnected|connection closed|sandbox error|status (?:4\d\d|5\d\d)|out of memory|auth_required|model not found|temporarily unavailable|websocket|proxy error|TLS error|No space left|429 Too Many Requests|invalid_grant|image too large',source))))
+          PY
           REMOTE
