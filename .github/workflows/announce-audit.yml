@@ -38,10 +38,15 @@ jobs:
           set -euo pipefail
           date -u
           cd /var/lib/vernatun-announce
-          grep -oE '"(ready|busy|updatedAt)":(true|false|[0-9]+)' worker-status.json
-          for d in running queue; do echo "$d"; find "$d" -maxdepth 1 -name '*.json' -printf x | wc -c; done
-          cat /proc/pressure/io /proc/pressure/memory
-          grep -E 'MemAvailable|SwapFree' /proc/meminfo
+          python3 - <<'PY'
+          from pathlib import Path
+          import json,time
+          print({k:v for k,v in json.loads(Path("worker-status.json").read_text()).items() if k in ["ready","busy","updatedAt"]})
+          for d in ('running','queue','results'):
+           for f in sorted(Path(d).glob("*.json"),key=lambda f:-f.stat().st_mtime)[:3]:
+            j=json.loads(f.read_text())
+            print(d,round(time.time()-f.stat().st_mtime),j.get('kind') if j.get('kind') in ('art-director-review','meeting-discussion') else '-',j.get('ok') is True,str(j.get('error'))[:30] if str(j.get('error')).replace('_','').isalpha() else '-',(Path('queue')/(f.stem+'.cancel')).exists())
+          PY
           ps -U vernatun-announce -o comm,stat,etimes,rss --sort=-rss | head -15
-          systemctl is-active vernatun-announce vernatun-bot vernatun-miniapp
+          cat /proc/pressure/io
           REMOTE
