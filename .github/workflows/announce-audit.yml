@@ -42,7 +42,7 @@ jobs:
           cd /opt/vernatun-bot/bot
           systemctl is-active --quiet vernatun-announce
           systemctl is-active --quiet vernatun-bot
-          test "$(readlink -e /opt/vernatun-bot/.delivery/current)" = "/opt/vernatun-bot/.delivery/releases/9f000875a2ec66a6bbb10297cdb576817ee24d58"
+          test "$(readlink -e /opt/vernatun-bot/.delivery/current)" = "/opt/vernatun-bot/.delivery/releases/8a0f459ace34b45cfdf93ad7e6ce9246f7836fce"
           grep -q 'function completedTurn' /opt/vernatun-announce/worker.mjs
           sudo -n -u vernatun-announce bash -c 'cd /var/lib/vernatun-announce && node --input-type=module' <<'NODE'
           import fs from 'node:fs';
