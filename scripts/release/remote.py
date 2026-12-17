@@ -103,10 +103,12 @@ def probe():
         return result
     before=status()
     wait_ready()
+    report('worker ready')
     for s,v in zip(services,before): report(s,v.replace(' ','').replace(chr(10),' '))
     url='https://vernatunspeakclub.com'
     def get(path):
         return command('curl','--fail','--retry','3','--retry-connrefused','--max-time','20','-LsS',url+path,timeout=120)
+    report('checking public URLs')
     require(get('/'),'club home unavailable')
     require(json.loads(get('/club-app/api/health'))['ok'] is True,'calendar health')
     css=re.search(r'href="(/club-app/_next/[^"]+\.css[^"]*)"',get('/club-app/'))
@@ -153,9 +155,10 @@ class Delivery:
         module='modules/calendar/service' if self.mini else 'modules/preflightPoster/registerPreflightPoster'
         for part in ['src/'+module+'.ts']+['dist/'+module+'.'+e for e in ['js','js.map','d.ts','d.ts.map']]:
             self.targets[part]=BOT/part
-        self.s=json.loads(self.state.read_text()) if self.state.exists() else {'history':[],'objects':{}}
+
         for p in [self.base,self.root,self.releases,self.bin,self.pending,self.state,self.tx]:
             require(p.resolve()==p,'unexpected path alias')
+        self.s=json.loads(self.state.read_text()) if self.state.exists() else {'history':[],'objects':{}}
         for key,p in self.targets.items():
             require(p.resolve()==p and p.is_file() and p.stat().st_nlink==1,'missing live module '+key)
         if self.mini:
@@ -267,11 +270,13 @@ class Delivery:
     def install(self,rev,rollback=False):
         self.check(rev)
         source=self.release(rev)
-        def active(name): command('systemctl','is-active','--quiet',name)
+        report('activating',rev,'rollback',rollback)
         if not rollback: wait_ready(True)
-        if not self.mini: command('systemctl','stop','vernatun-announce',timeout=160)
         command('systemctl','stop','vernatun-bot',timeout=160)
-        if not rollback: require(not any(any((QUEUE/k).glob('*.json')) for k in ['running','queue']),'queue changed during switch')
+        if not rollback and not fresh(True):
+            command('systemctl','start','vernatun-bot')
+            raise RuntimeError('queue changed during switch')
+        if not self.mini: command('systemctl','stop','vernatun-announce',timeout=160)
         for key,p in self.targets.items():
             src=source/key
             info=p.stat()
@@ -300,7 +305,10 @@ class Delivery:
         x=json.loads(self.tx.read_text())
         if self.s['history'][-1]!=x['new']:
             report('rollback',x['old'])
-            self.install(x['old'],rollback=True)
+            unchanged=all(digest(p)==digest(self.release(x['old'])/key) for key,p in self.targets.items())
+            if unchanged and (not self.mini or (APP/'current').resolve()==self.app(x['old'])):
+                command('systemctl','start','vernatun-announce','vernatun-bot','vernatun-miniapp')
+            else: self.install(x['old'],rollback=True)
             probe()
             report('rollback OK')
         self.pointers()
@@ -350,6 +358,7 @@ class Delivery:
                 out.write(block)
                 left-=len(block)
         require(digest(path)==sha,'transfer checksum')
+        report('artifact checksum OK')
         new=self.pending/'candidate'
         new.mkdir()
         with tarfile.open(path) as t:
@@ -369,7 +378,7 @@ class Delivery:
         require((new/'lock.sha256').read_text().strip()==digest(BOT/'package-lock.json'),'dependency drift')
         for key in self.targets:
             require((new/key).stat().st_size,'missing candidate file')
-            if key.endswith(('.js','.mjs')): command('node','--check',str(new/key),cwd=BOT)
+            if key.endswith(('.js','.mjs')): command('node','--input-type=module','--check',input=(new/key).read_text(),cwd=BOT)
         if self.mini:
             require((new/'app/miniapp/server.js').is_file() and (new/'app/miniapp/.next/static').is_dir(),'miniapp build')
             for root,dirs,_ in os.walk(new): Path(root).chmod(0o755)

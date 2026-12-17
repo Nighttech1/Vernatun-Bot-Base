@@ -20,7 +20,7 @@ param(
   [switch] $OfflineChecks
 )
 
-if (-not $OfflineChecks) { throw 'Use GitHub Actions vps-deploy.yml. See scripts/release/README.md' }
+throw 'Use GitHub Actions vps-deploy.yml. See scripts/release/README.md'
 $ErrorActionPreference = "Stop"
 if ($ChangedOnly -and ($SyncEnv -or $SyncAssets)) { throw 'ChangedOnly cannot synchronize state or assets' }
 

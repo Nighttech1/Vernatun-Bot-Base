@@ -29,7 +29,10 @@ class Tests(unittest.TestCase):
             self.d.s['objects'][rev]=r.index(p)
         self.d.save()
         self.changes=[]
-        self.d.install=lambda rev,rollback=False:self.changes.append(rev)
+        def install(rev,rollback=False):
+            self.changes.append(rev)
+            r.WORKER.write_text('initial' if rev==self.a else rev)
+        self.d.install=install
     def test_no_space_before_switch(self):
         with patch('remote.shutil.disk_usage',return_value=type('D',(),dict(total=60*r.GIB,free=8*r.GIB,used=52*r.GIB))()):
             with self.assertRaisesRegex(RuntimeError,'threshold'): self.d.execute(self.b,'apply',12,12,'')
@@ -42,6 +45,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.d.s['history'],[self.a])
         self.assertFalse(self.d.tx.exists())
     def test_rotation_and_interrupt(self):
+        r.WORKER.write_text('interrupted')
         r.write(self.d.tx,dict(old=self.a,new=self.b))
         with patch('remote.probe'):
             self.d.recover()
