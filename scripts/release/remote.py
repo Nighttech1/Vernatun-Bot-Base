@@ -59,7 +59,7 @@ def index(folder):
                 result[key]=digest(path)
     return result
 
-def command(*args,timeout=90,input=None,cwd=None):
+def command(*args,timeout=180,input=None,cwd=None):
     return subprocess.run(args,input=input,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                           cwd=cwd,timeout=timeout,check=True).stdout.strip()
 
@@ -77,6 +77,9 @@ def references(path,old):
         except (FileNotFoundError,ProcessLookupError): pass
     for d in ['/etc/systemd/system','/run/systemd/system','/etc/cron.d','/var/spool/cron','/etc/nginx/sites-enabled']:
         for f in Path(d).rglob('*'):
+            if f.is_symlink():
+                if hit(os.readlink(f)): return True
+                continue
             if f.is_file() and hit(f.read_text(errors='ignore')): return True
     for f in [Path('/etc/crontab'),Path('/etc/rc.local')]:
         if f.is_file() and hit(f.read_text(errors='ignore')): return True
@@ -84,11 +87,15 @@ def references(path,old):
 
 def fresh(idle=False):
     s=json.loads((QUEUE/'worker-status.json').read_text())
-    return s.get('ready') is True and abs(time.time()*1000-s['updatedAt'])<45000 and (not idle or
-        (not s['busy'] and not any(any((QUEUE/k).glob('*.json')) for k in ['running','queue'])))
+    if s.get('version')!=1 or abs(time.time()*1000-s['updatedAt'])>=45000: return False
+    if idle:
+        # A failed login probe is itself a reason to replace the worker.
+        # Require fresh heartbeat, no active task and no waiting job.
+        return s.get('busy') is False and not any(any((QUEUE/k).glob('*.json')) for k in ['running','queue'])
+    return s.get('ready') is True
 
 def wait_ready(idle=False):
-    for _ in range(120):
+    for _ in range(180):
         if fresh(idle): return
         time.sleep(2)
     raise RuntimeError('worker not ready or still processing jobs')
@@ -117,7 +124,7 @@ def probe():
         code=command('curl','--max-time','20','-sS','-o','/dev/null','-w','%{http_code}',url+'/club-app/api/'+path)
         require(code=='401','calendar auth check')
     report('club home, agenda, CSS, authenticated routes OK')
-    result=command('sudo','-n','-u','vernatun-bot','node','--input-type=module',cwd=BOT,timeout=200,input="""
+    result=command('sudo','-n','-u','vernatun-bot','node','--input-type=module',cwd=BOT,timeout=360,input="""
 import sharp from 'sharp';
 import dotenv from 'dotenv';
 dotenv.config({path:'../.env'});
@@ -276,7 +283,7 @@ class Delivery:
         if not rollback and not fresh(True):
             command('systemctl','start','vernatun-bot')
             raise RuntimeError('queue changed during switch')
-        if not self.mini: command('systemctl','stop','vernatun-announce',timeout=160)
+        if not self.mini: command('systemctl','stop','vernatun-announce',timeout=210)
         for key,p in self.targets.items():
             src=source/key
             info=p.stat()
@@ -420,10 +427,18 @@ class Delivery:
             (self.pending/'.owned').write_text('vernatun-ci-v1')
             try:
                 candidate=self.stage(rev,packed,expanded,sha)
-                probe()
+                if self.mini or fresh():
+                    probe()
+                else:
+                    # Only a pinned baseline or an exact prior manifest may be replaced.
+                    wait_ready(True)
+                    for service in ['vernatun-bot','vernatun-announce','vernatun-miniapp']:
+                        command('systemctl','is-active','--quiet',service)
+                    report('pre-switch: idle worker with delayed login, required full post-switch check')
                 self.initialize()
                 self.check(self.s['history'][-1],True)
                 if self.s['history'][-1]==rev:
+                    probe()
                     report('already deployed')
                 else:
                     before=shutil.disk_usage(self.base)

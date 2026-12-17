@@ -584,7 +584,7 @@ async function execute(bin, args, options = {}) {
 
 async function chatgptLogin(bin, env) {
   try {
-    const status = await execute(bin, ['login', 'status'], { env, timeoutMs: 90_000 });
+    const status = await execute(bin, ['login', 'status'], { env, timeoutMs: 150_000 });
     return status.code === 0 && /logged in using ChatGPT/i.test(status.stdout + status.stderr);
   } catch { return false; }
 }

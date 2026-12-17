@@ -33,6 +33,23 @@ class Tests(unittest.TestCase):
             self.changes.append(rev)
             r.WORKER.write_text('initial' if rev==self.a else rev)
         self.d.install=install
+    def test_delayed_login_is_not_an_active_job(self):
+        for key in ['queue','running']: (self.base/key).mkdir()
+        with patch('remote.QUEUE',self.base):
+            status=self.base/'worker-status.json'
+            data=dict(version=1,busy=False,ready=False,updatedAt=int(r.time.time()*1000))
+            r.write(status,data)
+            self.assertTrue(r.fresh(True))
+            self.assertFalse(r.fresh())
+            for key in ['queue','running']:
+                job=self.base/key/'job.json'
+                job.touch()
+                self.assertFalse(r.fresh(True))
+                job.unlink()
+            for flag in [dict(busy=True),dict(updatedAt=0)]:
+                r.write(status,{**data,**flag})
+                self.assertFalse(r.fresh(True))
+
     def test_no_space_before_switch(self):
         with patch('remote.shutil.disk_usage',return_value=type('D',(),dict(total=60*r.GIB,free=8*r.GIB,used=52*r.GIB))()):
             with self.assertRaisesRegex(RuntimeError,'threshold'): self.d.execute(self.b,'apply',12,12,'')
