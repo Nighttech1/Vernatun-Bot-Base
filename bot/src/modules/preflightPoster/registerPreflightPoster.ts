@@ -1,4 +1,4 @@
-import { readTopicContext } from "./topicPlanner.js";
+import { readMeetingRows } from "./registerMeetingQuestions.js";
 import { Markup, type Context, type Telegraf } from "telegraf";
 import { Input } from "telegraf";
 import type { PrismaClient } from "@prisma/client";
@@ -110,7 +110,7 @@ export async function triggerAnnounceFromGoogleSheet(
 ): Promise<void> {
   clearAwaitingAnnouncePromptReplace(uid);
   await replyFn("📊 Загружаю данные из Google Таблицы…");
-  const fetched = await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl, { readContext: () => readTopicContext() });
+  const fetched = await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl, { readContext: readMeetingRows });
   if (!fetched.ok) {
     if (fetched.reason === "missing_fields" || fetched.reason === "stale_event") {
       await replyFn(fetched.detail ?? "В активной встрече не заполнены обязательные поля. Заполните их в Google Таблице; анонс не создан.");

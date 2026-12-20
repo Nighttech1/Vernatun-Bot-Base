@@ -1,3 +1,5 @@
+import { parseMeetingRows } from "../src/modules/preflightPoster/registerMeetingQuestions.js";
+import { selectFutureSheetAnnouncement } from "../src/modules/preflightPoster/fetchAnnouncementSheet.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -139,3 +141,12 @@ try {
   assert.ok(path.basename(root).startsWith("vernatun-manual-questions-"));
   await fs.rm(root, { recursive: true, force: true });
 }
+
+const csv='Дата,Время,Место,Тема,Примечание\r\n19.12.26,15:00,А,Старая тема,\r\n22.12.26,20:00,"Клуб, 4",Новая тема,"Строка 1\nСтрока 2"';
+const rows=parseMeetingRows(csv);
+const selected=selectFutureSheetAnnouncement(rows,new Date("2026-12-20T22:00:00Z"));
+assert.ok(selected.ok && selected.event.topic==="Новая тема" && selected.event.note==="Строка 1\nСтрока 2");
+assert.throws(()=>parseMeetingRows(csv.replace('Время','Объект')));
+assert.throws(()=>parseMeetingRows(csv.slice(0,-1)));
+assert.throws(()=>parseMeetingRows(csv.replace('22.12.26','32.12.26')));
+console.log("OK direct sheet fallback skips stale meeting and preserves notes");

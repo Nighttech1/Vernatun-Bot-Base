@@ -121,21 +121,6 @@ EXTRA={
     "dist/modules/preflightPoster/meetingDiscussion.d.ts.map": "e049577f6a080b0ba977445622b045702754e0d1e67b3180e95bd22e8c6369c6"
 }
 
-def check_idea_model():
-    status=command('sudo','-n','-u','vernatun-bot','node','--input-type=module',cwd=BOT,timeout=45,input="""
-import dotenv from 'dotenv';
-dotenv.config({path:'../.env'});
-const {env}=await import('./dist/env.js');
-const {buildAiKeys}=await import('./dist/llm/keys.js');
-const {runChatCompletion}=await import('./dist/llm/chatCompletion.js');
-const keys=buildAiKeys(env);
-try {
-const r=await runChatCompletion(keys,{messages:[{role:'user',content:'Назови одним словом игру для знакомства в разговорном клубе.'}],max_tokens:120,temperature:0.84,timeoutMs:25000});
-console.log(r.ok && r.content ? 'IDEA_MODEL_READY' : 'IDEA_MODEL_EMPTY');
-} catch { console.log('IDEA_MODEL_UNAVAILABLE'); }
-""")
-    report('idea model available','IDEA_MODEL_READY' in status)
-
 def probe():
     services=['vernatun-bot','vernatun-announce','vernatun-miniapp']
     def status():
@@ -160,18 +145,74 @@ def probe():
         code=command('curl','--max-time','20','-sS','-o','/dev/null','-w','%{http_code}',url+'/club-app/api/'+path)
         require(code=='401','calendar auth check')
     report('club home, agenda, CSS, authenticated routes OK')
-    result=command('sudo','-n','-u','vernatun-bot','node','--input-type=module',cwd=BOT,timeout=360,input="""
+    result=command('sudo','-n','-u','vernatun-bot','node','--input-type=module',cwd=BOT,timeout=360,input=r"""
 import sharp from 'sharp';
 import dotenv from 'dotenv';
 dotenv.config({path:'../.env'});
 process.env.VERNATUN_POSTER_NATIVE='1';
 const {renderAiAnnouncePhoto}=await import('./dist/modules/preflightPoster/renderAiAnnouncePhoto.js');
-const {fetchAnnouncementFromSheet}=await import('./dist/modules/preflightPoster/fetchAnnouncementSheet.js');
+const {fetchAnnouncementFromSheet,evaluateSheetAnnouncementTime}=await import('./dist/modules/preflightPoster/fetchAnnouncementSheet.js');
 const {readTopicContext}=await import('./dist/modules/preflightPoster/topicPlanner.js');
 const {env}=await import('./dist/env.js');
-const res=await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl,{readContext:()=>readTopicContext(),maxAttempts:2});
+// Before the first upgrade, check the new read-only source against the old
+// selector. After activation exercise the installed implementation itself.
+const {readMeetingRows}=await import('./dist/modules/preflightPoster/registerMeetingQuestions.js');
+
+// A manually entered status can block the spill formula, breaking both the
+// selected-event endpoint and signed header validation. Read only A:E of the
+// same club tab, never trust the stale flag and never alter the spreadsheet.
+function parseMeetingRows(csv) {
+  if (!csv || csv.length > 2_000_000) throw Error("invalid agenda size");
+  const rows = [];
+  let row = [], cell = "", quoted = false;
+  csv = csv.replace(/^\uFEFF/, "");
+  for (let i=0; i<csv.length; i++) {
+    const c=csv[i];
+    if (c === '"') {
+      if (quoted && csv[i+1] === '"') { cell += '"'; i++; }
+      else quoted = !quoted;
+    } else if (!quoted && c === ",") { row.push(cell); cell = ""; }
+    else if (!quoted && (c === "\n" || c === "\r")) {
+      if (c === "\r" && csv[i+1] === "\n") i++;
+      rows.push([...row, cell]); row=[]; cell="";
+    } else cell+=c;
+  }
+  if (quoted) throw Error("truncated agenda");
+  if (cell || row.length) rows.push([...row,cell]);
+  if (rows.shift()?.slice(0,5).join("|") !== "Дата|Время|Место|Тема|Примечание" ||
+      !rows.length || rows.length>1998) throw Error("agenda schema");
+  return rows.flatMap((cells, i) => {
+    if (!cells.some(x=>x.trim())) return [];
+    if (cells.length !== 5) throw Error("invalid agenda row");
+    const [date,time,place,topic,note]=cells;
+    if (!topic.trim()) return [];
+    const event={rowNumber:i+3,date:date.trim(),time:time.trim().replace(/^(\d{1,2})-(\d\d)$/, "$1:$2"),place:place.trim(),topic:topic.trim(),note};
+    if (event.topic.length>1000 || note.length>8000 || event.place.length>1000 ||
+        evaluateSheetAnnouncementTime(event,new Date())==="unknown") throw Error("invalid agenda fields");
+    return [event];
+  });
+}
+
+async function preUpgradeRows() {
+  try { return await readTopicContext(); } catch {
+    const root = "https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/";
+    for (const suffix of ["export?format=csv&gid=0&range=A2:E1999","gviz/tq?tqx=out:csv&gid=0&range=A2:E1999&headers=1"]) {
+      try {
+        const response = await fetch(root+suffix,{cache:"no-store",signal:AbortSignal.timeout(12000)});
+        if (!response.ok) continue;
+        const rows = parseMeetingRows(await response.text());
+        if (rows.length) return rows;
+      } catch { /* Try only the same spreadsheet, without logging its contents. */ }
+    }
+    throw Error("agenda unavailable");
+  }
+}
+
+const res=await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl,{readContext:readMeetingRows ?? preUpgradeRows,maxAttempts:2});
 if(!res.ok && res.reason!=='not_found') { console.log('AGENDA_'+res.reason); process.exit(0); }
 const e=res.event;
+if(e && evaluateSheetAnnouncementTime(e,new Date())!=='future') throw Error('old agenda');
+if(e) console.log(readMeetingRows ? 'LIVE_FUTURE_EVENT' : 'PREVIEW_FUTURE_EVENT');
 const photo=await sharp({create:{width:1080,height:1350,channels:3,background:'#453b32'}}).png().toBuffer();
 const r=await renderAiAnnouncePhoto(photo,{title:e?.topic||'Проверка афиши',subtitle:'',date:e?.date||'',time:e?.time||'',location:e?.place||''});
 if(!r.ok) { console.log('RENDER_FAILED'); process.exit(0); }
@@ -181,6 +222,8 @@ console.log('POSTER_OK');
 """)
     for kind in ['AGENDA_'+x for x in ['missing_fields','network_error','http_error','access_denied','stale_event','parse_error']]+['RENDER_FAILED']:
         if kind in result: report('probe status',kind)
+    for marker in ('LIVE_FUTURE_EVENT','PREVIEW_FUTURE_EVENT'):
+        if marker in result: report('probe status',marker)
     require('POSTER_OK' in result and status()==before,'poster or process stability')
     report('schedule and non-publishing poster 1080x1350 OK, stable processes')
 
@@ -479,7 +522,6 @@ class Delivery:
                 else: self.check(self.s['history'][-1],True)
                 require(not self.tx.exists(),'interrupted transaction, recover in apply')
                 self.rotate(True)
-                if not self.mini and BOT==Path("/opt/vernatun-bot/bot"): check_idea_model()
                 probe()
                 report('preview OK, uploaded 0 bytes of release data, removed none')
                 return

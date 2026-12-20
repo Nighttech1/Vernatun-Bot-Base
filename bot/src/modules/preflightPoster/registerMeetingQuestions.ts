@@ -7,7 +7,7 @@ import { resolveBotCreatorTelegramUserId } from "../../admin/cartelAuth.js";
 import { CB_MEETING_QUESTIONS } from "../../help/familyMenu.js";
 import { DATA_DIR } from "../shared/paths.js";
 import { readTopicContext } from "./topicPlanner.js";
-import { DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL, fetchAnnouncementFromSheet, type FetchAnnouncementSheetResult } from "./fetchAnnouncementSheet.js";
+import { evaluateSheetAnnouncementTime, DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL, fetchAnnouncementFromSheet, type FetchAnnouncementSheetResult } from "./fetchAnnouncementSheet.js";
 import { formatMeetingDiscussion, formatPrivateDiscussionDraft, generateMeetingDiscussion } from "./meetingDiscussion.js";
 import type { SubscriptionPhotoOptions } from "./subscriptionPhoto.js";
 
@@ -23,7 +23,7 @@ export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: 
   const running = new Map<number, Promise<void>>();
   const seen = new Set<string>();
   const directory = path.resolve(options.stateDir ?? path.join(DATA_DIR, "manual-meeting-questions"));
-  const fetchMeeting = options.fetchMeeting ?? (() => fetchAnnouncementFromSheet(env.announceSheetWebAppUrl || DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL, { readContext: () => readTopicContext() }));
+  const fetchMeeting = options.fetchMeeting ?? (() => fetchAnnouncementFromSheet(env.announceSheetWebAppUrl || DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL, { readContext: readMeetingRows }));
   const generate = options.generate ?? generateMeetingDiscussion;
 
   const start = async (ctx: Context) => {
@@ -136,4 +136,54 @@ export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: 
   bot.action(CB_MEETING_QUESTIONS, start);
   bot.command("meeting_questions", start);
   return { waitForIdle: async () => { while (running.size) await Promise.allSettled([...running.values()]); } };
+}
+
+// A manually entered status can block the spill formula, breaking both the
+// selected-event endpoint and signed header validation. Read only A:E of the
+// same club tab, never trust the stale flag and never alter the spreadsheet.
+export function parseMeetingRows(csv: string) {
+  if (!csv || csv.length > 2_000_000) throw Error("invalid agenda size");
+  const rows: string[][] = [];
+  let row: string[] = [], cell = "", quoted = false;
+  csv = csv.replace(/^\uFEFF/, "");
+  for (let i=0; i<csv.length; i++) {
+    const c=csv[i];
+    if (c === '"') {
+      if (quoted && csv[i+1] === '"') { cell += '"'; i++; }
+      else quoted = !quoted;
+    } else if (!quoted && c === ",") { row.push(cell); cell = ""; }
+    else if (!quoted && (c === "\n" || c === "\r")) {
+      if (c === "\r" && csv[i+1] === "\n") i++;
+      rows.push([...row, cell]); row=[]; cell="";
+    } else cell+=c;
+  }
+  if (quoted) throw Error("truncated agenda");
+  if (cell || row.length) rows.push([...row,cell]);
+  if (rows.shift()?.slice(0,5).join("|") !== "Дата|Время|Место|Тема|Примечание" ||
+      !rows.length || rows.length>1998) throw Error("agenda schema");
+  return rows.flatMap((cells, i) => {
+    if (!cells.some(x=>x.trim())) return [];
+    if (cells.length !== 5) throw Error("invalid agenda row");
+    const [date,time,place,topic,note]=cells;
+    if (!topic.trim()) return [];
+    const event={rowNumber:i+3,date:date.trim(),time:time.trim().replace(/^(\d{1,2})-(\d\d)$/, "$1:$2"),place:place.trim(),topic:topic.trim(),note};
+    if (event.topic.length>1000 || note.length>8000 || event.place.length>1000 ||
+        evaluateSheetAnnouncementTime(event,new Date())==="unknown") throw Error("invalid agenda fields");
+    return [event];
+  });
+}
+
+export async function readMeetingRows() {
+  try { return await readTopicContext(); } catch {
+    const root = "https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/";
+    for (const suffix of ["export?format=csv&gid=0&range=A2:E1999","gviz/tq?tqx=out:csv&gid=0&range=A2:E1999&headers=1"]) {
+      try {
+        const response = await fetch(root+suffix,{cache:"no-store",signal:AbortSignal.timeout(12000)});
+        if (!response.ok) continue;
+        const rows = parseMeetingRows(await response.text());
+        if (rows.length) return rows;
+      } catch { /* Try only the same spreadsheet, without logging its contents. */ }
+    }
+    throw Error("agenda unavailable");
+  }
 }
