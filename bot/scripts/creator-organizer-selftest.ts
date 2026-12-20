@@ -61,11 +61,11 @@ function harness(scope: "group" | "private", complete?: (_keys: typeof keys, opt
 
 
 const cue = "Передай задачу агенту по продвижению — придумать пять Reels";
-assert.match(secretaryLine(cue,0)!,/агенту по продвижению/);
+assert.match(secretaryLine(cue,0)!,/агента по продвижению/);
 assert.match(secretaryLine("Слушай, передай нашему агенту «Контент Фабрика» задание сделать пост", 1)!,/«Контент Фабрика»/);
 assert.match(secretaryLine("Поручи агенту Рилс подготовить сценарий",2)!,/«Рилс»/);
-assert.match(secretaryLine("Передай это ИИ-агенту по рекламе",0)!,/агенту по рекламе/);
-assert.match(secretaryLine("Передай задачу нашему SMM-агенту", 1)!, /SMM-агенту/);
+assert.match(secretaryLine("Передай это ИИ-агенту по рекламе",0)!,/агента по рекламе/);
+assert.match(secretaryLine("Передай задачу нашему SMM-агенту", 1)!, /SMM-агента/);
 assert.doesNotMatch(secretaryLine("Отдай задачу агенту @fake_user пароль=hidden",0)!,/@|hidden/);
 for (const text of ["Не передай задачу агенту", "А если передать задачу агенту?", "Передай задачу Гарику", "Передай агентурам отчёт", "Он сказал передай задачу агенту", "/meeting_questions Агент", "Передала задачу агенту?"]) {
   assert.equal(secretaryLine(text,0),null);
@@ -76,7 +76,7 @@ await sk.run(instruction.ctx);
 await sk.run(instruction.ctx);
 assert.equal(instruction.replies.length,1);
 assert.equal(sk.calls.length,0);
-assert.match(instruction.replies[0]!.text,/шеф.*🎭/u);
+assert.match(instruction.replies[0]!.text,/^Алик, приняла задачу для агента по продвижению\.$/u);
 assert.ok(!instruction.replies[0]!.text.includes("пять Reels"));
 const adminMention="@vernatunbot, "+cue;
 for(const asReply of [false,true]) {
@@ -88,7 +88,7 @@ for(const asReply of [false,true]) {
   await admin.run(demo.ctx);
   assert.equal(admin.calls.length,0);
   assert.equal(demo.replies.length,1);
-  assert.match(demo.replies[0]!.text,/агенту по продвижению/);
+  assert.match(demo.replies[0]!.text,/агента по продвижению/);
   assert.deepEqual(demo.replies[0]!.extra,{reply_parameters:{message_id:5},message_thread_id:57});
 }
 const passive = context(cue,{group:true});
@@ -101,7 +101,34 @@ assert.equal(stranger.replies.length,0);
 const forwardedCue = context(cue);
 Object.assign(forwardedCue.ctx.message!,{forward_origin:{type:"user"}});
 await harness("private").run(forwardedCue.ctx);
-assert.ok(!forwardedCue.replies.some(r=>r.text.includes("🎭")));
+assert.ok(!forwardedCue.replies.some(r=>r.text.includes("приняла задачу")));
+for (const variant of [0,1,2]) {
+  const answer = secretaryLine("Можешь передать эту задачу нашему агенту по рекламе?", variant)!;
+  assert.match(answer,/приняла/iu);
+  assert.doesNotMatch(answer,/передала|шеф|🎭|мысленно|выполн|исполнено|шутк|🫡/iu);
+}
+const followUp = context("Какой срок лучше предложить?",{replyId:botId});
+Object.assign(followUp.ctx.message!.reply_to_message!,{message_id:8,text:instruction.replies[0]!.text});
+Object.assign(followUp.ctx.update,{update_id:124});
+await sk.run(followUp.ctx);
+assert.equal(sk.calls.length,1);
+assert.equal(JSON.parse(sk.calls[0]!.messages[1]!.content).history[0].proposal,cue);
+const rewritten:CompletionOptions[]=[];
+const clean = await generateCreatorOrganizerReply(keys,"Помоги распределить задачи",async(_, options)=>{
+  rewritten.push(options);
+  return {ok:true,provider:"openai",content:rewritten.length===1 ? "Я не настоящий секретарь, но могу помочь." : "Предлагаю поручить сценарий редактору."};
+});
+assert.equal(clean,"Предлагаю поручить сценарий редактору.");
+assert.equal(rewritten.length,2);
+assert.equal(rewritten[1]!.messages[1]!.content,"Помоги распределить задачи");
+assert.doesNotMatch(rewritten[0]!.messages[0]!.content,/🎭|воображаемых/);
+let attempts=0;
+const fallback = await generateCreatorOrganizerReply(keys,"Ты мой секретарь?", async()=>{
+  attempts++;
+  return {ok:true,provider:"openai",content:"Я не настоящая секретарша 🎭"};
+});
+assert.equal(attempts,2);
+assert.doesNotMatch(fallback,/секретар|🎭/);
 console.log("OK secretary: owner-only private/admin performance, reply and mention, no model or external send, duplicate and negative cases");
 
 // A proposal may be weak even when its author explicitly asks for approval.
