@@ -100,6 +100,25 @@ def wait_ready(idle=False):
         time.sleep(2)
     raise RuntimeError('worker not ready or still processing jobs')
 
+def question_preview():
+    for module in ['organizer/creatorConversation','modules/preflightPoster/registerMeetingQuestions','modules/preflightPoster/meetingDiscussion']:
+        for key in ['src/'+module+'.ts']+['dist/'+module+'.'+e for e in ['js','js.map','d.ts','d.ts.map']]:
+            p=BOT/key
+            report('module',key,digest(p) if p.resolve()==p and p.is_file() else 'missing')
+    for name in ['manual-meeting-questions','meeting-discussions']:
+        folder=BOT/'data'/name
+        if folder.resolve()!=folder: continue
+        for p in sorted(folder.glob('*.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:4]:
+            if p.is_symlink() or p.stat().st_size>150000: continue
+            data=json.loads(p.read_bytes())
+            labels=['sent','failed','failed_no_retry','pending','generating','claimed','sending','delivery','generation','sheet','candidate','review','repair-1','repair-2','review-after-repair-1','review-after-repair-2','discussion_timeout','discussion_unavailable','worker_unavailable','queue_full','cancelled','caller_timeout','invalid_result','generation_unavailable','sheet_unavailable','delivery_failed']
+            report('check',name,*[x if x in labels else '-' for x in [data.get(k) for k in ['status','failurePhase','errorCode','stage']]],'has_draft',bool(data.get('discussion')))
+    jobs=Path('/var/lib/vernatun-announce-private/jobs')
+    if jobs.resolve()!=jobs: return
+    for p in sorted(jobs.glob('*/discussion-stage-timings.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:6]:
+        if p.resolve()!=p or p.stat().st_size>20000: continue
+        report('discussion timings',[(x['stage'],int(x['durationMs']),x.get('status')=='completed') for x in json.loads(p.read_bytes())['timings'] if re.fullmatch('candidate|review|repair-[12]|review-after-repair-[12]',x.get('stage',''))])
+
 def probe():
     services=['vernatun-bot','vernatun-announce','vernatun-miniapp']
     def status():
@@ -406,6 +425,7 @@ class Delivery:
             space(disk.total,disk.free,disk.used,packed,expanded,size)
             self.show()
             if dry:
+                if not self.mini and BOT==Path("/opt/vernatun-bot/bot"): question_preview()
                 if not self.s['history']:
                     report('live baseline', (APP/'current').resolve().name if self.mini else (BOT/'.deployed-revision').read_text().strip())
                 else: self.check(self.s['history'][-1],True)
