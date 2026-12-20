@@ -100,39 +100,25 @@ def wait_ready(idle=False):
         time.sleep(2)
     raise RuntimeError('worker not ready or still processing jobs')
 
-def question_preview():
-    for name in ['manual-meeting-questions','meeting-discussions']:
-        folder=BOT/'data'/name
-        if folder.resolve()!=folder: continue
-        for p in sorted(folder.glob('*.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:4]:
-            if p.is_symlink() or p.stat().st_size>150000: continue
-            data=json.loads(p.read_bytes())
-            labels=['sent','failed','failed_no_retry','pending','generating','claimed','sending','delivery','generation','sheet','candidate','review','repair-1','repair-2','review-after-repair-1','review-after-repair-2','discussion_timeout','discussion_unavailable','worker_unavailable','queue_full','cancelled','caller_timeout','invalid_result','generation_unavailable','sheet_unavailable','delivery_failed']
-            report('check',name,*[x if x in labels else '-' for x in [data.get(k) for k in ['status','failurePhase','errorCode','stage']]],'has_draft',bool(data.get('discussion')))
+def replay():
     jobs=QUEUE/'workspaces/jobs'
-    if jobs.resolve()!=jobs: return
-    for p in sorted(jobs.glob('*/discussion-stage-timings.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:6]:
-        if p.resolve()!=p or p.stat().st_size>20000: continue
-        report('discussion timings',[(x['stage'],int(x['durationMs']),x.get('status')=='completed') for x in json.loads(p.read_bytes())['timings'] if re.fullmatch('candidate|review|repair-[12]|review-after-repair-[12]',x.get('stage',''))])
+    for p in sorted(jobs.glob('*/discussion-stage-timings.json'),key=lambda f:f.stat().st_mtime,reverse=True)[:6]:
+        if p.resolve()!=p or p.stat().st_size>20000 or not re.fullmatch('[0-9a-f-]{36}',p.parent.name): continue
+        f=p.parent/'discussion-candidate.jsonl'
+        claim=jobs.parent/'completed'/(p.parent.name+'.json')
+        if f.resolve()!=f or not f.is_file() or f.stat().st_size>2000000 or claim.resolve()!=claim or not claim.is_file(): continue
+        try:
+            job=json.loads(claim.read_bytes())
+            events=[json.loads(x) for x in f.read_text().splitlines() if x.strip()]
+            messages=[str(x['item']['text']) for x in events if x.get('type')=='item.completed' and x.get('item',{}).get('type')=='agent_message']
+            data=json.loads(messages[-1].strip().removeprefix('```json').removesuffix('```'))
+            pairs=data['questions']
+            invalid=[q['ru'].strip() for q in pairs if not re.match(r"^(?:Как|Как(?:ой|ом|ое|ого|ому|ую|им|ими|их|ие|ая)|Почему|Что|Чем|Чего|Чему|Куда|Откуда|Отчего|Кого|Кому|Кем|Где|Когда|Насколько|Зачем|Сколько|Чь(?:и|я|ё|е|их|им|ими)|(?:В|Во|С|Со|По|К|Ко|О|Об|От|Для|Без|Из|На|За|Перед|Между|При)\s+(?:как(?:ой|ом|ое|ого|ому|ую|им|ими|их|ие|ая)|ч[её]м|чего|чему|что|кого|кому|кем))(?=\s)",q['ru'].strip(),re.I)]
+            report('validation','topic_match',data.get('topic')==job['topic'],'schema',data.get('format')==job['format'] and data.get('status')=='discussed','prefix_rejected',len(invalid),'preposition',any(re.match(r'^[А-Яа-я]{1,7} (?:как|ко|ч|сколь)',x,re.I) for x in invalid),'whose',any(x.lower().startswith('чь') for x in invalid),'too long',any(len(q['hy'])>230 or len(q['ru'])>150 for q in pairs))
+        except Exception: report('validation unknown')
 
-        if p.parent.name.isascii() and re.fullmatch('[a-f0-9-]{36}',p.parent.name):
-            f=p.parent/'discussion-candidate.jsonl'
-            if f.resolve()!=f or not f.is_file() or f.stat().st_size>2000000: continue
-            try:
-                events=[json.loads(x) for x in f.read_text().splitlines() if x.strip()]
-                messages=[str(x['item']['text']) for x in events if x.get('type')=='item.completed' and x.get('item',{}).get('type')=='agent_message']
-                if not messages:
-                    report('candidate no final',any(x.get('type') in ['error','turn.failed'] for x in events))
-                    continue
-                data=json.loads(messages[-1].strip().removeprefix('```json').removesuffix('```'))
-                pairs=data['questions']
-                report('candidate size',len(pairs),'checks',all(data['checks'].values()))
-                for lang,letters,marks in [('hy','[Ա-Ֆա-և]','[՞?？]'),('ru','[А-Яа-яёЁ]','[?？]$')]:
-                    rows=[q[lang].strip() for q in pairs]
-                    report('validation',lang,'short',sum(len(x)<20 for x in rows),'letters',sum(len(re.findall(letters,x))<15 for x in rows),'no question mark',sum(not re.search(marks,x) for x in rows),'repeated',len(set(rows))<len(rows))
-            except Exception: report('candidate malformed')
-    
 def probe():
+    if BOT==Path('/opt/vernatun-bot/bot'): replay()
     services=['vernatun-bot','vernatun-announce','vernatun-miniapp']
     def status():
         result=[]
@@ -165,18 +151,18 @@ const {renderAiAnnouncePhoto}=await import('./dist/modules/preflightPoster/rende
 const {fetchAnnouncementFromSheet}=await import('./dist/modules/preflightPoster/fetchAnnouncementSheet.js');
 const {readTopicContext}=await import('./dist/modules/preflightPoster/topicPlanner.js');
 const {env}=await import('./dist/env.js');
-const res=await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl,{readContext:()=>readTopicContext(),maxAttempts:2});
-if(!res.ok && res.reason!=='not_found') { console.log('AGENDA_'+res.reason); process.exit(0); }
+const res=await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl,{readContext:async()=>{try{return await readTopicContext()}catch(e){console.log('CONTEXT_'+(['ещё не настроена','не приняла подпись','Некорректные строки','контекст тем','подтвердить ответ','неподходящий ответ','занята'].findIndex(t=>e.message.includes(t))));throw e}},maxAttempts:2});
+if(!res.ok && res.reason!=='not_found'){console.log('AGENDA_FAILED');process.exit(0)}
 const e=res.event;
 const photo=await sharp({create:{width:1080,height:1350,channels:3,background:'#453b32'}}).png().toBuffer();
 const r=await renderAiAnnouncePhoto(photo,{title:e?.topic||'Проверка афиши',subtitle:'',date:e?.date||'',time:e?.time||'',location:e?.place||''});
-if(!r.ok) { console.log('RENDER_FAILED'); process.exit(0); }
+if(!r.ok) throw Error('render');
 const m=await sharp(r.png).metadata();
 if(m.width!==1080||m.height!==1350||m.format!=='png') throw Error('dimensions');
 console.log('POSTER_OK');
 """)
-    for kind in ['AGENDA_'+x for x in ['missing_fields','network_error','http_error','access_denied','stale_event','parse_error']]+['RENDER_FAILED']:
-        if kind in result: report('probe status',kind)
+    for i in range(-1,7):
+        if 'CONTEXT_'+str(i) in result: report('probe status context',i)
     require('POSTER_OK' in result and status()==before,'poster or process stability')
     report('schedule and non-publishing poster 1080x1350 OK, stable processes')
 
@@ -440,7 +426,6 @@ class Delivery:
             space(disk.total,disk.free,disk.used,packed,expanded,size)
             self.show()
             if dry:
-                if not self.mini and BOT==Path("/opt/vernatun-bot/bot"): question_preview()
                 if not self.s['history']:
                     report('live baseline', (APP/'current').resolve().name if self.mini else (BOT/'.deployed-revision').read_text().strip())
                 else: self.check(self.s['history'][-1],True)
