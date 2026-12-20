@@ -101,10 +101,6 @@ def wait_ready(idle=False):
     raise RuntimeError('worker not ready or still processing jobs')
 
 def question_preview():
-    for module in ['organizer/creatorConversation','modules/preflightPoster/registerMeetingQuestions','modules/preflightPoster/meetingDiscussion']:
-        for key in ['src/'+module+'.ts']+['dist/'+module+'.'+e for e in ['js','js.map','d.ts','d.ts.map']]:
-            p=BOT/key
-            report('module',key,digest(p) if p.resolve()==p and p.is_file() else 'missing')
     for name in ['manual-meeting-questions','meeting-discussions']:
         folder=BOT/'data'/name
         if folder.resolve()!=folder: continue
@@ -113,12 +109,29 @@ def question_preview():
             data=json.loads(p.read_bytes())
             labels=['sent','failed','failed_no_retry','pending','generating','claimed','sending','delivery','generation','sheet','candidate','review','repair-1','repair-2','review-after-repair-1','review-after-repair-2','discussion_timeout','discussion_unavailable','worker_unavailable','queue_full','cancelled','caller_timeout','invalid_result','generation_unavailable','sheet_unavailable','delivery_failed']
             report('check',name,*[x if x in labels else '-' for x in [data.get(k) for k in ['status','failurePhase','errorCode','stage']]],'has_draft',bool(data.get('discussion')))
-    jobs=Path('/var/lib/vernatun-announce-private/jobs')
+    jobs=QUEUE/'workspaces/jobs'
     if jobs.resolve()!=jobs: return
     for p in sorted(jobs.glob('*/discussion-stage-timings.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:6]:
         if p.resolve()!=p or p.stat().st_size>20000: continue
         report('discussion timings',[(x['stage'],int(x['durationMs']),x.get('status')=='completed') for x in json.loads(p.read_bytes())['timings'] if re.fullmatch('candidate|review|repair-[12]|review-after-repair-[12]',x.get('stage',''))])
 
+        if p.parent.name.isascii() and re.fullmatch('[a-f0-9-]{36}',p.parent.name):
+            f=p.parent/'discussion-candidate.jsonl'
+            if f.resolve()!=f or not f.is_file() or f.stat().st_size>2000000: continue
+            try:
+                events=[json.loads(x) for x in f.read_text().splitlines() if x.strip()]
+                messages=[str(x['item']['text']) for x in events if x.get('type')=='item.completed' and x.get('item',{}).get('type')=='agent_message']
+                if not messages:
+                    report('candidate no final',any(x.get('type') in ['error','turn.failed'] for x in events))
+                    continue
+                data=json.loads(messages[-1].strip().removeprefix('```json').removesuffix('```'))
+                pairs=data['questions']
+                report('candidate size',len(pairs),'checks',all(data['checks'].values()))
+                for lang,letters,marks in [('hy','[Ա-Ֆա-և]','[՞?？]'),('ru','[А-Яа-яёЁ]','[?？]$')]:
+                    rows=[q[lang].strip() for q in pairs]
+                    report('validation',lang,'short',sum(len(x)<20 for x in rows),'letters',sum(len(re.findall(letters,x))<15 for x in rows),'no question mark',sum(not re.search(marks,x) for x in rows),'repeated',len(set(rows))<len(rows))
+            except Exception: report('candidate malformed')
+    
 def probe():
     services=['vernatun-bot','vernatun-announce','vernatun-miniapp']
     def status():
@@ -153,15 +166,17 @@ const {fetchAnnouncementFromSheet}=await import('./dist/modules/preflightPoster/
 const {readTopicContext}=await import('./dist/modules/preflightPoster/topicPlanner.js');
 const {env}=await import('./dist/env.js');
 const res=await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl,{readContext:()=>readTopicContext(),maxAttempts:2});
-if(!res.ok && res.reason!=='not_found') throw Error('agenda');
+if(!res.ok && res.reason!=='not_found') { console.log('AGENDA_'+res.reason); process.exit(0); }
 const e=res.event;
 const photo=await sharp({create:{width:1080,height:1350,channels:3,background:'#453b32'}}).png().toBuffer();
 const r=await renderAiAnnouncePhoto(photo,{title:e?.topic||'Проверка афиши',subtitle:'',date:e?.date||'',time:e?.time||'',location:e?.place||''});
-if(!r.ok) throw Error('render');
+if(!r.ok) { console.log('RENDER_FAILED'); process.exit(0); }
 const m=await sharp(r.png).metadata();
 if(m.width!==1080||m.height!==1350||m.format!=='png') throw Error('dimensions');
 console.log('POSTER_OK');
 """)
+    for kind in ['AGENDA_'+x for x in ['missing_fields','network_error','http_error','access_denied','stale_event','parse_error']]+['RENDER_FAILED']:
+        if kind in result: report('probe status',kind)
     require('POSTER_OK' in result and status()==before,'poster or process stability')
     report('schedule and non-publishing poster 1080x1350 OK, stable processes')
 
