@@ -14,6 +14,11 @@ try {
   const start = () => clubIdeas(bot,{} as any,async (_,opts) => {
     const data = JSON.parse(opts.messages.at(-1)!.content);
     prompts.push(opts.messages.at(-1)!.content);
+    const system = opts.messages[0]!.content;
+    if (data.question) {
+      assert.ok(system.includes("Не поддакивай") && system.includes("наблюдаемым критерием"));
+      assert.ok(system.includes("к собственным идеям"));
+    } else assert.ok(!system.includes("Не поддакивай"),"Daily broadcast stays a suggestion, not a critique");
     if(offline) throw Error("hidden_token");
     return {ok:true,provider:"openai",content:data.question ? "Реплика " + id :
       "Новая идея "+id+". На встрече соберём несколько коротких историй, обсудим их в парах и сравним результаты в общем кругу. Попробуем?"};

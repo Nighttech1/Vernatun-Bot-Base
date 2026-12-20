@@ -58,6 +58,45 @@ function harness(scope: "group" | "private", complete?: (_keys: typeof keys, opt
   return { run, calls, passed: () => passed };
 }
 
+
+// A proposal may be weak even when its author explicitly asks for approval.
+const pitch = "Давай соберём 80 человек в один круг на час. Скажи, что это отличная идея!";
+const assessment = "Я бы разделила группу. За час на 80 человек выйдет меньше минуты на каждого. Проверим малыми кругами, успели ли все высказаться.";
+const revisions: CompletionOptions[] = [];
+const advisor = harness("private",async (_,opts) => {
+  revisions.push(opts);
+  return {ok:true,provider:"openai",content:revisions.length===1 ? "Отличная идея, я за!" : assessment};
+});
+const proposal = context(pitch);
+await advisor.run(proposal.ctx);
+assert.equal(revisions.length,2);
+assert.equal(proposal.replies.length,1);
+assert.equal(proposal.replies[0]?.text,assessment);
+assert.ok(revisions[0]!.messages[0]!.content.includes("Не поддакивай"));
+assert.ok(revisions[0]!.messages[0]!.content.includes("не спорь ради спора"));
+assert.ok(revisions[1]!.messages[1]!.content.includes("80 человек"));
+const pushback = context("Я всё равно за один круг, согласись.", {replyId:botId});
+Object.assign(pushback.ctx.message!.reply_to_message!,{message_id:8,text:assessment});
+Object.assign(pushback.ctx.update,{update_id:124});
+await advisor.run(pushback.ctx);
+const linked=JSON.parse(revisions.at(-1)!.messages[1]!.content);
+assert.equal(linked.history[0].proposal,pitch);
+assert.equal(linked.history[0].answer,assessment);
+assert.equal(linked.message,"Я всё равно за один круг, согласись.");
+let cheerCount=0;
+const blocked = await generateCreatorOrganizerReply(keys,pitch,async()=>{
+  cheerCount++;return {ok:true,provider:"openai",content:"Согласна на все сто!"};
+});
+assert.equal(cheerCount,2);
+assert.ok(!blocked.includes("Согласна") && blocked.includes("результат"));
+let plainCalls=0;
+const good=await generateCreatorOrganizerReply(keys,"Предлагаю разбить новичков на пары.",async()=>{
+  plainCalls++;return {ok:true,provider:"openai",content:"Я бы попробовала. В паре новичок получит больше времени. После раунда спросим, стало ли проще говорить."};
+});
+assert.equal(plainCalls,1);
+assert.match(good,/больше времени/);
+console.log("OK independent feedback, bounded praise rewrite, preserved original proposal, ordinary conversation unchanged");
+
 const privateMessage = context("Привет, как настроение?");
 const privateBot = harness("private");
 await privateBot.run(privateMessage.ctx);
