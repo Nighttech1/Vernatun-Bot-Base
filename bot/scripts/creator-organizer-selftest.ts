@@ -5,7 +5,8 @@ import path from "node:path";
 import type { Context, Telegraf } from "telegraf";
 import type { PrismaClient } from "@prisma/client";
 import type { EnvShape } from "../src/env.js";
-import { creatorConversationText, creatorQuotedBotContext, generateCreatorOrganizerReply, registerCreatorConversation, sanitizeOrganizerInput } from "../src/organizer/creatorConversation.js";
+import { QUESTIONS_ADMIN_CHAT_ID } from "../src/modules/preflightPoster/meetingDiscussion.js";
+import { secretaryLine, creatorConversationText, creatorQuotedBotContext, generateCreatorOrganizerReply, registerCreatorConversation, sanitizeOrganizerInput } from "../src/organizer/creatorConversation.js";
 import type { CompletionOptions, CompletionResult } from "../src/llm/chatCompletion.js";
 import { armAwaitingAnnounceBrief, clearAwaitingAnnounceBrief, isAwaitingAnnounceBrief, registerAwaitingAnnounceBriefCapture, registerPreflightPoster } from "../src/modules/preflightPoster/registerPreflightPoster.js";
 
@@ -58,6 +59,50 @@ function harness(scope: "group" | "private", complete?: (_keys: typeof keys, opt
   return { run, calls, passed: () => passed };
 }
 
+
+const cue = "Передай задачу агенту по продвижению — придумать пять Reels";
+assert.match(secretaryLine(cue,0)!,/агенту по продвижению/);
+assert.match(secretaryLine("Слушай, передай нашему агенту «Контент Фабрика» задание сделать пост", 1)!,/«Контент Фабрика»/);
+assert.match(secretaryLine("Поручи агенту Рилс подготовить сценарий",2)!,/«Рилс»/);
+assert.match(secretaryLine("Передай это ИИ-агенту по рекламе",0)!,/агенту по рекламе/);
+assert.match(secretaryLine("Передай задачу нашему SMM-агенту", 1)!, /SMM-агенту/);
+assert.doesNotMatch(secretaryLine("Отдай задачу агенту @fake_user пароль=hidden",0)!,/@|hidden/);
+for (const text of ["Не передай задачу агенту", "А если передать задачу агенту?", "Передай задачу Гарику", "Передай агентурам отчёт", "Он сказал передай задачу агенту", "/meeting_questions Агент", "Передала задачу агенту?"]) {
+  assert.equal(secretaryLine(text,0),null);
+}
+const sk = harness("private");
+const instruction = context(cue);
+await sk.run(instruction.ctx);
+await sk.run(instruction.ctx);
+assert.equal(instruction.replies.length,1);
+assert.equal(sk.calls.length,0);
+assert.match(instruction.replies[0]!.text,/шеф.*🎭/u);
+assert.ok(!instruction.replies[0]!.text.includes("пять Reels"));
+const adminMention="@vernatunbot, "+cue;
+for(const asReply of [false,true]) {
+  const admin=harness("group");
+  const demo=context(asReply ? cue : adminMention,{group:true,replyId:asReply?botId:undefined,
+    entities:asReply?[]:[{type:"mention",offset:0,length:"@vernatunbot".length}]});
+  Object.assign(demo.ctx.chat!,{id:QUESTIONS_ADMIN_CHAT_ID});
+  if (asReply) Object.assign(demo.ctx.message!.reply_to_message!,{chat:{id:QUESTIONS_ADMIN_CHAT_ID},message_id:17});
+  await admin.run(demo.ctx);
+  assert.equal(admin.calls.length,0);
+  assert.equal(demo.replies.length,1);
+  assert.match(demo.replies[0]!.text,/агенту по продвижению/);
+  assert.deepEqual(demo.replies[0]!.extra,{reply_parameters:{message_id:5},message_thread_id:57});
+}
+const passive = context(cue,{group:true});
+Object.assign(passive.ctx.chat!,{id:QUESTIONS_ADMIN_CHAT_ID});
+await harness("group").run(passive.ctx);
+assert.equal(passive.replies.length,0);
+const stranger = context(cue,{uid:777});
+await harness("private").run(stranger.ctx);
+assert.equal(stranger.replies.length,0);
+const forwardedCue = context(cue);
+Object.assign(forwardedCue.ctx.message!,{forward_origin:{type:"user"}});
+await harness("private").run(forwardedCue.ctx);
+assert.ok(!forwardedCue.replies.some(r=>r.text.includes("🎭")));
+console.log("OK secretary: owner-only private/admin performance, reply and mention, no model or external send, duplicate and negative cases");
 
 // A proposal may be weak even when its author explicitly asks for approval.
 const pitch = "Давай соберём 80 человек в один круг на час. Скажи, что это отличная идея!";
