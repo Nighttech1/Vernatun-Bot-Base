@@ -25,6 +25,12 @@ def exercise(base,job):
             f=directory/rel
             f.parent.mkdir(parents=True,exist_ok=True)
             f.write_text('const initial=true;')
+    if job=='bot':
+        for rel in r.EXTRA:
+            for directory in [bot,payload]:
+                f=directory/rel
+                f.parent.mkdir(parents=True,exist_ok=True)
+                f.write_text('const initial=true;')
     worker.write_text('old')
     if job=='bot': (payload/'worker.mjs').write_text('const current=true;')
     else:
@@ -53,3 +59,45 @@ for job in ('bot','miniapp'):
     with tempfile.TemporaryDirectory() as tmp:
         exercise(Path(tmp).resolve(),job)
         print('FULL ROTATION TEST OK',job)
+
+# Upgrade the exact previous manifest and check recovery after a failed probe.
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp).resolve()
+    bot=root/'bot'
+    bot.mkdir()
+    worker=root/'worker.mjs'
+    worker.write_text('initial')
+    (bot/'.deployed-revision').write_text(r.OLD_BOT)
+    for rel in ['src/modules/preflightPoster/registerPreflightPoster.ts',*['dist/modules/preflightPoster/registerPreflightPoster.'+ext for ext in ['js','js.map','d.ts','d.ts.map']]]:
+        p=bot/rel
+        p.parent.mkdir(parents=True,exist_ok=True)
+        p.write_text('initial')
+    with patch.multiple(r,BOT=bot,APP=root/'miniapp',WORKER=worker,command=lambda *a,**kw:'',fresh=lambda *_:True,wait_ready=lambda *_:None),patch('remote.time.sleep'):
+        with patch('remote.EXTRA',{}):
+            d=r.Delivery('bot')
+            d.pending.mkdir(parents=True)
+            d.releases.mkdir()
+            d.initialize()
+        extra=bot/'src/check.ts'
+        extra.write_text('initial')
+        with patch('remote.EXTRA',{'src/check.ts':r.digest(extra)}):
+            d=r.Delivery('bot')
+            extra.write_text('unverified')
+            try: d.expand_baseline()
+            except RuntimeError: pass
+            else: raise AssertionError('accepted drift')
+            extra.write_text('initial')
+            d.expand_baseline()
+            d.expand_baseline()
+            new='e'*40
+            shutil.copytree(d.release(r.BASELINE),d.release(new))
+            (d.release(new)/'src/check.ts').write_text('new')
+            d.s['objects'][new]=r.index(d.release(new))
+            d.save()
+            with patch('remote.probe',side_effect=[RuntimeError('health'),None]):
+                try: d.switch(new)
+                except RuntimeError as e: assert str(e)=='health'
+                else: raise AssertionError('expected failed probe')
+            assert extra.read_text()=='initial' and d.s['history'][-1]==r.BASELINE
+            d.check(r.BASELINE,True)
+            print('OK expanded bot baseline, drift rejection, verified rollback')

@@ -100,25 +100,43 @@ def wait_ready(idle=False):
         time.sleep(2)
     raise RuntimeError('worker not ready or still processing jobs')
 
-def replay():
-    jobs=QUEUE/'workspaces/jobs'
-    for p in sorted(jobs.glob('*/discussion-stage-timings.json'),key=lambda f:f.stat().st_mtime,reverse=True)[:6]:
-        if p.resolve()!=p or p.stat().st_size>20000 or not re.fullmatch('[0-9a-f-]{36}',p.parent.name): continue
-        f=p.parent/'discussion-candidate.jsonl'
-        claim=jobs.parent/'completed'/(p.parent.name+'.json')
-        if f.resolve()!=f or not f.is_file() or f.stat().st_size>2000000 or claim.resolve()!=claim or not claim.is_file(): continue
-        try:
-            job=json.loads(claim.read_bytes())
-            events=[json.loads(x) for x in f.read_text().splitlines() if x.strip()]
-            messages=[str(x['item']['text']) for x in events if x.get('type')=='item.completed' and x.get('item',{}).get('type')=='agent_message']
-            data=json.loads(messages[-1].strip().removeprefix('```json').removesuffix('```'))
-            pairs=data['questions']
-            invalid=[q['ru'].strip() for q in pairs if not re.match(r"^(?:Как|Как(?:ой|ом|ое|ого|ому|ую|им|ими|их|ие|ая)|Почему|Что|Чем|Чего|Чему|Куда|Откуда|Отчего|Кого|Кому|Кем|Где|Когда|Насколько|Зачем|Сколько|Чь(?:и|я|ё|е|их|им|ими)|(?:В|Во|С|Со|По|К|Ко|О|Об|От|Для|Без|Из|На|За|Перед|Между|При)\s+(?:как(?:ой|ом|ое|ого|ому|ую|им|ими|их|ие|ая)|ч[её]м|чего|чему|что|кого|кому|кем))(?=\s)",q['ru'].strip(),re.I)]
-            report('validation','topic_match',data.get('topic')==job['topic'],'schema',data.get('format')==job['format'] and data.get('status')=='discussed','prefix_rejected',len(invalid),'preposition',any(re.match(r'^[А-Яа-я]{1,7} (?:как|ко|ч|сколь)',x,re.I) for x in invalid),'whose',any(x.lower().startswith('чь') for x in invalid),'too long',any(len(q['hy'])>230 or len(q['ru'])>150 for q in pairs))
-        except Exception: report('validation unknown')
+# New files join the inventory only if their exact live baseline matches.
+OLD_BOT='cde29e887118223a0a54a21e5796f924840b125b'
+BASELINE='86514d322950ee4a95f51e912d1f0a118d679d43'
+EXTRA={
+    "src/organizer/creatorConversation.ts": "cbf7f6bb14aa84927885afbd9834e59ea41e0c1028a1bdfc80d7861153a0af4c",
+    "dist/organizer/creatorConversation.js": "d6991c2b5f74e37a73059eed26711d8eab8c9ac8c63f4e85af5e19fa72b57b96",
+    "dist/organizer/creatorConversation.js.map": "ed2d152f1f700bb79f83e6175ddbc2ff22f5fa3338fd25b0584ddbb44400a329",
+    "dist/organizer/creatorConversation.d.ts": "f17b6410f7199bf8ecc5da3f6b6aed45018b1ded3c107268786d62d60653f614",
+    "dist/organizer/creatorConversation.d.ts.map": "b3b993d7ab0a58611a2ed1e97faf28d69055cc02d841a5ae995bf65d90a41fc6",
+    "src/modules/preflightPoster/registerMeetingQuestions.ts": "e96ed3d6e6cb6af08e346c3e4fbbadd5b3989449653769f8bd0af23c9e81b774",
+    "dist/modules/preflightPoster/registerMeetingQuestions.js": "bdc3aad59a1674412fcb34e2c53fdad0705a433e1c681a29bd14f1741b5ab882",
+    "dist/modules/preflightPoster/registerMeetingQuestions.js.map": "87eb36942ba16dfceee8b2edde4824c5a233f10a382b0b2664c687c6f61c741b",
+    "dist/modules/preflightPoster/registerMeetingQuestions.d.ts": "cf18d9adb0e294fb6a1ac972b8795bf70626c8c8586ef99490fae05262ea9328",
+    "dist/modules/preflightPoster/registerMeetingQuestions.d.ts.map": "1937346af17c622ec197e3759e73430a41671959f4614ce6e45ecc6efc65daaa",
+    "src/modules/preflightPoster/meetingDiscussion.ts": "35dd1098d483657cf4b0d2a3ff78d740ab7e33aded56f4b1fc60a7bbe398d601",
+    "dist/modules/preflightPoster/meetingDiscussion.js": "e59f4d0cc4328b63b0b32dac620213a9ec4437a2d596c3d5cbea4bd4ead09e40",
+    "dist/modules/preflightPoster/meetingDiscussion.js.map": "e777e4171244175e0051a5e334bfb278f12001e37efc1b15c1a33afea9edc3db",
+    "dist/modules/preflightPoster/meetingDiscussion.d.ts": "0de5bb32cf5d687ad69aa5466f38b46eb97323a78dae5544329f4bd547d505b1",
+    "dist/modules/preflightPoster/meetingDiscussion.d.ts.map": "e049577f6a080b0ba977445622b045702754e0d1e67b3180e95bd22e8c6369c6"
+}
+
+def check_idea_model():
+    status=command('sudo','-n','-u','vernatun-bot','node','--input-type=module',cwd=BOT,timeout=45,input="""
+import dotenv from 'dotenv';
+dotenv.config({path:'../.env'});
+const {env}=await import('./dist/env.js');
+const {buildAiKeys}=await import('./dist/llm/keys.js');
+const {runChatCompletion}=await import('./dist/llm/chatCompletion.js');
+const keys=buildAiKeys(env);
+try {
+const r=await runChatCompletion(keys,{messages:[{role:'user',content:'Назови одним словом игру для знакомства в разговорном клубе.'}],max_tokens:120,temperature:0.84,timeoutMs:25000});
+console.log(r.ok && r.content ? 'IDEA_MODEL_READY' : 'IDEA_MODEL_EMPTY');
+} catch { console.log('IDEA_MODEL_UNAVAILABLE'); }
+""")
+    report('idea model available','IDEA_MODEL_READY' in status)
 
 def probe():
-    if BOT==Path('/opt/vernatun-bot/bot'): replay()
     services=['vernatun-bot','vernatun-announce','vernatun-miniapp']
     def status():
         result=[]
@@ -151,18 +169,18 @@ const {renderAiAnnouncePhoto}=await import('./dist/modules/preflightPoster/rende
 const {fetchAnnouncementFromSheet}=await import('./dist/modules/preflightPoster/fetchAnnouncementSheet.js');
 const {readTopicContext}=await import('./dist/modules/preflightPoster/topicPlanner.js');
 const {env}=await import('./dist/env.js');
-const res=await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl,{readContext:async()=>{try{return await readTopicContext()}catch(e){console.log('CONTEXT_'+(['ещё не настроена','не приняла подпись','Некорректные строки','контекст тем','подтвердить ответ','неподходящий ответ','занята'].findIndex(t=>e.message.includes(t))));throw e}},maxAttempts:2});
-if(!res.ok && res.reason!=='not_found'){console.log('AGENDA_FAILED');process.exit(0)}
+const res=await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl,{readContext:()=>readTopicContext(),maxAttempts:2});
+if(!res.ok && res.reason!=='not_found') { console.log('AGENDA_'+res.reason); process.exit(0); }
 const e=res.event;
 const photo=await sharp({create:{width:1080,height:1350,channels:3,background:'#453b32'}}).png().toBuffer();
 const r=await renderAiAnnouncePhoto(photo,{title:e?.topic||'Проверка афиши',subtitle:'',date:e?.date||'',time:e?.time||'',location:e?.place||''});
-if(!r.ok) throw Error('render');
+if(!r.ok) { console.log('RENDER_FAILED'); process.exit(0); }
 const m=await sharp(r.png).metadata();
 if(m.width!==1080||m.height!==1350||m.format!=='png') throw Error('dimensions');
 console.log('POSTER_OK');
 """)
-    for i in range(-1,7):
-        if 'CONTEXT_'+str(i) in result: report('probe status context',i)
+    for kind in ['AGENDA_'+x for x in ['missing_fields','network_error','http_error','access_denied','stale_event','parse_error']]+['RENDER_FAILED']:
+        if kind in result: report('probe status',kind)
     require('POSTER_OK' in result and status()==before,'poster or process stability')
     report('schedule and non-publishing poster 1080x1350 OK, stable processes')
 
@@ -183,6 +201,8 @@ class Delivery:
         for part in ['src/'+module+'.ts']+['dist/'+module+'.'+e for e in ['js','js.map','d.ts','d.ts.map']]:
             self.targets[part]=BOT/part
 
+        if not self.mini:
+            self.targets.update({key: BOT/key for key in EXTRA})
         for p in [self.base,self.root,self.releases,self.bin,self.pending,self.state,self.tx]:
             require(p.resolve()==p,'unexpected path alias')
         self.s=json.loads(self.state.read_text()) if self.state.exists() else {'history':[],'objects':{}}
@@ -224,7 +244,11 @@ class Delivery:
         directory=self.release(rev)
         require(index(directory)==self.s['objects'][rev],'changed release contents')
         if live:
-            for key,p in self.targets.items(): require(digest(p)==digest(directory/key),'live drift '+key)
+            for key,p in self.targets.items():
+                if not self.mini and rev==OLD_BOT and key in EXTRA:
+                    require(digest(p)==EXTRA[key],'unreviewed module '+key)
+                else:
+                    require(digest(p)==digest(directory/key),'live drift '+key)
             if self.mini: require((APP/'current').resolve()==self.app(rev),'miniapp drift')
 
     def protected(self,rev):
@@ -357,6 +381,30 @@ class Delivery:
             self.recover()
             raise
 
+    def expand_baseline(self):
+        if self.mini or self.s['history'][-1]!=OLD_BOT: return
+        self.check(OLD_BOT,True)
+        # Snapshot the same live version with the additional verified modules.
+        dest=self.release(BASELINE)
+        snapshot=self.pending/'expanded'
+        snapshot.mkdir()
+        for key,p in self.targets.items():
+            (snapshot/key).parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(p,snapshot/key)
+        manifest=index(snapshot)
+        self.check(OLD_BOT,True)
+        if dest.exists():
+            require(index(dest)==manifest==self.s['objects'].get(BASELINE),'baseline collision')
+        else:
+            self.s['objects'][BASELINE]=manifest
+            self.save()
+            snapshot.rename(dest)
+        self.check(BASELINE,True)
+        self.s['history'].append(BASELINE)
+        self.save()
+        self.pointers()
+        report('verified expanded rollback baseline',BASELINE)
+
     def initialize(self):
         if self.s['history']: return
         rev=(APP/'current').resolve().name if self.mini else (BOT/'.deployed-revision').read_text().strip()
@@ -431,6 +479,7 @@ class Delivery:
                 else: self.check(self.s['history'][-1],True)
                 require(not self.tx.exists(),'interrupted transaction, recover in apply')
                 self.rotate(True)
+                if not self.mini and BOT==Path("/opt/vernatun-bot/bot"): check_idea_model()
                 probe()
                 report('preview OK, uploaded 0 bytes of release data, removed none')
                 return
@@ -456,6 +505,7 @@ class Delivery:
                         command('systemctl','is-active','--quiet',service)
                     report('pre-switch: idle worker with delayed login, required full post-switch check')
                 self.initialize()
+                self.expand_baseline()
                 self.check(self.s['history'][-1],True)
                 if self.s['history'][-1]==rev:
                     probe()

@@ -6,6 +6,7 @@ import type { EnvShape } from "../../env.js";
 import { resolveBotCreatorTelegramUserId } from "../../admin/cartelAuth.js";
 import { CB_MEETING_QUESTIONS } from "../../help/familyMenu.js";
 import { DATA_DIR } from "../shared/paths.js";
+import { readTopicContext } from "./topicPlanner.js";
 import { DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL, fetchAnnouncementFromSheet, type FetchAnnouncementSheetResult } from "./fetchAnnouncementSheet.js";
 import { formatMeetingDiscussion, formatPrivateDiscussionDraft, generateMeetingDiscussion } from "./meetingDiscussion.js";
 import type { SubscriptionPhotoOptions } from "./subscriptionPhoto.js";
@@ -22,7 +23,7 @@ export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: 
   const running = new Map<number, Promise<void>>();
   const seen = new Set<string>();
   const directory = path.resolve(options.stateDir ?? path.join(DATA_DIR, "manual-meeting-questions"));
-  const fetchMeeting = options.fetchMeeting ?? (() => fetchAnnouncementFromSheet(DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL));
+  const fetchMeeting = options.fetchMeeting ?? (() => fetchAnnouncementFromSheet(env.announceSheetWebAppUrl || DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL, { readContext: () => readTopicContext() }));
   const generate = options.generate ?? generateMeetingDiscussion;
 
   const start = async (ctx: Context) => {
@@ -34,6 +35,12 @@ export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: 
     }
     if (!Number.isSafeInteger(ctx.update.update_id) ||
         (ctx.callbackQuery && (typeof ctx.callbackQuery.id !== "string" || !ctx.callbackQuery.id))) return;
+    const explicit = !ctx.callbackQuery && ctx.message && "text" in ctx.message
+      ? ctx.message.text.replace(/^\/meeting_questions(?:@\w+)?(?:\s+|$)/i, "").trim() : "";
+    if (explicit && (explicit.length > 160 || /[\r\n]/.test(explicit))) {
+      await ctx.reply("Укажи тему одной строкой до 160 символов.");
+      return;
+    }
     const identity = ctx.callbackQuery ? `callback:${ctx.callbackQuery.id}` : `update:${ctx.update.update_id}`;
     if (seen.has(identity)) {
       if (ctx.callbackQuery) await ctx.answerCbQuery().catch(() => {});
@@ -64,15 +71,18 @@ export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: 
         await fs.mkdir(directory, { recursive: true, mode: 0o750 });
         try { await fs.writeFile(file, JSON.stringify(state), { flag: "wx", mode: 0o640 }); claimed = true; }
         catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return; throw error; }
-        await bot.telegram.sendMessage(uid, "📖 Читаю активную тему из Google Таблицы для вопросов…");
-        phase = "sheet";
-        const fetched = await fetchMeeting();
-        if (!fetched.ok || !fetched.event.topic.trim()) throw new Error("sheet_unavailable");
-        const topic = fetched.event.topic.trim();
+        let topic = explicit;
+        if (!topic) {
+          await bot.telegram.sendMessage(uid, "📖 Читаю активную тему из Google Таблицы для вопросов…");
+          phase = "sheet";
+          const fetched = await fetchMeeting();
+          if (!fetched.ok || !fetched.event.topic.trim()) throw new Error("sheet_unavailable");
+          topic = fetched.event.topic.trim();
+        }
         state.topic = topic; state.status = "generating";
         await save();
         phase = "delivery";
-        await bot.telegram.sendMessage(uid, `🗣 Тема из таблицы: ${topic}\nГотовлю 20 коротких вопросов с армянским переводом и проверяю, чтобы вероятные ответы не повторялись. Это может занять несколько минут.`);
+        await bot.telegram.sendMessage(uid, `🗣 ${explicit ? "Тема" : "Тема из таблицы"}: ${topic}\nГотовлю 20 коротких вопросов с армянским переводом и проверяю, чтобы вероятные ответы не повторялись. Это может занять несколько минут.`);
         // No note, payment details or publication destinations enter this job.
         phase = "generation";
         const result = await generate(topic, `Тема: ${topic}`, { ...options.queueOptions, privateHostDraft: true, onQueued: async jobId => {
@@ -105,11 +115,13 @@ export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: 
           await save().catch(() => {});
         }
         const message = phase === "sheet"
-          ? "⚠️ Не удалось прочитать активную тему из таблицы. Попробуйте ещё раз позже."
+          ? "⚠️ Не удалось прочитать будущую встречу. Пришли тему напрямую, например /meeting_questions Итоги года"
           : phase === "generation"
-            ? /^(?:review|review-after-repair-[12])$/.test(String(state.stage ?? ""))
-              ? "⚠️ Не удалось получить список вопросов по этой теме. Попробуйте ещё раз позже."
-              : "⚠️ Не удалось подготовить проверенные вопросы. Попробуйте ещё раз позже."
+            ? (state.errorCode === "worker_unavailable" || state.errorCode === "queue_full"
+              ? "Генератор сейчас занят или недоступен."
+              : state.stage === "candidate" ? "Не удалось собрать 20 корректных пар вопросов на русском и армянском."
+              : "Не удалось завершить проверку вопросов и перевода.") +
+              " Повторить без публикации анонса — /meeting_questions " + String(state.topic ?? "").slice(0, 160)
             : Number(state.deliveredParts) > 0
               ? "⚠️ Не все вопросы удалось доставить. Список сохранён; автоматически повторно не отправляю."
               : "⚠️ Не удалось отправить сообщение в личку. Попробуйте ещё раз позже.";

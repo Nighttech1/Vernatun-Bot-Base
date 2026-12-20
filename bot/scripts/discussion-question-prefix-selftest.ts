@@ -16,6 +16,9 @@ try{workerAccepted=parseDiscussionResponse(jsonl(candidate),topic).questions[18]
 const tsAccepted=parseMeetingDiscussion(reviewed(questions),topic)?.questions[18].ru===questions[18].ru;
 assert.deepEqual({workerAccepted,tsAccepted},{workerAccepted:true,tsAccepted:true},"Both current parsers must accept standalone Чему as a legitimate open question");
 const additionalPrefixes=[
+  {ru:"После какого события ты изменил свои планы?",hy:"Ո՞ր դեպքից հետո փոխեցիր ծրագրերդ։"},
+  {ru:"Ради чего ты готов вставать раньше?",hy:"Ինչի՞ համար ես պատրաստ ավելի շուտ արթնանալ։"},
+  {ru:"С чьей помощью ты решился на перемены?",hy:"Ո՞ւմ օգնությամբ որոշեցիր փոփոխություն անել։"},
   {ru:"Куда тебе хочется поехать ради новых впечатлений?",hy:"Ո՞ւր ես ուզում գնալ նոր տպավորությունների համար։"},
   {ru:"Откуда ты узнаёшь о занятиях для отдыха?",hy:"Որտեղի՞ց ես իմանում հանգստի զբաղմունքների մասին։"},
   {ru:"Отчего тебе хочется менять привычный распорядок?",hy:"Ինչի՞ց է, որ ուզում ես փոխել սովորական առօրյադ։"},

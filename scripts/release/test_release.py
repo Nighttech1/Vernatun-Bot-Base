@@ -9,7 +9,7 @@ class Tests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.base=Path(tmp.name).resolve()
         self.root=self.base/'bot'
-        for k,v in dict(BOT=self.root,WORKER=self.base/'worker.mjs',APP=self.base/'app').items():
+        for k,v in dict(EXTRA={},BOT=self.root,WORKER=self.base/'worker.mjs',APP=self.base/'app').items():
             ctx=patch.object(r,k,v)
             ctx.start()
             self.addCleanup(ctx.stop)

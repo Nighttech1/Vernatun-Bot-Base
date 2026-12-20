@@ -63,6 +63,16 @@ const secondConflict=[{a:2,b:3,replaceIndexes:[3],reason:'Новый вопро�
 const twiceRevised={...revised,questions:revised.questions.map((pair,i)=>i===2?{ru:'Какая привычка мешает замечать собственный рост?',hy:'Ո՞ր սովորությունն է խանգարում նկատել սեփական աճը։'}:pair)};
 const acceptedDirectories=new Map();
 try{
+ const malformed={...guide,questions:guide.questions.map((q,i)=>i===2?{...q,ru:'Тебе это интересно?'}:q)};
+ const corrected=await stageCase([malformed,guide,audit()]);
+ const repairedPacket=await corrected.done;
+ assert.equal(corrected.calls.length,3);
+ assert.ok(corrected.calls[1].input.includes('Correct this malformed draft'));
+ assert.equal(repairedPacket.answerReview.checkedPairs,190);
+ acceptedDirectories.set(corrected.directory,0);
+ const stillMalformed=await stageCase([malformed,malformed]);
+ await assert.rejects(stillMalformed.done,/discussion_unavailable/);
+ assert.equal(stillMalformed.calls.length,2);
  const forgedSelfPass=await stageCase([{...guide,answerReview:{status:'passed'}},{value:audit(),run:{code:1}}]);
  await assert.rejects(forgedSelfPass.done,/discussion_unavailable/);
  assert.equal(forgedSelfPass.calls.length,2,'Generator self-declaration never releases a packet');

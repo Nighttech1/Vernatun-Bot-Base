@@ -92,6 +92,11 @@ try {
   await missingCreator.actions.get(CB_MEETING_QUESTIONS)!(context(19, { callbackId: "missing" }));
   await missingCreator.control.waitForIdle();
   assert.equal(missingCreator.sent.length, 0);
+  const direct = harness("explicit", {fetchMeeting: async () => {throw Error("unexpected Sheet call");},
+    generate: async topic => ({ ok:true,discussion:guide(topic),jobId:"direct" })});
+  await direct.commands.get("meeting_questions")!({...context(51), message:{text:"/meeting_questions Итоги года"}} as Context);
+  await direct.control.waitForIdle();
+  assert.ok(direct.sent.some(m => m.text.includes("20 вопросов") && m.text.includes("Итоги года") && m.uid===creator));
   const failedSheet = harness("sheet-failure", { fetchMeeting: async () => ({ ok: false, reason: "not_found" }), generate: async () => { throw new Error("Must not generate"); } });
   await failedSheet.commands.get("meeting_questions")!(context(20)); await failedSheet.control.waitForIdle();
   assert.ok(!failedSheet.sent.some(message => /^\d+\. /m.test(message.text)));

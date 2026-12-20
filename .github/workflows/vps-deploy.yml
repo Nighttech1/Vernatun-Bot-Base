@@ -7,6 +7,9 @@ on:
       - scripts/release/bot.mode
       - bot/scripts/announce-subscription-worker.mjs
       - bot/src/modules/preflightPoster/registerPreflightPoster.ts
+      - bot/src/modules/preflightPoster/registerMeetingQuestions.ts
+      - bot/src/modules/preflightPoster/meetingDiscussion.ts
+      - bot/src/organizer/creatorConversation.ts
       - scripts/release/remote.py
       - scripts/release/pack.sh
       - scripts/release/send.py
@@ -34,6 +37,12 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
           node scripts/announce-worker-selftest.mjs
+          for suite in announce-answer-review announce-simple-questions manual-questions-timeout-regression discussion-armenian-review; do
+            node "scripts/$suite-selftest.mjs"
+          done
+          for suite in club-ideas creator-organizer manual-meeting-questions manual-questions-stage-regression discussion-question-prefix announce-discussion; do
+            ./node_modules/.bin/tsx "scripts/$suite-selftest.ts"
+          done
           npx --no-install playwright install chromium --only-shell
           ./node_modules/.bin/tsx scripts/announce-poster-review-selftest.ts
       - name: Test rotation and rollback

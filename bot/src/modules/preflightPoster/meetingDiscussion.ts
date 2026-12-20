@@ -53,7 +53,9 @@ function validLanguageLine(value: unknown, language: "ru" | "hy"): value is stri
   if (script.length < 15 || script.length / letters.length < 0.8) return false;
   if (language === "hy") return /[՞?？]/u.test(value);
   const text = value.trim().replace(/^(?:На\s+ваш\s+взгляд|По\s+вашему\s+мнению|По\s+вашему\s+опыту)[,:]?\s+/iu, "");
-  return /[?？]$/.test(text) && /^(?:Как|Как(?:ой|ом|ое|ого|ому|ую|им|ими|их|ие|ая)|Почему|Что|Чем|Чего|Чему|Куда|Откуда|Отчего|Кого|Кому|Кем|Где|Когда|Насколько|Зачем|Сколько|Чь(?:и|я|ё|е|их|им|ими)|(?:В|Во|С|Со|По|К|Ко|О|Об|От|Для|Без|Из|На|За|Перед|Между|При)\s+(?:как(?:ой|ом|ое|ого|ому|ую|им|ими|их|ие|ая)|ч[её]м|чего|чему|что|кого|кому|кем))(?=\s)/iu.test(text);
+  if (!/[?？]$/.test(text)) return false;
+  // Include declined forms and compound prepositions, but never yes/no openings.
+  return /^(?:(?:В|Во|С|Со|По|К|Ко|О|Об|Обо|От|Для|Без|Из|Из-за|Из-под|На|За|Перед|Между|При|После|До|Про|Ради|Вместо|Вопреки|Благодаря|Под|Над|Через|У|Кроме|Среди|Насч[её]т|Вокруг|В течение|С помощью|По поводу|В связи с|В пользу|По сравнению с)\s+)?(?:Как|Как(?:ой|ом|ое|ого|ому|ую|им|ими|их|ие|ая|ою)|Почему|Что|Ч[её]м|Чего|Чему|Куда|Откуда|Отчего|Кто|Кого|Кому|Кем|Где|Когда|Насколько|Зачем|Скольк(?:о|их|им|ими)|Чь(?:и|я|ё|е|ю|ей|его|ему|ём|ем|их|им|ими))(?=\s)/iu.test(text);
 }
 
 /** Text-only Codex request. The private manual action releases only reviewed results. */
@@ -180,7 +182,11 @@ export async function startMeetingDiscussionAfterPublish(
     try {
       // Use only the approved topic. Never read a newer meeting or pass along private notes.
       const generated = await generateMeetingDiscussion(topic, `Тема: ${topic}`, options);
-      if (!generated.ok) throw new Error(generated.error);
+      if (!generated.ok) {
+        state.stage = generated.stage ?? "unknown";
+        state.errorCode = generated.errorCode ?? "generation_unavailable";
+        throw new Error(generated.error);
+      }
       state.status = "sending"; state.questionJobId = generated.jobId; state.discussion = generated.discussion;
       await save();
       for (const part of formatMeetingDiscussion(generated.discussion)) {
@@ -199,7 +205,10 @@ export async function startMeetingDiscussionAfterPublish(
       await telegram.sendMessage(adminUserId,
         deliveredParts > 0
           ? "⚠️ Анонс опубликован, но в чат администраторов дошла только часть вопросов. Повторно анонс не отправляйте."
-          : "⚠️ Анонс опубликован, но подготовить или доставить вопросы в чат администраторов не удалось. Повторно анонс не отправляйте.").catch(() => {});
+          : !!state.discussion
+            ? "⚠️ Анонс опубликован. Вопросы готовы, но доставка не подтверждена. Проверь чат админов перед повтором."
+            : "⚠️ Анонс опубликован. " + (state.stage === "candidate" ? "Не удалось собрать все 20 пар вопросов." : "Не удалось получить проверенные вопросы.") +
+              " Повторно анонс не отправляй. Для личной копии отправь мне команду\n/meeting_questions " + topic.slice(0, 160)).catch(() => {});
       return { ok: false, deliveredParts };
     }
   })();

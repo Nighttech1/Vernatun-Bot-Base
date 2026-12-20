@@ -7,7 +7,7 @@ if [[ $1 == miniapp ]]; then
   modules=(modules/calendar/service)
 else
   install -m644 bot/scripts/announce-subscription-worker.mjs "$stage/worker.mjs"
-  modules=(modules/preflightPoster/registerPreflightPoster)
+  modules=(modules/preflightPoster/registerPreflightPoster modules/preflightPoster/meetingDiscussion modules/preflightPoster/registerMeetingQuestions organizer/creatorConversation)
 fi
 for module in "${modules[@]}"; do
   for file in "src/$module.ts" "dist/$module".{js,js.map,d.ts,d.ts.map}; do
