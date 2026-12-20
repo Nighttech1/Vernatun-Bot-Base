@@ -178,7 +178,7 @@ export async function readMeetingRows() {
     const root = "https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/";
     for (const suffix of ["export?format=csv&gid=0&range=A2:E1999","gviz/tq?tqx=out:csv&gid=0&range=A2:E1999&headers=1"]) {
       try {
-        const response = await fetch(root+suffix,{cache:"no-store",signal:AbortSignal.timeout(12000)});
+        const response = await fetch(root+suffix,{headers:{"Cache-Control":"no-cache"},signal:AbortSignal.timeout(12000)});
         if (!response.ok) continue;
         const rows = parseMeetingRows(await response.text());
         if (rows.length) return rows;

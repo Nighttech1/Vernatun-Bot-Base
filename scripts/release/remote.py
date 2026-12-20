@@ -121,6 +121,51 @@ EXTRA={
     "dist/modules/preflightPoster/meetingDiscussion.d.ts.map": "e049577f6a080b0ba977445622b045702754e0d1e67b3180e95bd22e8c6369c6"
 }
 
+def verify_discussions():
+    # Never return questions, source files, IDs, private messages or Telegram API responses.
+    result=command('sudo','-n','-u','vernatun-bot','node','--input-type=module',cwd=BOT,timeout=60,input="""
+import dotenv from 'dotenv';
+dotenv.config({path:'../.env'});
+const {env}=await import('./dist/env.js');
+const {createTelegramProxyAgent}=await import('./dist/telegram/proxy.js');
+const {Telegram}=await import('telegraf');
+const {QUESTIONS_ADMIN_CHAT_ID:id}=await import('./dist/modules/preflightPoster/meetingDiscussion.js');
+const agent=createTelegramProxyAgent(env.telegramProxyUrl);
+const api=new Telegram(env.botToken,agent ? {agent} : {});
+try {
+  const me=await api.getMe();
+  const member=await api.getChatMember(id,me.id);
+  const info=await api.getChat(id);
+  if(info.type==='supergroup' && ['administrator','creator'].includes(member.status)) console.log('ADMIN_POST_OK');
+  else if(info.type==='supergroup' && member.status==='member' && info.permissions?.can_send_messages) console.log('ADMIN_POST_OK');
+} catch {}
+process.exit(0);
+""")
+    report('admin destination verified','ADMIN_POST_OK' in result)
+    # Only reparse a previous failed candidate in place, without a model call.
+    try:
+        user=command('systemctl','show','vernatun-announce','--property=User','--value')
+        require(user=='vernatun-announce','unknown service user')
+        summary=command('sudo','-n','-u',user,'node','--input-type=module',cwd=WORKER.parent,timeout=25,input=r"""
+import fs from 'node:fs';
+import {parseDiscussionResponse} from './worker.mjs';
+const root='/var/lib/vernatun-announce/workspaces';
+const ids=fs.readdirSync(root+'/jobs').filter(x=>/^[a-f0-9-]{36}$/.test(x));
+const jobs=ids.map(id=>({id,file:root+'/jobs/'+id+'/discussion-stage-timings.json'}))
+  .filter(x=>fs.existsSync(x.file)).sort((a,b)=>fs.statSync(b.file).mtimeMs-fs.statSync(a.file).mtimeMs);
+for(const {id,file} of jobs.slice(0,6)){
+  const {timings}=JSON.parse(fs.readFileSync(file));
+  if(timings[0]?.stage!=='candidate'||timings[0]?.status!=='failed')continue;
+  const {topic}=JSON.parse(fs.readFileSync(root+'/completed/'+id+'.json'));
+  const raw=fs.readFileSync(root+'/jobs/'+id+'/discussion-candidate.jsonl','utf8');
+  try{if(parseDiscussionResponse(raw,topic).questions.length===20)console.log('RECOVERED_20');}catch{}
+  break;
+}
+""")
+        report('previous candidate accepted', 'RECOVERED_20' in summary)
+    except Exception: report('previous candidate unavailable')
+
+
 def probe():
     services=['vernatun-bot','vernatun-announce','vernatun-miniapp']
     def status():
@@ -198,7 +243,7 @@ async function preUpgradeRows() {
     const root = "https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/";
     for (const suffix of ["export?format=csv&gid=0&range=A2:E1999","gviz/tq?tqx=out:csv&gid=0&range=A2:E1999&headers=1"]) {
       try {
-        const response = await fetch(root+suffix,{cache:"no-store",signal:AbortSignal.timeout(12000)});
+        const response = await fetch(root+suffix,{headers:{"Cache-Control":"no-cache"},signal:AbortSignal.timeout(12000)});
         if (!response.ok) continue;
         const rows = parseMeetingRows(await response.text());
         if (rows.length) return rows;
@@ -522,6 +567,7 @@ class Delivery:
                 else: self.check(self.s['history'][-1],True)
                 require(not self.tx.exists(),'interrupted transaction, recover in apply')
                 self.rotate(True)
+                if not self.mini and BOT==Path("/opt/vernatun-bot/bot"): verify_discussions()
                 probe()
                 report('preview OK, uploaded 0 bytes of release data, removed none')
                 return
@@ -567,6 +613,9 @@ class Delivery:
                 self.pointers()
                 self.rotate()
                 self.show()
+                if not self.mini and BOT==Path("/opt/vernatun-bot/bot"):
+                    try: verify_discussions()
+                    except Exception: report('supplementary read-only checks unavailable')
                 report('release health OK')
             finally:
                 self.clean_stage()
