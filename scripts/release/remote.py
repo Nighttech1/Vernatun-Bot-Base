@@ -196,12 +196,12 @@ import dotenv from 'dotenv';
 dotenv.config({path:'../.env'});
 process.env.VERNATUN_POSTER_NATIVE='1';
 const {renderAiAnnouncePhoto}=await import('./dist/modules/preflightPoster/renderAiAnnouncePhoto.js');
-const {fetchAnnouncementFromSheet,evaluateSheetAnnouncementTime}=await import('./dist/modules/preflightPoster/fetchAnnouncementSheet.js');
+const {fetchAnnouncementFromSheet,evaluateSheetAnnouncementTime,selectFutureSheetAnnouncement,DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL}=await import('./dist/modules/preflightPoster/fetchAnnouncementSheet.js');
 const {readTopicContext}=await import('./dist/modules/preflightPoster/topicPlanner.js');
 const {env}=await import('./dist/env.js');
 // Before the first upgrade, check the new read-only source against the old
 // selector. After activation exercise the installed implementation itself.
-const {readMeetingRows}=await import('./dist/modules/preflightPoster/registerMeetingQuestions.js');
+const {readMeetingRows,fetchClubMeeting}=await import('./dist/modules/preflightPoster/registerMeetingQuestions.js');
 
 // A manually entered status can block the spill formula, breaking both the
 // selected-event endpoint and signed header validation. Read only A:E of the
@@ -253,7 +253,10 @@ async function preUpgradeRows() {
   }
 }
 
-const res=await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl,{readContext:readMeetingRows ?? preUpgradeRows,maxAttempts:2});
+let res=fetchClubMeeting ? await fetchClubMeeting(env.announceSheetWebAppUrl) : await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl,{readContext:preUpgradeRows,maxAttempts:2});
+if (!fetchClubMeeting && !res.ok && res.reason==='network_error' && env.announceSheetWebAppUrl===DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL) {
+  try { res=selectFutureSheetAnnouncement(await preUpgradeRows(),new Date()); } catch {}
+}
 if(!res.ok && res.reason!=='not_found') { console.log('AGENDA_'+res.reason); process.exit(0); }
 const e=res.event;
 if(e && evaluateSheetAnnouncementTime(e,new Date())!=='future') throw Error('old agenda');

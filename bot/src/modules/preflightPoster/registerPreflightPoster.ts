@@ -1,4 +1,4 @@
-import { readMeetingRows } from "./registerMeetingQuestions.js";
+import { fetchClubMeeting } from "./registerMeetingQuestions.js";
 import { Markup, type Context, type Telegraf } from "telegraf";
 import { Input } from "telegraf";
 import type { PrismaClient } from "@prisma/client";
@@ -29,7 +29,6 @@ import { escapeHtml } from "../../telegram/format.js";
 import { pickMod1BackgroundForAnnounce } from "../vocabRenderer/backgroundsCsv.js";
 import { chunkTelegramText, planPhotoWithText } from "../shared/telegramLongCaption.js";
 import {
-  fetchAnnouncementFromSheet,
   formatSheetEventPreviewPlain,
 } from "./fetchAnnouncementSheet.js";
 
@@ -110,7 +109,7 @@ export async function triggerAnnounceFromGoogleSheet(
 ): Promise<void> {
   clearAwaitingAnnouncePromptReplace(uid);
   await replyFn("📊 Загружаю данные из Google Таблицы…");
-  const fetched = await fetchAnnouncementFromSheet(env.announceSheetWebAppUrl, { readContext: readMeetingRows });
+  const fetched = await fetchClubMeeting(env.announceSheetWebAppUrl);
   if (!fetched.ok) {
     if (fetched.reason === "missing_fields" || fetched.reason === "stale_event") {
       await replyFn(fetched.detail ?? "В активной встрече не заполнены обязательные поля. Заполните их в Google Таблице; анонс не создан.");

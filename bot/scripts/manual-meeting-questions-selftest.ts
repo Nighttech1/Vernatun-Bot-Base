@@ -1,5 +1,5 @@
-import { parseMeetingRows } from "../src/modules/preflightPoster/registerMeetingQuestions.js";
-import { selectFutureSheetAnnouncement } from "../src/modules/preflightPoster/fetchAnnouncementSheet.js";
+import { parseMeetingRows, fetchClubMeeting } from "../src/modules/preflightPoster/registerMeetingQuestions.js";
+import { selectFutureSheetAnnouncement, DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL as url } from "../src/modules/preflightPoster/fetchAnnouncementSheet.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -150,3 +150,9 @@ assert.throws(()=>parseMeetingRows(csv.replace('Время','Объект')));
 assert.throws(()=>parseMeetingRows(csv.slice(0,-1)));
 assert.throws(()=>parseMeetingRows(csv.replace('22.12.26','32.12.26')));
 console.log("OK direct sheet fallback skips stale meeting and preserves notes");
+
+const fromRows=async()=>[{...rows[0],date:"2099-12-22"}];
+assert.ok((await fetchClubMeeting(url,2,async()=>({ok:false,reason:"network_error"}),fromRows)).ok);
+assert.ok(!(await fetchClubMeeting(url,2,async()=>({ok:false,reason:"access_denied"}),fromRows)).ok);
+assert.ok(!(await fetchClubMeeting("other",2,async()=>({ok:false,reason:"network_error"}),fromRows)).ok);
+console.log("OK same-source network fallback, access denial and custom sources unchanged");

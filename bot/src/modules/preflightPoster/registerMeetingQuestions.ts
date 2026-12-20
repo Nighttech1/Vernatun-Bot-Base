@@ -7,7 +7,7 @@ import { resolveBotCreatorTelegramUserId } from "../../admin/cartelAuth.js";
 import { CB_MEETING_QUESTIONS } from "../../help/familyMenu.js";
 import { DATA_DIR } from "../shared/paths.js";
 import { readTopicContext } from "./topicPlanner.js";
-import { evaluateSheetAnnouncementTime, DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL, fetchAnnouncementFromSheet, type FetchAnnouncementSheetResult } from "./fetchAnnouncementSheet.js";
+import { evaluateSheetAnnouncementTime, selectFutureSheetAnnouncement, DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL, fetchAnnouncementFromSheet, type FetchAnnouncementSheetResult } from "./fetchAnnouncementSheet.js";
 import { formatMeetingDiscussion, formatPrivateDiscussionDraft, generateMeetingDiscussion } from "./meetingDiscussion.js";
 import type { SubscriptionPhotoOptions } from "./subscriptionPhoto.js";
 
@@ -23,7 +23,7 @@ export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: 
   const running = new Map<number, Promise<void>>();
   const seen = new Set<string>();
   const directory = path.resolve(options.stateDir ?? path.join(DATA_DIR, "manual-meeting-questions"));
-  const fetchMeeting = options.fetchMeeting ?? (() => fetchAnnouncementFromSheet(env.announceSheetWebAppUrl || DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL, { readContext: readMeetingRows }));
+  const fetchMeeting = options.fetchMeeting ?? (() => fetchClubMeeting(env.announceSheetWebAppUrl || DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL));
   const generate = options.generate ?? generateMeetingDiscussion;
 
   const start = async (ctx: Context) => {
@@ -186,4 +186,15 @@ export async function readMeetingRows() {
     }
     throw Error("agenda unavailable");
   }
+}
+
+// A network failure says nothing about whether the meeting has started.
+// Only the canonical agenda has an alternate source. Never override access denial.
+export async function fetchClubMeeting(url: string, attempts = 2,
+    reader: typeof fetchAnnouncementFromSheet = fetchAnnouncementFromSheet,
+    rows: typeof readMeetingRows = readMeetingRows): Promise<FetchAnnouncementSheetResult> {
+  const result = await reader(url, { maxAttempts: attempts, readContext: rows });
+  if (result.ok || result.reason !== "network_error" || url !== DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL) return result;
+  try { return selectFutureSheetAnnouncement(await rows(),new Date()); }
+  catch { return result; }
 }
