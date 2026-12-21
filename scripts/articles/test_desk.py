@@ -108,7 +108,7 @@ class MagazineTests(unittest.TestCase):
         if task==produce.EDITOR:
             self.assertEqual(len(images),2)
             return dict(self.flags,remarks=[]),'editor'
-        if task==produce.POLISH: self.assertEqual(len(images),2)
+        if task==produce.POLISH: self.assertTrue(2<=len(images)<=6)
         return self.draft,'writer' if task==produce.WRITER else 'polish'
     def test_loop(self):
         for rev in (1,2):
@@ -202,3 +202,62 @@ class MagazineTests(unittest.TestCase):
         self.draft['blocks']+=[dict(type='p',text='мы '*260)]*2
         with self.assertRaises(produce.StageError): produce.generate(self.meta,requested(self.d),self.work)
         self.assertIn('Сократи',read(self.work/'edit.json')['remarks'][0])
+    def test_resume_after_old_research_hold(self):
+        atomic(self.work/'progress.json',dict(attempts=3,reason='research_hold',retry=10**12))
+        atomic(self.work/'edit.json',dict(next=2,remarks=['discard failure'],context=desk.focus_signature(self.meta,self.focus)))
+        atomic(self.work/'copy-1.json',dict(draft=self.draft,context=desk.focus_signature(self.meta,self.focus),thread='old'))
+        produce.collect_images(self.draft,self.meta,self.work,1,1)
+        self.assertEqual(produce.schedule(self.d,self.work,1),(0,0))
+        with patch.object(produce,'web_photos',side_effect=AssertionError):
+            produce.generate(self.meta,requested(self.d),self.work)
+        self.assertEqual(self.steps,[produce.POLISH,produce.EDITOR])
+        self.assertTrue(read(self.work/'ready.json')['reviewedByEditor'])
+    def test_repair_one_section(self):
+        def run(task,data,images=()):
+            if task==produce.EDITOR and produce.REPAIR not in self.steps:
+                self.steps.append(task)
+                return dict(self.flags,vocabulary=False,remarks=['Замени одно слово']),'review-1'
+            if task==produce.REPAIR:
+                self.steps.append(task)
+                self.assertEqual(data['fields'],['words'])
+                return dict(words=self.words,title='INVALID',blocks=[]),'repair-1'
+            return self.ai(task,data,images)
+        with patch.object(produce,'run',run):
+            produce.generate(self.meta,requested(self.d),self.work)
+        self.assertEqual(self.steps,[produce.WRITER,produce.POLISH,produce.EDITOR,produce.REPAIR,produce.EDITOR])
+        self.assertEqual(read(self.work/'ready.json')['title'],self.draft['title'])
+    def test_photo_retry_preserves_text(self):
+        def run(task,data,images=()):
+            if task==produce.POLISH and task not in self.steps:
+                self.steps.append(task)
+                return dict(hold=True,queries=['friends','Yerevan']),'old'
+            return self.ai(task,data,images)
+        with patch.object(produce,'run',run):
+            produce.generate(self.meta,requested(self.d),self.work)
+        self.assertEqual(self.steps.count(produce.WRITER),1)
+        self.assertEqual(self.steps.count(produce.POLISH),2)
+    def test_status_and_bounded_retries(self):
+        atomic(self.work/'state.json',dict(stage='paused',at=459,cycle=1,reason='photos',remarks='private'))
+        desk.sync_status(self.d,self.root)
+        status=read(self.d/'article-status.json')
+        self.assertEqual(status['stage'],'paused')
+        self.assertNotIn('private',str(status))
+        atomic(self.work/'progress.json',dict(attempts=3,cycle=1,engine=produce.ENGINE))
+        self.assertIsNone(produce.schedule(self.d,self.work,1))
+        atomic(self.d/'article-retry-1-0.json',dict(id=self.d.name,cycle=0,revision=1))
+        self.assertIsNone(produce.schedule(self.d,self.work,1))
+        atomic(self.d/'article-retry-1-1.json',dict(id=self.d.name,cycle=1,revision=1))
+        self.assertEqual(produce.schedule(self.d,self.work,1),(0,2))
+    def test_restart_changes_context(self):
+        self.flags['facts']=False
+        with self.assertRaises(produce.StageError): produce.generate(self.meta,requested(self.d),self.work)
+        self.focus='Другое направление'
+        self.flags['facts']=True
+        produce.generate(self.meta,requested(self.d),self.work)
+        self.assertEqual(self.steps.count(produce.WRITER),2)
+        self.assertEqual(read(self.work/'ready.json')['briefVersion'],desk.focus_signature(self.meta,self.focus))
+    def test_changed_note_blocks_handoff(self):
+        with patch.object(produce,'live_focus',side_effect=[self.focus,'Новая тема']):
+            with self.assertRaisesRegex(produce.StageError,'agenda_changed'):
+                produce.generate(self.meta,requested(self.d),self.work)
+        self.assertFalse((self.work/'ready.json').exists())

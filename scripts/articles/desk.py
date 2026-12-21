@@ -316,12 +316,29 @@ def ensure_group(d,root=ROOT):
             if st.st_mode&0o777!=mode: os.fchmod(fd,mode)
         finally: os.close(fd)
 
+# Only the importer can read the private workspace and write to the bot spool.
+# The public status never contains model messages, owner comments or draft text.
+STAGES={'writing','photos','polishing','checking','repair','retry','paused','ready','agenda'}
+CAUSES={'sources','photos','language','review','agenda','service','timeout','format'}
+def sync_status(d,jobs=JOBS):
+    job=requested(d)
+    if not job: return
+    rev=job[0]
+    work=jobs/f'{d.name}-{rev}'
+    if work.is_symlink() or not work.is_dir(): return
+    state=read(work/'state.json')
+    if state.get('stage') not in STAGES: return
+    out=dict(revision=rev,stage=state['stage'],reason=state.get('reason') if state.get('reason') in CAUSES else '',
+             cycle=int(state.get('cycle',0)),at=int(state['at']),attempt=int(state.get('attempt',1)))
+    if read(d/'article-status.json')!=out: atomic(d/'article-status.json',out)
+
 def collect():
     for d in dirs():
         try:
             if upcoming(read(d/'meta.json')):
                 ensure_group(d)
                 import_ready(d)
+                sync_status(d)
             a=read(d/'article.json')
             if not a: continue
             rev=a['revision']

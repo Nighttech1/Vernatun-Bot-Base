@@ -249,7 +249,8 @@ if desk.upcoming(m):
                 if st and st.get('stage') in ('writing','photos','polishing','checking','repair','retry','paused','ready','agenda'):
                     report('EDITORIAL live stage',st['stage'])
                 p=status_file(job/'progress.json')
-                if p: report('EDITORIAL retry seconds',max(0,int(p.get('retry',0)-now)))
+                report('EDITORIAL recovered material',bool(status_file(job/'resume.json').get('draft')))
+                if p and st.get('stage') in ['retry','paused']: report('EDITORIAL retry seconds',max(0,int(p.get('retry',0)-now)))
             except Exception: report('EDITORIAL timings unavailable')
             checks=sorted(job.glob('review-*.json'),key=lambda p:p.stat().st_mtime)
             if checks and not checks[-1].is_symlink():
@@ -263,7 +264,7 @@ if desk.upcoming(m):
                 report('EDITORIAL generated images',sum('ИИ' in json.loads(f.read_bytes()).get('rights','') for f in job.glob('photo-*.json') if not f.is_symlink()))
                 report('EDITORIAL checks',*[k for k in ['focusUsed','noFoodDrift','meeting','images','questions','copy','armenian','facts','layout','translations','captions','vocabulary'] if last.get(k) is True])
             progress=job/'progress.json'
-            if progress.is_file() and not progress.is_symlink():
+            if progress.is_file() and not progress.is_symlink() and (not (job/'state.json').exists() or progress.stat().st_mtime >= (job/'state.json').stat().st_mtime-1):
                 reason=json.loads(progress.read_bytes()).get('reason','')
                 if re.fullmatch('[a-zA-Z_0-9]{1,40}',reason) and not (job/'collected.json').exists(): report('EDITORIAL hold',reason,int(json.loads(progress.read_bytes()).get('attempts',0)))
             report('EDITORIAL progress',[(name,len(list(job.glob(name+'*.json')))) for name in ['copy-','photo-','review-','ready','progress']])

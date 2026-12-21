@@ -141,6 +141,54 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
     const created=await once(requestFile(m.id),{id:m.id,format,mode:manual?"manual":"auto",due:m.due,at:Date.now()});
     return created?"started":"queued";
   }
+  const stages:Record<string,string>={
+    agenda:"Сверяю тему и примечание в расписании.",
+    writing:"Проверяю источники и пишу текст.",
+    photos:"Текст готов. Ищу фотографии и картины.",
+    polishing:"Выбираю иллюстрации и проверяю подписи.",
+    checking:"Сверяю факты, пять слов и семь пар вопросов.",
+    repair:"Вношу правки редактора в отдельные части статьи.",
+    ready:"Проверка пройдена. Подготавливаю превью.",
+  };
+  const reasons:Record<string,string>={
+    photos:"Не удалось подобрать две подходящие иллюстрации.",
+    language:"Нужна дополнительная проверка слов или переводов.",
+    sources:"Пока не удалось подтвердить факты по источникам.",
+    review:"Остались замечания редактора.",
+    agenda:"Проверка расписания не завершилась или примечание изменилось.",
+    timeout:"Превышено время ответа редактора.",
+    service:"Сервис подготовки временно недоступен.",
+    format:"Черновик не прошёл проверку формата.",
+  };
+  async function progress(m:Meeting) {
+    const dir=path.join(root,m.id);
+    const s=await read(path.join(dir,"article-status.json"));
+    if (!s || typeof s.revision!=="number" || !Number.isSafeInteger(s.revision) ||
+        typeof s.cycle!=="number" || !Number.isSafeInteger(s.cycle) || typeof s.stage!=="string") return;
+    const current=await read(path.join(dir,"article.json"));
+    const rev=s.revision,cycle=s.cycle;
+    if (rev!==Number(current?.revision??0)+1 || cycle<0) return;
+    const vote=current && await read(path.join(dir,"decision-"+current.revision+".json"));
+    if (vote?.action==="approve" || (current?.format===format && vote?.action!=="changes")) return;
+    const retryFile=path.join(dir,"article-retry-"+rev+"-"+cycle+".json");
+    const paused=s.stage==="paused",retry=s.stage==="retry";
+    if (paused && await read(retryFile)) return {text:"Повторная попытка в очереди."};
+    const text=paused||retry ?
+      (reasons[String(s.reason)]??"Проверка не завершена.")+(paused?
+        " Подготовка приостановлена. Кнопка «Статья сейчас» возобновит работу.":
+        " Повторю автоматически при следующем запуске службы.") :
+      stages[s.stage]??"Подготовка продолжается.";
+    return {text, restart:paused?{retryFile,record:{id:m.id,revision:rev,cycle,at:Date.now()}}:undefined,
+      notice:paused||retry ? path.join(dir,"article-notice-"+rev+"-"+cycle+"-"+s.stage+".json") : undefined};
+  }
+  async function reportDelay(m:Meeting) {
+    if (!owner) return;
+    const p=await progress(m);
+    if (!p?.notice || await read(p.notice)) return;
+    const markup=p.restart?{text:"📝 Статья сейчас",callback_data:"art:now"}:{text:"Статус статьи",callback_data:"art:menu"};
+    await telegram.sendMessage(owner,`«${m.title}». ${p.text}`,{reply_markup:{inline_keyboard:[[markup]]}});
+    await once(p.notice,{at:Date.now()});
+  }
   async function manualArticle(ctx:Context) {
     if (!privateOwner(ctx)) {
       if (ctx.callbackQuery) await ctx.answerCbQuery("Только для владельца в личке.").catch(()=>{});
@@ -152,9 +200,18 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       if (!m) {await ctx.reply("Пока нет опубликованного анонса предстоящей встречи.");return;}
       const status=await enqueue(m,true);
       if (status==="ready") {await preview(await load(m.id),true);return;}
+      if (status==="queued") {
+        const p=await progress(m);
+        if (p?.restart) {
+          const claimed=await once(p.restart.retryFile,p.restart.record);
+          await ctx.reply(claimed?"Возобновляю подготовку статьи. Статус доступен в /articles.":"Повторная попытка уже в очереди.");
+          return;
+        }
+        if (p) {await ctx.reply(p.text);return;}
+      }
       await ctx.reply(status==="approved"?"Статья уже одобрена. Повторного выпуска не будет.":
         status==="mismatch"?"Анонс и расписание пока не совпадают. Задание не создано.":
-        status==="started"?`Готовлю статью «${m.title}». Превью придёт сюда на согласование.`:
+        status==="started"?`Готовлю статью «${m.title}». Превью придёт сюда на согласование. Этапы подготовки доступны в /articles.`:
         `Статья «${m.title}» уже в работе. Повторного запуска не будет.`);
     } catch {await ctx.reply("Не удалось проверить анонс или запустить статью. Статус доступен в /articles.");}
   }
@@ -211,6 +268,7 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
         if (await enqueue(m,false)==="mismatch") return;
         retryAfter.delete(m.id);
       }
+      if (known) await reportDelay(m).catch(()=>console.warn("[articles] status unavailable"));
       const v=await loadVersion(root,m.id);
       if (!isReview(v)) return;
       const d=await read(named(v,"decision"));
@@ -246,8 +304,12 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       const m=identity(await next());
       if (!m) {await ctx.reply("Пока нет опубликованного анонса предстоящей встречи.");return;}
       const scheduled=new Date(m.due).toLocaleString("ru-RU",{timeZone:"Europe/Moscow",dateStyle:"short",timeStyle:"short"});
-      const status=await read(requestFile(m.id)) ? "Задание уже создано." :
-        m.due>=m.start ? "До встречи меньше суток. Доступен ручной запуск." : "Автозапуск "+scheduled+" МСК.";
+      const state=await progress(m);
+      const currentDraft=await read(path.join(root,m.id,"article.json"));
+      const vote=currentDraft && await read(path.join(root,m.id,"decision-"+currentDraft.revision+".json"));
+      if (vote?.action==="approve") {await ctx.reply("Статья уже одобрена.");return;}
+      const status=state?.text ?? (await read(requestFile(m.id)) || vote?.action==="changes" ? "Задание в очереди." :
+        m.due>=m.start ? "До встречи меньше суток. Доступен ручной запуск." : "Автозапуск "+scheduled+" МСК.");
       await ctx.reply(`«${m.title}». ${status}`,{reply_markup:{inline_keyboard:[[{text:"📝 Статья сейчас",callback_data:"art:now"}]]}});
       return;
     }

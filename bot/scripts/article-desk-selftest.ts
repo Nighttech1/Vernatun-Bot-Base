@@ -13,12 +13,13 @@ assert.ok(JSON.stringify(cartelQuickInlineKeyboard({meetingQuestions:true})).inc
 assert.ok(!JSON.stringify(cartelQuickInlineKeyboard({})).includes('"Статьи"'));
 const root=await fs.mkdtemp(path.join(tmpdir(),"article-desk-"));
 const id="V-209912-ART-222000", dir=path.join(root,id), owner=501;
+const notices:any[]=[];
 const sent:any[]=[], replies:any[]=[], actions:any[]=[];
 let receive:any, voiceCount=0;
 const bot={
   telegram:{
     callApi:async(method:string,payload:any)=>{assert.equal(method,"sendRichMessage");sent.push(payload);return {message_id:sent.length};},
-    sendMessage:async()=>({message_id:700}),
+    sendMessage:async(...args:any[])=>{notices.push(args);return {message_id:700};},
   },
   command:()=>{},action:(key:any,fn:any)=>actions.push([key,fn]),
   on:(_:any,fn:any)=>{receive=fn;},
@@ -73,6 +74,23 @@ try{
   meeting.approvedAt=dueApproval;
   await desk.poll();
   assert.deepEqual(await read("article-request.json"),request);
+  const status={revision:1,stage:"checking",cycle:0,reason:"language"};
+  await write("article-status.json",status);
+  await nowHandler({...context(),callbackQuery:{}});
+  assert.match(replies.at(-1).text,/семь пар вопросов/);
+  await write("article-status.json",{...status,stage:"retry"});
+  await desk.poll(); await init().poll();
+  assert.equal(notices.length,1);
+  assert.equal(notices[0][0],owner);
+  assert.match(notices[0][1],/Повторю автоматически/);
+  await write("article-status.json",{...status,stage:"paused"});
+  await desk.poll(); await desk.poll();
+  assert.equal(notices.length,2);
+  await nowHandler({...context(992),callbackQuery:{}});
+  await assert.rejects(read("article-retry-1-0.json"));
+  await Promise.all([nowHandler({...context(),callbackQuery:{}}),nowHandler({...context(),callbackQuery:{}})]);
+  assert.equal((await read("article-retry-1-0.json")).revision,1);
+  assert.equal(replies.filter(x=>x.text.startsWith("Возобновляю")).length,1);
   const meta=await read("meta.json");
   assert.equal(meta.focus,"PRIVATE");
   assert.ok(!JSON.stringify(meta).includes("PAYMENT"));
