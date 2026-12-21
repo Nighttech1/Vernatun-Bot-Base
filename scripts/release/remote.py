@@ -121,6 +121,18 @@ EXTRA={
     "dist/modules/preflightPoster/meetingDiscussion.d.ts.map": "e049577f6a080b0ba977445622b045702754e0d1e67b3180e95bd22e8c6369c6"
 }
 
+def inspect_editorial():
+    base=Path('/opt/vernatun-editorial/current')
+    spool=Path('/var/lib/vernatun-articles')
+    report('EDITORIAL',base.is_symlink(),base.resolve().parent==base.parent,spool.is_dir(),oct(spool.stat().st_mode&0o7777) if spool.is_dir() else '-')
+    for job,file in [('import','desk.py'),('author','produce.py')]:
+        unit='vernatun-article-'+job
+        report('EDITORIAL',job,subprocess.run(['systemctl','is-active','--quiet',unit+'.timer']).returncode,str(base/file) in subprocess.check_output(['systemctl','show',unit+'.service','-p','ExecStart','--value'],text=True))
+        report('BASEPIN','editorial/'+file,digest(base/file) if (base/file).is_file() else '-')
+    for m in ['content/articleDesk','content/articleRich','modules/vocabRenderer/registerVocabRenderer','modules/broadcaster/lastMeetingAnnounce']:
+        for key in ['src/'+m+'.ts']+['dist/'+m+'.'+e for e in ['js','js.map','d.ts','d.ts.map']]:
+            report('BASEPIN',key,digest(BOT/key) if (BOT/key).is_file() else '-')
+
 def verify_discussions():
     # Never return questions, source files, IDs, private messages or Telegram API responses.
     result=command('sudo','-n','-u','vernatun-bot','node','--input-type=module',cwd=BOT,timeout=155,input="""
@@ -158,6 +170,9 @@ try {
     if(active.ok){
       const note=await readQuestionFocus(active.event.topic,active.event.date,active.event.time);
       console.log(note?'FOCUS_PRESENT':'FOCUS_EMPTY');
+      const {loadNextPublishedAnnounce}=await import('./dist/modules/broadcaster/lastMeetingAnnounce.js');
+      const a=await loadNextPublishedAnnounce();
+      if(a) console.log('ANNOUNCEMENT_FOUND',a.topicTitle===active.event.topic?'MATCH':'OTHER',new Date(a.meetingStart+10800000).toISOString().slice(0,16));
     }
   }else{
     const raw=await fetch('https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/export?format=csv&gid=0&range=A2:G999',{signal:AbortSignal.timeout(12000)});
@@ -177,6 +192,8 @@ process.exit(0);
 """)
     for line in result.splitlines():
         if re.fullmatch(r'PACKET (?:meeting-discussions|manual-meeting-questions) [a-z_]{1,25} [a-z0-9-]{1,25} [a-z_]{1,35} (?:reviewed|unverified) [0-9] [0-9]{1,6}',line): report(line)
+    for item in result.splitlines():
+        if re.fullmatch(r'ANNOUNCEMENT_FOUND (MATCH|OTHER) [0-9T:-]+',item): report(item)
     report('GUIDANCE','voice_ready' if 'VOICE_READY' in result else 'voice_unavailable',next((k for k in ('FOCUS_PRESENT','FOCUS_EMPTY','FOCUS_HEADER') if k in result),'sheet_unavailable'))
     report('admin destination verified','ADMIN_POST_OK' in result)
     # Only reparse a previous failed candidate in place, without a model call.
@@ -640,7 +657,7 @@ class Delivery:
                 else: self.check(self.s['history'][-1],True)
                 require(not self.tx.exists(),'interrupted transaction, recover in apply')
                 self.rotate(True)
-                if not self.mini and BOT==Path("/opt/vernatun-bot/bot"): verify_discussions()
+                if not self.mini and BOT==Path("/opt/vernatun-bot/bot"): inspect_editorial(); verify_discussions()
                 probe()
                 report('preview OK, uploaded 0 bytes of release data, removed none')
                 return
