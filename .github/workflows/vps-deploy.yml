@@ -40,7 +40,7 @@ jobs:
           for suite in announce-answer-review announce-simple-questions manual-questions-timeout-regression discussion-armenian-review; do
             node "scripts/$suite-selftest.mjs"
           done
-          for suite in club-ideas creator-organizer manual-meeting-questions manual-questions-stage-regression discussion-question-prefix announce-discussion; do
+          for suite in club-ideas creator-organizer manual-meeting-questions manual-questions-stage-regression discussion-question-prefix announce-discussion publication-admin-questions; do
             ./node_modules/.bin/tsx "scripts/$suite-selftest.ts"
           done
           npx --no-install playwright install chromium --only-shell
