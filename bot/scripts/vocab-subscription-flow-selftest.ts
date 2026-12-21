@@ -41,6 +41,13 @@ assert.ok(flow.cancel(1,cancelId)); const photoCount=photos.length; release!(); 
 await flow.start(1); const fourth=previewId(); assert.equal(flow.cancel(1,fourth),true); assert.equal(await flow.approve(1,fourth),false);
 const noSource=createSubscriptionVocabFlow(bot,env,{...deps,load:async()=>null}); const count=generated; await noSource.start(1); assert.equal(generated,count);
 
+let hash="reviewed-article";
+const gated=createSubscriptionVocabFlow(bot,env,{...deps,load:async()=>({...source,hash})});
+await gated.start(1);
+const previous=previewId();hash="different-article";
+assert.equal(await gated.approve(1,previous),false);
+assert.equal(published,1);
+
 // Exercise real publication routing with an in-memory Telegram transport.
 const deliveries: unknown[][] = [];
 const transport = {
@@ -73,4 +80,3 @@ try {
   controller.abort();const cancelResult=await cancelPending;assert.equal(cancelResult.ok,false);assert.ok((await fs.readdir(path.join(dir,"queue"))).some(f=>f.endsWith(".cancel")));
 }finally{await fs.rm(dir,{recursive:true,force:true});}
 console.log("PASS vocabulary flow: single private preview, published source, stale/duplicate approval, invalidation, repeat tap, cancellation, no-source, IPC roundtrip and cancellation marker");
-

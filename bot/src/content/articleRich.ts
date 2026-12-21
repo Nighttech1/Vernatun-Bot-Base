@@ -75,8 +75,10 @@ export async function renderArticle({article: a, dir}: Version) {
   }
   if (!hasInterior) throw Error("An image between paragraphs is required");
   if (a.sources.length) {
+    const ending=lines.at(-8)==="<h2>7 вопросов для обсуждения</h2>" ? lines.splice(-8) : [];
     lines.push("<hr/><h3>Источники</h3>");
     for (const src of a.sources) lines.push(`<p><a href="${https(src.url)}">${esc(src.title)}</a></p>`);
+    lines.push(...ending);
   }
   const html = lines.join("\n");
   if (html.length > 32768) throw Error("Article exceeds Telegram limits");

@@ -101,8 +101,8 @@ def wait_ready(idle=False):
     raise RuntimeError('worker not ready or still processing jobs')
 
 # New files join the inventory only if their exact live baseline matches.
-OLD_BOT='cde29e887118223a0a54a21e5796f924840b125b'
-BASELINE='86514d322950ee4a95f51e912d1f0a118d679d43'
+OLD_BOT='012cd74bdc954775ce50cf6673fce3a30075d61b'
+BASELINE='5d6c0c66b6c960a68fe69e452e8d3349c776b59f'
 EXTRA={
     "src/organizer/creatorConversation.ts": "cbf7f6bb14aa84927885afbd9834e59ea41e0c1028a1bdfc80d7861153a0af4c",
     "dist/organizer/creatorConversation.js": "d6991c2b5f74e37a73059eed26711d8eab8c9ac8c63f4e85af5e19fa72b57b96",
@@ -121,17 +121,42 @@ EXTRA={
     "dist/modules/preflightPoster/meetingDiscussion.d.ts.map": "e049577f6a080b0ba977445622b045702754e0d1e67b3180e95bd22e8c6369c6"
 }
 
+EXTRA.update({
+    "editorial/desk.py": "5f69477ad090cbc037aefb99be2fcf15c8b635006fa72239e145a619eb2142b4",
+    "editorial/produce.py": "f11c18bcd4ec19262f7cf647bc8f1648d1a8b76018174e4e31984c6b9c7a7e2b",
+    "src/content/articleDesk.ts": "02fa2c0d0e55ab791d4f2a68a3c520fb19da3cc682798badc8e772b121499f45",
+    "dist/content/articleDesk.js": "e607c553975aaa2329d2b3a97db3244bb828e696a9f79465f52d59f1817e021f",
+    "dist/content/articleDesk.js.map": "2bcb10749b256ac79f61e39fed90182be3ad86ba810b90f58cdd767642329af5",
+    "dist/content/articleDesk.d.ts": "e6eda1c153beb8ca06eb7bf03e0b70ea7e77894663a36ba4d46fa538b1b6a349",
+    "dist/content/articleDesk.d.ts.map": "28d57cc68e995aefdad2cb05d237535153558f94f465325c69b3fd718ee19765",
+    "src/content/articleRich.ts": "382da926dfaaba8b20a34f07d5737aef97ba57b4d7e4557e11374600830c9054",
+    "dist/content/articleRich.js": "786a5f4692d9a69e91d1762a2aac76268b01ec12ba6eaaae41dc0ddbe787a968",
+    "dist/content/articleRich.js.map": "aa813312588590ed2a027080f7b110e73b4f297b5dde4e8dd9be29ff4dc0ce9f",
+    "dist/content/articleRich.d.ts": "2c94a0bb01ed627a8bc5e41a0f9d26c9b0f14e145092b7eb9db13daf3575d803",
+    "dist/content/articleRich.d.ts.map": "ffa1b5cf337c65cbe6c11ef2d2f3cfa3561856f45026e3a8fb8bc86bc9043c87",
+    "src/modules/vocabRenderer/registerVocabRenderer.ts": "7fb0811b49c64dc02d5798280da8538760352b2e10ec96b3b409149b68e7d635",
+    "dist/modules/vocabRenderer/registerVocabRenderer.js": "6487d2d985c6a27f4faea114dfb0945cef09c93512ba2c6fc293528cb37613ad",
+    "dist/modules/vocabRenderer/registerVocabRenderer.js.map": "f84ea23efe8e2a3b8384c2d695f10efae9831c936caac5f51a2affa26fb02c76",
+    "dist/modules/vocabRenderer/registerVocabRenderer.d.ts": "59010e72f894682570a9707d597a51ea623e8de588c818cd6ff8a4c3d5ea6011",
+    "dist/modules/vocabRenderer/registerVocabRenderer.d.ts.map": "b57498c484ec8a536198a5807bb5743c5625b8b3cd4830de19f74df6e48eeb46"
+})
+EDITORIAL=Path('/opt/vernatun-editorial/current')
+TIMERS=['vernatun-article-import.timer','vernatun-article-author.timer']
 def inspect_editorial():
-    base=Path('/opt/vernatun-editorial/current')
-    spool=Path('/var/lib/vernatun-articles')
-    report('EDITORIAL',base.is_symlink(),base.resolve().parent==base.parent,spool.is_dir(),oct(spool.stat().st_mode&0o7777) if spool.is_dir() else '-')
-    for job,file in [('import','desk.py'),('author','produce.py')]:
-        unit='vernatun-article-'+job
-        report('EDITORIAL',job,subprocess.run(['systemctl','is-active','--quiet',unit+'.timer']).returncode,str(base/file) in subprocess.check_output(['systemctl','show',unit+'.service','-p','ExecStart','--value'],text=True))
-        report('BASEPIN','editorial/'+file,digest(base/file) if (base/file).is_file() else '-')
-    for m in ['content/articleDesk','content/articleRich','modules/vocabRenderer/registerVocabRenderer','modules/broadcaster/lastMeetingAnnounce']:
-        for key in ['src/'+m+'.ts']+['dist/'+m+'.'+e for e in ['js','js.map','d.ts','d.ts.map']]:
-            report('BASEPIN',key,digest(BOT/key) if (BOT/key).is_file() else '-')
+    for unit in TIMERS: command('systemctl','is-active','--quiet',unit)
+    root=Path('/var/lib/vernatun-articles')
+    require(root.is_dir() and root.resolve()==root and root.stat().st_mode&stat.S_ISGID,'article spool')
+    report('EDITORIAL timers ready')
+    for entry in sorted(root.glob('V-??????-ART-??????'),reverse=True)[:2]:
+        if entry.is_symlink() or not entry.is_dir(): continue
+        meta=entry/'meta.json'
+        if not meta.is_file() or meta.is_symlink(): continue
+        report('EDITORIAL job', 'readable' if subprocess.run(['sudo','-n','-u','vernatun-announce','-g','vernatun-articles','test','-r',str(meta)]).returncode==0 else 'check permissions',
+            'brief present' if json.loads(meta.read_bytes()).get('focus') else 'title only',
+            'draft ready' if (entry/'article.json').exists() else 'pending')
+        job=Path('/var/lib/vernatun-article-jobs')/(entry.name+'-1')
+        if job.is_dir() and not job.is_symlink():
+            report('EDITORIAL progress',[(name,len(list(job.glob(name+'*.json')))) for name in ['copy-','photo-','review-','ready','progress']])
 
 def verify_discussions():
     # Never return questions, source files, IDs, private messages or Telegram API responses.
@@ -381,6 +406,12 @@ class Delivery:
 
         if not self.mini:
             self.targets.update({key: BOT/key for key in EXTRA})
+            if BOT==Path('/opt/vernatun-bot/bot'):
+                base=EDITORIAL.resolve(strict=True)
+                require(EDITORIAL.is_symlink() and base.parent==EDITORIAL.parent and base.stat().st_uid==0 and
+                        not base.stat().st_mode&0o022,'untrusted editorial path')
+                for file in ['desk.py','produce.py']:
+                    self.targets['editorial/'+file]=base/file
         for p in [self.base,self.root,self.releases,self.bin,self.pending,self.state,self.tx]:
             require(p.resolve()==p,'unexpected path alias')
         self.s=json.loads(self.state.read_text()) if self.state.exists() else {'history':[],'objects':{}}
@@ -423,7 +454,7 @@ class Delivery:
         require(index(directory)==self.s['objects'][rev],'changed release contents')
         if live:
             for key,p in self.targets.items():
-                if not self.mini and rev==OLD_BOT and key in EXTRA:
+                if not self.mini and rev==OLD_BOT and key in EXTRA and not (directory/key).exists():
                     require(digest(p)==EXTRA[key],'unreviewed module '+key)
                 else:
                     require(digest(p)==digest(directory/key),'live drift '+key)
@@ -506,17 +537,12 @@ class Delivery:
             command('systemctl','start','vernatun-bot')
             raise RuntimeError('queue changed during switch')
         if not self.mini: command('systemctl','stop','vernatun-announce',timeout=210)
-        for key,p in self.targets.items():
-            src=source/key
-            info=p.stat()
-            temp=p.with_name('.'+p.name+'.vernatun-new')
-            require(not temp.is_symlink(),'unsafe install target')
-            with temp.open('wb') as out,src.open('rb') as data:
-                shutil.copyfileobj(data,out)
-                os.fchmod(out.fileno(),stat.S_IMODE(info.st_mode))
-                os.fchown(out.fileno(),info.st_uid,info.st_gid)
-                os.fsync(out.fileno())
-            os.replace(temp,p)
+        editorial=not self.mini and BOT==Path('/opt/vernatun-bot/bot')
+        try:
+            if editorial: command('systemctl','stop',*TIMERS)
+            self.copy_modules(source)
+        finally:
+            if editorial: command('systemctl','start',*TIMERS)
         if self.mini:
             link(APP/'current',self.app(rev))
             command('systemctl','restart','vernatun-miniapp')
@@ -528,6 +554,19 @@ class Delivery:
         command('systemctl','start','vernatun-bot')
         time.sleep(10)
         self.check(rev,True)
+
+    def copy_modules(self,source):
+        for key,p in self.targets.items():
+            src=source/key
+            info=p.stat()
+            temp=p.with_name('.'+p.name+'.vernatun-new')
+            require(not temp.is_symlink(),'unsafe install target')
+            with temp.open('wb') as out,src.open('rb') as data:
+                shutil.copyfileobj(data,out)
+                os.fchmod(out.fileno(),stat.S_IMODE(info.st_mode))
+                os.fchown(out.fileno(),info.st_uid,info.st_gid)
+                os.fsync(out.fileno())
+            os.replace(temp,p)
 
     def recover(self):
         if not self.tx.exists(): return
@@ -549,6 +588,7 @@ class Delivery:
         try:
             self.install(rev)
             probe()
+            if not self.mini and BOT==Path('/opt/vernatun-bot/bot'): inspect_editorial()
             self.s['history'].append(rev)
             self.s['history']=self.s['history'][-32:]
             self.save()
@@ -704,7 +744,7 @@ class Delivery:
                 self.rotate()
                 self.show()
                 if not self.mini and BOT==Path("/opt/vernatun-bot/bot"):
-                    try: verify_discussions()
+                    try: verify_discussions(); inspect_editorial()
                     except Exception: report('supplementary read-only checks unavailable')
                 report('release health OK')
             finally:

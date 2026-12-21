@@ -7,7 +7,8 @@ if [[ $1 == miniapp ]]; then
   modules=(modules/calendar/service)
 else
   install -m644 bot/scripts/announce-subscription-worker.mjs "$stage/worker.mjs"
-  modules=(modules/preflightPoster/registerPreflightPoster modules/preflightPoster/meetingDiscussion modules/preflightPoster/registerMeetingQuestions organizer/creatorConversation)
+  modules=(modules/preflightPoster/registerPreflightPoster modules/preflightPoster/meetingDiscussion modules/preflightPoster/registerMeetingQuestions organizer/creatorConversation content/articleDesk content/articleRich modules/vocabRenderer/registerVocabRenderer)
+  install -Dm644 -t "$stage/editorial" scripts/articles/{desk,produce}.py
 fi
 for module in "${modules[@]}"; do
   for file in "src/$module.ts" "dist/$module".{js,js.map,d.ts,d.ts.map}; do

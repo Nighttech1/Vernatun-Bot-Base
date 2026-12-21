@@ -56,3 +56,33 @@ class DeskTests(unittest.TestCase):
             with self.assertRaises(produce.StageError): produce.generate(self.meta,(1,{},''),Path(tmp))
             self.assertFalse((Path(tmp)/'ready.json').exists())
             self.assertEqual(read(Path(tmp)/'edit.json')['next'],2)
+
+class MeetingArticleTests(unittest.TestCase):
+    def test_next_only(self):
+        self.assertFalse(desk.upcoming(next(topics(sample(),datetime.date(2026,12,14)))))
+        self.assertFalse(desk.upcoming(dict(id='V-202012-ART-222000',kind='meeting',title='Test',publishedAt='past',start=1608656400000)))
+
+    def test_meeting(self):
+        meta=dict(id='V-209912-ART-222000',kind='meeting',title='Пока мы вместе',focus='среди своих',tag=desk.TAGS[0],
+                  start=int(datetime.datetime(2099,12,22,17,tzinfo=datetime.timezone.utc).timestamp()*1000),publishedAt='2026-12-21T11:00:00Z')
+        self.assertTrue(desk.upcoming(meta))
+        draft,_=fake('',{})
+        draft.update(questions=[f'Как поступил бы участник {i}?' for i in range(7)],sources=[dict(url='https://example.org/a'),dict(url='https://example.org/b')])
+        for qs in [draft['questions'][:-1],draft['questions']*2,draft['questions'][:1]*7,['А что? Зачем?']*7]:
+            with self.assertRaises(ValueError): produce.meeting_copy(dict(draft,questions=qs))
+        def ai(task,data,images=()):
+            self.assertEqual(data['topic']['focus'],'среди своих')
+            if images: return dict(facts=True,layout=True,images=True,copy=True,meeting=True,armenian=True,questions=True,remarks=[]),'second'
+            return draft,'first'
+        with tempfile.TemporaryDirectory() as tmp,patch.object(produce,'run',ai),patch.object(produce,'image',lambda b,s:(b'\xff\xd8\xff'+bytes([len(s)])*10000,'CC0')):
+            root=Path(tmp)
+            d=root/meta['id'];d.mkdir();atomic(d/'meta.json',meta)
+            work=root/(d.name+'-1');work.mkdir()
+            produce.generate(meta,requested(d),work)
+            import_ready(d,root)
+            a=read(d/'article.json')
+            self.assertEqual(a['blocks'][-8]['text'],desk.HEADING)
+            self.assertTrue(a['blocks'][-1]['text'].startswith('7. '))
+            self.assertNotIn('focus',a)
+            a['blocks'].pop()
+            with self.assertRaises(ValueError): desk.validate(a,meta,1)

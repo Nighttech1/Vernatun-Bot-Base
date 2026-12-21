@@ -5,14 +5,14 @@ import path from "node:path";
 import sharp from "sharp";
 import type {Telegraf} from "telegraf";
 import type {EnvShape} from "../src/env.js";
-import {registerArticleDesk} from "../src/content/articleDesk.js";
+import {registerArticleDesk, onVocabularyReady, vocabularySource} from "../src/content/articleDesk.js";
 import {digest, loadVersion, renderArticle} from "../src/content/articleRich.js";
 import {cartelQuickInlineKeyboard} from "../src/help/familyMenu.js";
 
 assert.ok(JSON.stringify(cartelQuickInlineKeyboard({meetingQuestions:true})).includes('"Статьи"'));
 assert.ok(!JSON.stringify(cartelQuickInlineKeyboard({})).includes('"Статьи"'));
 const root=await fs.mkdtemp(path.join(tmpdir(),"article-desk-"));
-const id="V-202612-ART-1401", dir=path.join(root,id), owner=501;
+const id="V-209912-ART-222000", dir=path.join(root,id), owner=501;
 const sent:any[]=[], replies:any[]=[], actions:any[]=[];
 let receive:any, voiceCount=0;
 const bot={
@@ -23,9 +23,15 @@ const bot={
   command:()=>{},action:(key:any,fn:any)=>actions.push([key,fn]),
   on:(_:any,fn:any)=>{receive=fn;},
 } as unknown as Telegraf;
-const options={root,channel:"@mosarmclub",transcribe:async()=>{voiceCount++;return "Добавить пример";}};
+const meeting={meetingStart:Date.parse("2099-12-22T20:00:00+03:00"),publishedAt:new Date().toISOString(),topicTitle:"Пока мы вместе"};
+let announced=false, starts=0;
+const next=async()=>announced?meeting:null;
+const row={date:"22.12.99",time:"20:00",place:"Клуб",topic:meeting.topicTitle,note:"PAYMENT"};
+const lookup=async()=>({ok:true as const,event:row,brief:""});
+const options={root,next,lookup,focus:async()=>"PRIVATE",channel:"@mosarmclub",transcribe:async()=>{voiceCount++;return "Добавить пример";}};
 const init=()=>registerArticleDesk(bot,{botCreatorTelegramUserId:owner} as EnvShape,{openaiApiKey:"",polzaApiKey:""},options);
 const desk=init();
+onVocabularyReady(bot,async()=>{starts++});
 const context=(user=owner)=>({
   chat:{type:"private",id:user},from:{id:user},answerCbQuery:async()=>{},editMessageReplyMarkup:async()=>{},
   reply:async(text:string,extra?:any)=>{replies.push({text,extra});return {message_id:100+replies.length};},
@@ -38,11 +44,24 @@ const buttons=(n:number)=>sent[n].reply_markup.inline_keyboard[0].map((b:any)=>b
 const write=async(name:string,obj:any)=>fs.writeFile(path.join(dir,name),JSON.stringify(obj));
 const read=async(name:string)=>JSON.parse(await fs.readFile(path.join(dir,name),"utf8"));
 try{
+  await desk.poll();
+  await assert.rejects(read("meta.json"));
+  announced=true;
+  row.time="19:00";
+  await init().poll();
+  await assert.rejects(read("meta.json"));
+  row.time="20:00";
+  await desk.poll();
+  const meta=await read("meta.json");
+  assert.equal(meta.focus,"PRIVATE");
+  assert.ok(!JSON.stringify(meta).includes("PAYMENT"));
+  assert.equal(await vocabularySource(root,next),null);
   await fs.mkdir(path.join(dir,"media"),{recursive:true});
   const jpeg=await sharp({create:{width:120,height:90,channels:3,background:"red"}}).jpeg().toBuffer();
   await fs.writeFile(path.join(dir,"media","image.jpg"),jpeg);
   const article={id,title:"Поздравления <на армянском>",revision:1,tag:"Язык",status:"review",slug:"armenian-greetings",description:"Декабрь",reviewedByEditor:false,blocks:[
-    {type:"p",text:"Начало"},{type:"image",url:"media/image.jpg",file:"media/image.jpg",sha256:digest(jpeg),alt:"Тост",rights:"Редакция"},{type:"p",text:"Финал"}],
+    {type:"p",text:"Начало"},{type:"image",url:"media/image.jpg",file:"media/image.jpg",sha256:digest(jpeg),alt:"Тост",rights:"Редакция"},{type:"p",text:"Финал"},{type:"h2",text:"7 вопросов для обсуждения"},
+    ...Array.from({length:7},(_,i)=>({type:"p",text:(i+1)+". Вопрос "+(i+1)+"?"}))],
     sources:[{title:"Клуб",url:"https://vernatunspeakclub.com/"}]};
   await write("article.json",article);
   await desk.poll();assert.equal(sent.length,0);
@@ -53,6 +72,7 @@ try{
   const rich=JSON.parse(sent[0].rich_message);
   assert.match(rich.html,/Начало[\s\S]*<img src="tg:\/\/photo\?id=pic1"[\s\S]*Финал/);
   assert.ok(rich.html.includes("&lt;на армянском&gt;"));
+  assert.ok(rich.html.indexOf("Источники")<rich.html.indexOf("7 вопросов") && rich.html.endsWith("7. Вопрос 7?</p>"));
   assert.equal(rich.media[0].media.media,"attach://pic1");
   assert.ok(Buffer.isBuffer(sent[0].pic1.source));
   const [ok,changes]=buttons(0);
@@ -78,10 +98,16 @@ try{
   assert.equal(decision.action,"approve");
   const url="https://vernatunspeakclub.com/articles/"+article.slug;
   await write("site-3.json",{hash:"wrong",url});await desk.poll();assert.equal(sent.length,4);
-  await write("site-3.json",{hash:decision.hash,url});await desk.poll();
+  assert.equal(starts,0);
+  await write("site-3.json",{id,revision:3,hash:decision.hash,url});await desk.poll();
   assert.equal(sent[4].chat_id,"@mosarmclub");assert.equal(sent[4].reply_markup,undefined);
   assert.equal((await read("telegram-3.json")).url,"https://t.me/mosarmclub/5");
   await init().poll();assert.equal(sent.length,5);
+  assert.equal(starts,1);
+  const source=await vocabularySource(root,next);
+  assert.ok(source?.announceText.includes("Вопрос 7?") && !source.announceText.includes("PRIVATE"));
+  meeting.topicTitle="Другая тема";
+  assert.equal(await vocabularySource(root,next),null);
   await fs.writeFile(path.join(dir,"media","image.jpg"),"changed");
   await assert.rejects(renderArticle(await loadVersion(root,id)),/Media changed/);
   console.log("OK dry run · owner-only native interleaved photo, voice, text, stale callbacks, decision + site hash, one channel receipt after restart, changed media blocked. Offline only.");

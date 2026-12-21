@@ -1,5 +1,5 @@
 """One writer per timer invocation. Never writes approval records or contacts Telegram."""
-from desk import (ROOT,JOBS,TAGS,atomic,read,dirs,requested,require,validate,sha,today)
+from desk import (ROOT,JOBS,TAGS,atomic,read,dirs,requested,require,validate,sha,today,upcoming,sources,discussion,HEADING)
 import json,os,subprocess,tempfile,time,re,urllib.parse
 from pathlib import Path
 HOME=Path(os.environ.get('CODEX_HOME','/var/lib/vernatun-announce/codex-home'))
@@ -56,16 +56,46 @@ def image(block,skip):
     # Only this invocation's generated PNG. Never touch other jobs' images.
     return raw,'Иллюстрация Вернатуна, создана с помощью ИИ',path
 
-WRITER="""Ты автор русскоязычного журнала для армянской диаспоры. Проверь обе ссылки поиском, сопоставь с актуальными первоисточниками. Не копируй их текст. 
-Напиши полезную живую статью с конкретными примерами. Сними просроченную привязку, исключи сомнительные факты. Если тема потеряла смысл или не удалось проверить — {"hold":true}.
-Внеси замечания владельца и редактора, сохрани сильные места. Последний абзац — естественный конкретный вопрос о личном опыте для обсуждения.
-Верни {"title":"до 150 знаков","description":"лид 60–240 знаков","slug":"короткая латиница через дефис","blocks":[{"type":"p","text":"..."},{"type":"image","query":"specific Wikimedia Commons search in English","visual":"конкретная сцена для иллюстрации, без надписей","alt":"подпись"},{"type":"h2","text":"..."},{"type":"p","text":"..."}]}.
-Всего 1800–3500 знаков, 12–20 блоков. Только p,h2,image. Ровно две разные фотографии между абзацами после p: одну после вступления, вторую примерно в середине. Несколько коротких разделов. Начни и закончи p. Без Markdown, HTML, URL в тексте, рекламы, канцелярита, ложных цитат и вымышленных личных историй."""
+WRITER="""Напиши по-русски живую журнальную статью для участников армянского разговорного клуба «Вернатун» перед встречей.
+Тема встречи задана в topic.title. Сохрани её смысл в заголовке и каждом разделе. Направление в topic.focus важнее буквальной догадки по названию.
+Это закрытые заметки ведущего. Не цитируй их, не раскрывай личные сведения, внутренние договорённости и сюрпризы вечера. Не передавай заметки поисковику.
+Начни с конкретного эпизода или наблюдения, через которое легко войти в разговор. Раскрой тему на конкретном армянском материале:
+языковой оборот с точным переводом, сцена из жизни диаспоры, культурная практика или произведение. Избегай обобщений обо всех армянах.
+Найди через поиск 2–3 разных надёжных прямых HTTPS-источника, включая первичный. Проверь факты, значения и контекст, не копируй текст.
+При невозможности проверки верни {"hold":true}. Учитывай замечания редактора и владельца, не меняй тему.
+В questions дай ровно семь разных открытых вопросов по тексту для устной беседы на русском, от простых личных наблюдений к более глубоким.
+У каждого один смысл и один знак вопроса в конце. Без нумерации, без викторины, без пересказа заметок. Не вставляй вопросы и источники в blocks.
+Верни {"title":"до 150 знаков","description":"лид 60–240 знаков","slug":"латиница через дефис","sources":[{"url":"https://..."}],
+"blocks":[{"type":"p","text":"..."},{"type":"image","query":"specific Wikimedia Commons search in English","visual":"конкретная сцена без надписей","alt":"подпись"},{"type":"h2","text":"..."},{"type":"p","text":"..."}],"questions":["...?", "...?"]}.
+Основной текст 1800–3500 знаков, 10–20 блоков. Только p,h2,image. Ровно две разные иллюстрации между абзацами после p, после вступления и в середине.
+Начни и закончи p. Без Markdown, HTML, URL в тексте, рекламы, канцелярита, вымышленных личных историй и цитат."""
 EDITOR="""Ты независимый начальник отдела статей. Проверь факты и даты по ссылкам и поиском, ясность, пользу для диаспоры, качество русского и армянского. 
 Посмотри обе приложенные картинки в порядке блоков и сопоставь с абзацами. Оцени цельность мобильной статьи Telegram, уместность иллюстраций внутри, читабельность, отсутствие артефактов, дублей и выдуманных документальных свидетельств. Проверь исполнение замечаний. 
-Верни {"facts":true,"images":true,"layout":true,"copy":true,"remarks":[]} только если всё годится к показу владельцу. Иначе false у соответствующего поля и краткие конкретные замечания в массиве."""
+Сверь с темой и закрытым пояснением встречи. Проверь, что армянский контекст конкретен, существенен и точен, нет стереотипов, утечек заметок или спойлеров.
+Проверь, что финальные семь вопросов связаны со статьёй, подходят участникам и ведут к разным ответам. Не отправляй заметки в поиск.
+Верни {"meeting":true,"armenian":true,"questions":true,"facts":true,"images":true,"layout":true,"copy":true,"remarks":[]} только если всё годится к показу владельцу. Иначе false у соответствующего поля и краткие конкретные замечания в массиве."""
+def meeting_copy(draft):
+    questions=draft['questions']
+    require(isinstance(questions,list) and len(questions)==7)
+    blocks=draft['blocks']
+    require(8<=len(blocks)<=28 and blocks[0]['type']==blocks[-1]['type']=='p')
+    require(sum(b.get('type')=='image' for b in blocks)==2)
+    require(all(b['type'] in ('image','h2','p') and
+                (blocks[i-1]['type']=='p' and b['alt'].strip() and b['query'] and b['visual']
+                 if b['type']=='image' else 2<=len(b['text'].strip())<=1000 and '?' not in b['text']) for i,b in enumerate(blocks)))
+    require(1100<=sum(len(b.get('text','')) for b in blocks)<=6000)
+    require(8<=len(draft['title'])<=180 and 25<=len(draft['description'])<=420 and isinstance(draft['slug'],str))
+    blocks=blocks+[dict(type='h2',text=HEADING)]
+    for i,q in enumerate(questions,1):
+        line=re.sub(r'^\s*\d+[.)]\s*','',q.strip())
+        blocks.append(dict(type='p',text=f'{i}. {line}'))
+    discussion(blocks)
+    return dict(draft,blocks=blocks,sources=sources(draft['sources']))
+
 def generate(meta,job,work):
     rev,previous,comment=job
+    meeting=meta.get('kind')=='meeting'
+    flags=['facts','images','layout','copy']+(['meeting','armenian','questions'] if meeting else [])
     brief=dict(topic=meta,previous=previous,ownerFeedback=comment)
     checkpoint=read(work/'edit.json')
     first=checkpoint.get('next',0)
@@ -76,12 +106,17 @@ def generate(meta,job,work):
         if not cache.exists():
             draft,thread=run(WRITER,brief)
             if draft.get('hold'): raise StageError('research_hold')
+            if meeting:
+                try: draft=meeting_copy(draft)
+                except (KeyError,ValueError,AttributeError,TypeError,IndexError):
+                    brief['editorFeedback']=['Проверь длину текста, 2 иллюстрации, ссылки и 7 разных вопросов. В основном тексте без знаков вопроса.']
+                    continue
             atomic(cache,dict(draft=draft,thread=thread))
         saved=read(cache)
         draft=saved['draft']
         slug=re.sub('[^a-z0-9]+','-',draft['slug'].lower()).strip('-')[:75].rstrip('-') or 'vernatun'
         a=dict(id=meta['id'],title=draft['title'],description=draft['description'],tag=meta['tag'],revision=rev,
-               sources=meta['sources'],slug=previous.get('slug') or slug+'-'+meta['id'].lower(),blocks=[])
+               sources=draft['sources'] if meeting else meta['sources'],slug=previous.get('slug') or slug+'-'+meta['id'].lower(),blocks=[])
         images=[]; used=set()
         require(sum(b.get('type')=='image' for b in draft['blocks'])==2)
         for b in draft['blocks']:
@@ -107,11 +142,11 @@ def generate(meta,job,work):
             src='media/'+entry['file']
             a['blocks'].append(dict(type='image',url=src,file=src,alt=b['alt'],sha256=entry['sha256'],rights=entry['rights']))
         print('EDITING',meta['id'],flush=True)
-        verdict,reviewer=run(EDITOR,dict(article=a,ownerFeedback=comment),images)
+        verdict,reviewer=run(EDITOR,dict(topic=meta,article=a,ownerFeedback=comment),images)
         require(reviewer!=saved['thread'])
         atomic(work/f'review-{attempt}.json',verdict)
-        print('REVIEW_FLAGS',meta['id'],','.join(k for k in ('facts','images','layout','copy') if verdict.get(k) is not True) or 'checked',flush=True)
-        if all(verdict.get(k) is True for k in ['facts','images','layout','copy']) and verdict.get('remarks')==[]:
+        print('REVIEW_FLAGS',meta['id'],','.join(k for k in flags if verdict.get(k) is not True) or 'checked',flush=True)
+        if all(verdict.get(k) is True for k in flags) and verdict.get('remarks')==[]:
             a.update(status='review',reviewedByEditor=True)
             validate(a,meta,rev)
             atomic(work/'ready.json',a)
@@ -142,6 +177,7 @@ def produce():
     tasks=[]
     for d in dirs():
         meta=read(d/'meta.json')
+        if not upcoming(meta): continue
         if not meta or meta['id']!=d.name or meta['tag'] not in TAGS: continue
         release_staging(d)
         job=requested(d)
@@ -158,7 +194,7 @@ def produce():
         print('PASSED',key)
     except Exception as e:
         reason=str(e) if isinstance(e,StageError) else type(e).__name__
-        atomic(work/'progress.json',dict(attempts=count+1,retry=time.time()+1800*(count+1),reason=reason))
+        atomic(work/'progress.json',dict(attempts=count+1,retry=time.time()+300*(count+1),reason=reason))
         print('HOLD',key,reason)
 if __name__=='__main__':
     os.umask(0o027)

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readdir, link, unlink, writeFile, chmod, readFile } from "node:fs/promises";
+import { mkdir, lstat, readdir, link, unlink, writeFile, chmod, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Context, Telegraf } from "telegraf";
 import { resolveBotCreatorTelegramUserId } from "../admin/cartelAuth.js";
@@ -8,7 +8,11 @@ import type { AiEnvKeys } from "../llm/keys.js";
 import { transcribeScheduleVoice } from "../modules/schedule/voice.js";
 import { articleId, loadVersion, renderArticle, sendArticle, type Version } from "./articleRich.js";
 
-type Options = {root?:string; channel?:string; transcribe?:typeof transcribeScheduleVoice};
+import {loadNextPublishedAnnounce} from "../modules/broadcaster/lastMeetingAnnounce.js";
+import {fetchClubMeeting,readQuestionFocus} from "../modules/preflightPoster/registerMeetingQuestions.js";
+import {evaluateSheetAnnouncementTime} from "../modules/preflightPoster/fetchAnnouncementSheet.js";
+
+type Options = {next?:Next; lookup?:typeof fetchClubMeeting; focus?:typeof readQuestionFocus; root?:string; channel?:string; transcribe?:typeof transcribeScheduleVoice};
 type RecordFile = Record<string, unknown>;
 function named(v:Version, kind:string) { return path.join(v.dir, kind+"-"+v.article.revision+".json"); }
 function isReview(v:Version) { return v.article.status === "review" && v.article.reviewedByEditor === true; }
@@ -34,13 +38,77 @@ async function once(file:string, record:RecordFile): Promise<boolean> {
   } finally { await unlink(tmp).catch(()=>{}); }
 }
 
+const spool="/var/lib/vernatun-articles";
+type Publication={meetingStart:number; topicTitle?:string|null; publishedAt:string};
+type Next=()=>Promise<Publication|null>;
+const normalize=(title:string)=>title.normalize("NFC").toLowerCase().trim().replace(/\s+/gu," ");
+function identity(a:Publication|null) {
+  if (!a?.topicTitle || !Number.isFinite(a.meetingStart) || !(a.meetingStart>Date.now()) ||
+      !(Date.parse(a.publishedAt)<=Date.now())) return;
+  const local=new Date(a.meetingStart+10800000).toISOString().slice(0,16).replace(/\D/g,"");
+  return {id:"V-"+local.slice(0,6)+"-ART-"+local.slice(6), title:a.topicTitle, start:a.meetingStart, publishedAt:a.publishedAt};
+}
+type Meeting=NonNullable<ReturnType<typeof identity>>;
+async function pinned(root:string,m:Meeting) {
+  const meta=await read(path.join(root,m.id,"meta.json"));
+  return meta?.kind==="meeting" && meta.id===m.id && meta.start===m.start && meta.title===m.title;
+}
+
+export async function seedMeeting(root:string,m:Meeting,url:string,lookup=fetchClubMeeting,focus=readQuestionFocus) {
+  const dir=path.join(root,m.id);
+  if (await pinned(root,m)) return true;
+  const row=await lookup(url);
+  if (!row.ok) return false;
+  const e=row.event;
+  if (normalize(e.topic)!==normalize(m.title) ||
+      evaluateSheetAnnouncementTime(e,new Date(m.start-1))!=="future" ||
+      evaluateSheetAnnouncementTime(e,new Date(m.start))!=="stale") return false;
+  const note=await focus(e.topic,e.date,e.time);
+  if (m.start<=Date.now()) return false;
+  await mkdir(dir,{recursive:true,mode:0o750});
+  if (!(await lstat(dir)).isDirectory()) throw Error("Invalid meeting directory");
+  await chmod(dir,0o2750);
+  await once(path.join(dir,"meta.json"),{...m,kind:"meeting",tag:"Жизнь диаспоры",focus:note,status:"planned"});
+  return pinned(root,m);
+}
+
+const kickoff=new WeakMap<Telegraf,(owner:number,hash:string)=>Promise<void>>();
+export function onVocabularyReady(bot:Telegraf,fn:(owner:number,hash:string)=>Promise<void>) {kickoff.set(bot,fn);}
+
+export async function vocabularySource(root=spool,next:Next=loadNextPublishedAnnounce) {
+  const m=identity(await next());
+  if (!m || !await pinned(root,m)) return null;
+  const v=await loadVersion(root,m.id).catch(()=>null);
+  if (!v || !isReview(v)) return null;
+  const [decision,site,tg]=await Promise.all(["decision","site","telegram"].map(k=>read(named(v,k))));
+  if (!decision || decision.action!=="approve" || !site || !tg ||
+      ![decision,site,tg].every(r=>r.hash===v.hash && r.id===m.id && r.revision===v.article.revision) ||
+      String(site.url).replace(/\/$/,"")!=="https://vernatunspeakclub.com/articles/"+v.article.slug ||
+      !/^https:\/\/t\.me\/mosarmclub\/\d+$/.test(String(tg.url))) return null;
+  const lines=v.article.blocks.flatMap(b=>b.type==="image"?[]:[b.text]);
+  if (lines.at(-8)!=="7 вопросов для обсуждения") return null;
+  const questions=lines.slice(-7).join("\n");
+  return {topicTitle:m.title, publishedAt:m.publishedAt, hash:v.hash,
+    announceText:["Тема: "+m.title, v.article.title, v.article.description, "Вопросы для обсуждения",questions,
+      lines.slice(0,-8).join("\n")].join("\n").slice(0,8000),
+    claim:()=>once(named(v,"vocabulary"),stamp(v))};
+}
+
 export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, options:Options={}) {
   const owner = resolveBotCreatorTelegramUserId(env);
-  const root = options.root ?? "/var/lib/vernatun-articles";
+  const root = options.root ?? spool;
+  const next=options.next ?? loadNextPublishedAnnounce;
+  const eligible=async(id:string)=>{
+    const m=identity(await next());
+    return !!m && m.id===id && await pinned(root,m);
+  };
   const channel = (options.channel ?? process.env.VERNATUN_ARTICLE_CHANNEL)?.trim();
   const telegram = bot.telegram;
   const privateOwner = (ctx:Context) => !!owner && ctx.chat?.type==="private" && ctx.chat.id===owner && ctx.from?.id===owner && !ctx.from.is_bot;
-  const load = (id:string) => loadVersion(root,id);
+  const load = async(id:string) => {
+    if (!articleId.test(id) || !await eligible(id)) throw Error("Expired meeting");
+    return loadVersion(root,id);
+  };
   const current = async (v:Version) => (await load(v.article.id)).hash===v.hash;
   const busy = new Set<string>();
   async function preview(v:Version, explicit=false) {
@@ -61,7 +129,7 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
         d.id!==v.article.id || d.revision!==v.article.revision || await read(named(v,"telegram"))) return;
     const site = await read(named(v,"site"));
     const expected = "https://vernatunspeakclub.com/articles/"+v.article.slug;
-    if (site?.hash!==v.hash || (site.url!==expected && site.url!==expected+"/")) return;
+    if (site?.id!==v.article.id || site.revision!==v.article.revision || site.hash!==v.hash || (site.url!==expected && site.url!==expected+"/")) return;
     const lock = named(v,"telegram-sending");
     if (await read(lock)) return;
     const content = await renderArticle(v);
@@ -85,21 +153,24 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
     if (active || !owner) return;
     active=true;
     try {
-      const entries = await readdir(root,{withFileTypes:true});
-      let pushed=false;
-      for (const entry of entries) {
-        if (!entry.isDirectory() || !articleId.test(entry.name) || (retryAfter.get(entry.name) ?? 0)>Date.now()) continue;
-        try {
-          const v=await load(entry.name);
-          if (!isReview(v)) continue;
-          const d=await read(named(v,"decision"));
-          if (d) await publish(v,d);
-          else if (!pushed && !await read(named(v,"preview"))) { pushed=true; await preview(v); }
-          retryAfter.delete(entry.name);
-        } catch (err) {
-          const code=(err as {response?:{error_code?:number}}).response?.error_code;
-          console.warn("[articles] review/delivery unavailable",entry.name,code ?? "local");
-          retryAfter.set(entry.name,Date.now()+5*60_000);
+      const m=identity(await next());
+      if (!m || (retryAfter.get(m.id) ?? 0)>Date.now()) return;
+      if (!await pinned(root,m)) {
+        retryAfter.set(m.id,Date.now()+180_000);
+        if (!await seedMeeting(root,m,env.announceSheetWebAppUrl,options.lookup,options.focus)) return;
+        retryAfter.delete(m.id);
+      }
+      const v=await loadVersion(root,m.id);
+      if (!isReview(v)) return;
+      const d=await read(named(v,"decision"));
+      if (!d) await preview(v);
+      else if (d.action==="approve") {
+        await publish(v,d);
+        const start=kickoff.get(bot);
+        if (start && !await read(named(v,"vocabulary"))) {
+          const source=await vocabularySource(root,next);
+          if (source && source.hash===v.hash && await source.claim())
+            void start(owner,v.hash).catch(()=>console.warn("[articles] vocabulary unavailable"));
         }
       }
     } catch (e) { if ((e as NodeJS.ErrnoException).code!=="ENOENT") console.warn("[articles] spool unavailable"); }
@@ -110,9 +181,10 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
     if (ctx.callbackQuery) await ctx.answerCbQuery().catch(()=>{});
     const buttons=[];
     try {
+      const meeting=identity(await next());
       const dirs=await readdir(root,{withFileTypes:true});
       for (const dir of dirs.sort((a,b)=>b.name.localeCompare(a.name))) {
-        if (!dir.isDirectory() || !articleId.test(dir.name)) continue;
+        if (meeting?.id!==dir.name || !dir.isDirectory() || !articleId.test(dir.name)) continue;
         const v=await load(dir.name).catch(()=>null);
         if (!v || !isReview(v) || await read(named(v,"decision"))) continue;
         buttons.push([{text:v.article.title.slice(0,58)+" · v"+v.article.revision,callback_data:"art:view:"+ref(v)}]);

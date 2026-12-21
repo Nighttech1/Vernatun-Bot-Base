@@ -9,7 +9,8 @@ ROOT = Path('/var/lib/vernatun-articles')
 JOBS = Path('/var/lib/vernatun-article-jobs')
 TAGS = ['Жизнь диаспоры','Технологии','Армянский язык','Путешествия по Армении','Культура и традиции','Образование','Афиша','Бытовые лайфхаки']
 ID = re.compile(r'V-(\d{6})-ART-(\d{2})0([1-8])')
-SHEET = 'https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/export?format=csv&gid=1168447911'
+MEETING_ID = re.compile(r'V-(\d{6})-ART-(\d{6})')
+HEADING = '7 вопросов для обсуждения'
 def sha(b): return hashlib.sha256(b).hexdigest()
 def today(): return datetime.now(ZoneInfo('Europe/Moscow')).date()
 def require(cond, msg='invalid'):
@@ -25,7 +26,7 @@ def read(path):
     require(not path.is_symlink() and path.is_file() and path.stat().st_size < 300000)
     return json.loads(path.read_bytes())
 def dirs(root=ROOT):
-    return sorted(d for d in root.iterdir() if ID.fullmatch(d.name) and not d.is_symlink() and d.is_dir())
+    return sorted(d for d in root.iterdir() if (ID.fullmatch(d.name) or MEETING_ID.fullmatch(d.name)) and not d.is_symlink() and d.is_dir())
 def topics(data,now):
     rows=csv.reader(io.StringIO(data))
     head=next(rows)
@@ -59,12 +60,46 @@ def requested(d):
     if vote.get('action')=='changes' and vote.get('id')==d.name and vote.get('revision')==rev and vote.get('hash')==sha((d/'article.json').read_bytes()) and vote.get('comment','').strip():
         return rev+1,a,vote['comment'][:4000]
     return None
+def upcoming(meta):
+    match=MEETING_ID.fullmatch(meta.get('id',''))
+    if not match or meta.get('kind')!='meeting' or not meta.get('title','').strip(): return False
+    start=datetime.strptime(match[1]+match[2],'%Y%m%d%H%M').replace(tzinfo=ZoneInfo('Europe/Moscow')).timestamp()
+    return meta.get('start')==int(start*1000) and time.time()<start and bool(meta.get('publishedAt'))
+
+def sources(raw):
+    require(isinstance(raw,list) and 2<=len(raw)<=3)
+    result=[]
+    for item in raw:
+        url=item['url'].strip()
+        u=urlsplit(url)
+        require(u.scheme=='https' and u.hostname and '.' in u.hostname and not u.username and not u.password
+                and not u.port and len(url)<1200 and not re.search(r'[\s\\<>]',url))
+        require(url not in [x['url'] for x in result])
+        result.append(dict(title=u.hostname,url=url))
+    return result
+
+def discussion(blocks):
+    require(len(blocks)>=16 and blocks[-8]==dict(type='h2',text=HEADING))
+    require(all(b.get('text')!=HEADING for b in blocks[:-8]))
+    seen=set()
+    for i,b in enumerate(blocks[-7:],1):
+        prefix=f'{i}. '
+        line=b['text']
+        require(b['type']=='p' and line.startswith(prefix) and line.endswith('?') and line.count('?')==1
+                and 12<=len(line)<=240 and not re.search(r'[\r\n]',line))
+        key=re.sub(r'[^\w]','',line[len(prefix):].casefold().replace('ё','е'))
+        require(key and key not in seen)
+        seen.add(key)
+
 def validate(a,meta,rev):
     require(a['id']==meta['id'] and a['revision']==rev and a['tag']==meta['tag'])
     require(a['status']=='review' and a['reviewedByEditor'] is True)
     require(re.fullmatch('[a-z0-9]+(?:-[a-z0-9]+)*',a['slug']) and len(a['slug'])<130)
     require(8<=len(a['title'])<=180 and 25<=len(a['description'])<=420)
-    require([s['url'] for s in a['sources']]==[s['url'] for s in meta['sources']])
+    if MEETING_ID.fullmatch(meta['id']):
+        require(meta['kind']=='meeting' and sources(a['sources'])==a['sources'])
+        discussion(a['blocks'])
+    else: require([s['url'] for s in a['sources']]==[s['url'] for s in meta['sources']])
     blocks=a['blocks']
     require(8<=len(blocks)<=40 and blocks[0]['type']=='p' and blocks[-1]['type']=='p')
     photos=[]
@@ -98,21 +133,9 @@ def import_ready(d,jobs=JOBS):
     atomic(d/'article.json',a)
     print('REVIEW_READY',d.name,rev)
 def collect():
-    pulse=ROOT/'.sheet-checked'
-    if not pulse.exists() or time.time()-pulse.stat().st_mtime>900:
-        try:
-            data=subprocess.check_output(['curl','-4fsSL','--proto','=https','--max-time','25','--max-filesize','6000000',SHEET+'&t='+str(int(time.time()//900))])
-            items=list(topics(data.decode('utf-8-sig'),today()))
-            for meta in items:
-                d=ROOT/meta['id']
-                d.mkdir(mode=0o750,exist_ok=True)
-                if not (d/'meta.json').exists(): atomic(d/'meta.json',meta)
-            atomic(pulse,{'imported':len(items)})
-            print('SHEET_OK',len(items))
-        except Exception as e: print('SHEET_FAILED',type(e).__name__)
     for d in dirs():
         try:
-            import_ready(d)
+            if upcoming(read(d/'meta.json')): import_ready(d)
             a=read(d/'article.json')
             if not a: continue
             rev=a['revision']
