@@ -83,7 +83,7 @@ class MagazineTests(unittest.TestCase):
         self.work=self.root/(self.d.name+'-1');self.work.mkdir()
         self.request=dict(format=desk.FORMAT,id=self.d.name,mode='manual')
         atomic(self.d/'article-request.json',self.request)
-        self.words=[dict(hy=a,pron=b,ru=c) for a,b,c in [('ընկեր','ынкер','друг'),('տուն','тун','дом'),('սեր','сер','любовь'),('հուշ','уш','воспоминание'),('ժպիտ','жпит','улыбка')]]
+        self.words=[dict(hy=a,pron=b,ru=c) for a,b,c in [('վստահություն','встахутюн','доверие'),('կապվածություն','капвацутюн','привязанность'),('կիսվել','кисвел','делиться'),('մտերմություն','мтермутюн','близость'),('աջակցել','аджакцел','поддерживать')]]
         self.questions=[dict(hy=f'Ի՞նչ է նշանակում {i}։',ru=f'Что означает {i}?') for i in range(7)]
         self.draft=dict(title='Люди, которых мы помним',description='Что остаётся в памяти после встречи.',slug='memory',
             sources=[dict(url='https://example.org/a'),dict(url='https://example.org/b')],words=self.words,questions=self.questions,
@@ -92,6 +92,7 @@ class MagazineTests(unittest.TestCase):
                     dict(type='image',queries=['friends','street'],number=2,kind='scene',name='',alt='Друзья смеются'),
                     dict(type='h2',text='Память'),dict(type='p',text='Общее воспоминание. '*16)])
         self.flags=dict.fromkeys(produce.CHECKS,True)
+        self.flags['wordLevels']=['B2','B2','B1','B2','B1']
         self.steps=[]
         self.focus='Новое пояснение'
         for mock in [patch.object(produce,'run',self.ai),patch.object(produce,'live_focus',lambda _:self.focus),patch.object(produce,'web_photos',self.images)]:
@@ -122,7 +123,7 @@ class MagazineTests(unittest.TestCase):
             self.assertEqual(a['blocks'][1]['caption'],'Ереван, 1991')
             self.assertEqual(a['blocks'][5]['caption'],'')
             self.assertEqual(a['blocks'][-21]['text'],desk.VOCAB)
-            self.assertEqual(a['blocks'][-20]['text'],'ընկեր [ынкер] — друг')
+            self.assertEqual(a['blocks'][-20]['text'],'վստահություն [встахутюн] — доверие')
             self.assertEqual(a['blocks'][-2]['text'],'7. Ի՞նչ է նշանակում 6։')
             self.assertEqual(a['blocks'][-1]['text'],'Что означает 6?')
             with patch.object(produce,'JOBS',self.root):
@@ -155,6 +156,22 @@ class MagazineTests(unittest.TestCase):
             with self.assertRaises(ValueError): desk.lesson(w,q)
         self.questions[1]['hy']='Только русский?'
         with self.assertRaises(ValueError): desk.lesson(self.words,self.questions)
+    def test_beginner_glosses_only(self):
+        self.questions[0]['hy']='Ո՞վ է քո ընկերը։'
+        desk.lesson(self.words,self.questions)
+        for lemma in ('Ընկեր','տուն','սեր','ժպիտ','հանդիպում'):
+            self.words[2]['hy']=lemma
+            with self.assertRaisesRegex(ValueError,'beginner_word'): desk.lesson(self.words,self.questions)
+        with self.assertRaises(produce.StageError): produce.generate(self.meta,requested(self.d),self.work)
+        self.assertNotIn(produce.POLISH,self.steps)
+        self.assertIn('B1',read(self.work/'edit.json')['remarks'][0])
+    def test_each_word_needs_intermediate_review(self):
+        for invalid in (None,[],['B1']*4,['B2']*6,['B1']*4+['A2'],['C1']+['B2']*4):
+            self.assertFalse(produce.intermediate_levels(dict(wordLevels=invalid)))
+        self.flags['wordLevels'][3]='A2'
+        with self.assertRaises(produce.StageError): produce.generate(self.meta,requested(self.d),self.work)
+        self.assertIn(produce.EDITOR,self.steps)
+        self.assertFalse((self.work/'ready.json').exists())
     def test_no_images_no_ai(self):
         with patch.object(produce,'web_photos',return_value=[]),self.assertRaises(produce.StageError):
             produce.generate(self.meta,requested(self.d),self.work)

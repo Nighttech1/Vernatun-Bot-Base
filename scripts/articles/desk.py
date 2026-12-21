@@ -172,6 +172,9 @@ def sources(raw):
 VOCAB='5 слов к встрече'
 FORMAT='meeting-hy-ru-v1'
 WORD=re.compile(r"([Ա-Ֆա-և]+(?:[-֊][Ա-Ֆա-և]+)*) \[([а-яёА-ЯЁ́ʼ’' -]{1,80})\] — ([А-ЯЁа-яё][^\n]{0,99})")
+# Guard against known beginner examples in the five glosses only. The editor
+# assesses the sense and conversational difficulty of each remaining lemma.
+BEGINNER_WORDS=frozenset("տուն ընկեր սեր ժպիտ հանդիպում հուշ մարդ օր մայր հայր ընտանիք դպրոց ջուր գիրք անուն բարև լավ վատ մեծ փոքր գալ գնալ լինել ունենալ տեսնել սիրել".split())
 def lesson(words,questions):
     require(isinstance(words,list) and len(words)==5 and isinstance(questions,list) and len(questions)==7,'lesson_size')
     tail=[dict(type='h2',text=VOCAB)]
@@ -190,7 +193,9 @@ def check_lesson(blocks):
     for b in blocks[-20:-15]:
         m=WORD.fullmatch(b['text'])
         require(b['type']=='p' and m and re.search('[а-яё]',m[2],re.I) and not re.search('[Ա-և]|[?՞]',m[3]),'word')
-        words.add(m[1].casefold())
+        lemma=unicodedata.normalize('NFKC',m[1]).casefold()
+        require(lemma not in BEGINNER_WORDS,'beginner_word')
+        words.add(lemma)
     require(len(words)==5,'duplicate_word')
     seen=set()
     for i in range(7):
