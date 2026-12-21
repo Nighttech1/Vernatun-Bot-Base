@@ -177,11 +177,45 @@ if hasattr(produce,'web_photos'):
 ''').strip()
         report('EDITORIAL catalog sample',result if result in ('0','1','2') else 'unavailable')
     except Exception: report('EDITORIAL catalog sample unavailable')
+def article_probe():
+    # Only counters and pass/fail flags. Render locally with the installed
+    # formatter, never import the bot entry point or invoke Telegram.
+    mem={k:int(v.split()[0])//1024 for k,v in
+         (line.split(':',1) for line in Path('/proc/meminfo').read_text().splitlines())
+         if k in ('MemAvailable','SwapFree')}
+    report('EDITORIAL resources MiB',mem['MemAvailable'],mem['SwapFree'],'load',round(os.getloadavg()[0],2),
+           'worker idle',fresh(True))
+    try:
+        result=command('sudo','-n','-u','vernatun-bot','node','--input-type=module',cwd=BOT,timeout=35,input=r"""
+import {readdir} from 'node:fs/promises';
+import {articleId, loadVersion, renderArticle} from './dist/content/articleRich.js';
+const root='/var/lib/vernatun-articles';
+const ids=(await readdir(root)).filter(id=>articleId.test(id)).sort().reverse();
+for(const id of ids.slice(0,2)){
+  const v=await loadVersion(root,id).catch(()=>null);
+  if(!v || v.article.status!=='review') continue;
+  const {html}=await renderArticle(v);
+  const photos=v.article.blocks.filter(b=>b.type==='image');
+  const bibliography=html.split('<h3>Источники</h3>')[1]?.split('<h2>')[0]??'';
+  const original=photos.some(b=>b.origin?.source && bibliography.includes(b.origin.source.replaceAll('&','&amp;')));
+  const links=(bibliography.match(/<a href=/g)||[]).length;
+  const captions=(html.match(/<figcaption>/g)||[]).length;
+  const stock=photos.some(b=>/Young_people_in_conversation|Friends_circle|Friends_talk_on_a_blanket|OLD_FRIENDS_EMBRACE_AT_LINN_CREEK/i.test(b.origin?.source??''));
+  console.log([v.article.revision,photos.length,captions,links,Number(original),Number(stock)].join(' '));
+  break;
+}
+""")
+        if re.fullmatch(r'[0-9]{1,9}( [0-9]{1,3}){5}',result):
+            report('EDITORIAL render revision photos captions links photoLinks stock',result)
+        else: report('EDITORIAL no review available')
+    except Exception: report('EDITORIAL read-only render unavailable')
+
 def inspect_editorial():
     for unit in TIMERS: command('systemctl','is-active','--quiet',unit)
     root=Path('/var/lib/vernatun-articles')
     require(root.is_dir() and root.resolve()==root and root.stat().st_mode&stat.S_ISGID,'article spool')
     report('EDITORIAL timers ready')
+    article_probe()
     for service in ['vernatun-article-import','vernatun-article-author']:
         state=command('systemctl','show',service,'-p','Result','-p','ActiveState','--value').splitlines()
         report('EDITORIAL service',service,*[v for v in state if re.fullmatch('[a-z-]{1,24}',v)])
