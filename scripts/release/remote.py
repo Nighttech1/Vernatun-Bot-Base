@@ -172,7 +172,7 @@ def verify_catalogs():
         result=command('sudo','-n','-u','vernatun-announce','-g','vernatun-articles','python3','-B','-',cwd=EDITORIAL,timeout=110,input='''
 import produce
 if hasattr(produce,'web_photos'):
-    items=produce.reserve(dict(title='Дружба'),[])[:2] if hasattr(produce,'reserve') else produce.web_photos(['Yerevan','Armenia'],set(),True)
+    items=produce.reserve(dict(title='Дружба',visualCues='friends conversation'),[])[:2] if hasattr(produce,'reserve') else produce.web_photos(['Yerevan','Armenia'],set(),True)
     print(len(items))
 ''').strip()
         report('EDITORIAL catalog sample',result if result in ('0','1','2') else 'unavailable')
@@ -205,6 +205,20 @@ def inspect_editorial():
             count=len(re.findall(r'[^\W_]+',' '.join(parts)))
             revision=article['revision']
             food=re.compile(r'(?iu)\b(?:ед[ауыеой]|пищ\w*|блюд\w*|кухн\w*|застоль\w*|угоща\w*|долм\w*|толм\w*|лаваш\w*|шашлык\w*|рецепт\w*|кофе\w*|пирог\w*|выпечк\w*|хлеб\w*|суп[ауы]?|сыр[ауы]?|ресторан\w*|кафе|обед\w*|ужин\w*|готовить|чай|чая|чаем|чашк\w*|хоровац\w*|абрикос\w*|гранат\w*)\b')
+            photos=[b for b in blocks if b.get('type')=='image']
+            report('EDITORIAL illustrations',len(photos),'captioned',sum(bool(b.get('caption','').strip()) for b in photos),'matched',sum(bool(b.get('origin',{}).get('fit')) for b in photos),'visual only',article.get('imageOnly') is True)
+            def same_text(a,b):
+                return all(a.get(k)==b.get(k) for k in ('title','description','tag','slug','sources')) and [x for x in a['blocks'] if x['type']!='image']==[x for x in b['blocks'] if x['type']!='image']
+            for r in (revision-1,revision):
+                v=entry/f'decision-{r}.json'
+                older=entry/f'article-{r}.json'
+                if older.exists() and not older.is_symlink():
+                    old=json.loads(older.read_bytes())
+                    digests={b.get('sha256') for b in old['blocks'] if b.get('type')=='image'}
+                    report('EDITORIAL illustrations vs revision',r,'same copy',same_text(old,article),'repeated',sum(b.get('sha256') in digests for b in photos))
+                if v.is_file() and not v.is_symlink():
+                    vote=json.loads(v.read_bytes())
+                    report('EDITORIAL photo feedback',r,vote.get('action')=='changes',bool(re.search('иллюстр|картин|изображ|фот[ок]|сним[ок]|кадр|портрет|визуал|подпис',str(vote.get('comment','')),re.I)))
             report('EDITORIAL revision',revision,'food markers',sum(len(food.findall(x)) for x in parts),'body blocks',sum(bool(food.search(b.get('text',''))) for b in blocks[:-8]),'preview', (entry/f'preview-{revision}.json').is_file())
             report('EDITORIAL reading',count,'words', (count+179)//180,'min','published' if (entry/f'telegram-{revision}.json').is_file() else 'not published', 'decided' if (entry/f'decision-{revision}.json').is_file() else 'undecided')
             report('EDITORIAL review',article.get('reviewedByEditor') is True,'questions',sum(1 for b in blocks[-14:] if b.get('text','').endswith('?')) if article.get('languageChecked') else sum(1 for b in blocks[-7:] if b.get('text','').endswith('?')), 'bilingual',article.get('languageChecked') is True)
@@ -264,8 +278,9 @@ if desk.upcoming(m):
                     comments=str(v.get('remarks',[])).casefold()
                     report('EDITORIAL reasons',*[tag for tag,rex in reasons.items() if re.search(rex,comments)])
                 report('EDITORIAL generated images',sum('ИИ' in json.loads(f.read_bytes()).get('rights','') for f in job.glob('photo-*.json') if not f.is_symlink()))
+                report('EDITORIAL photo fits',sum(x is True for x in (last.get('imageFit') or [])[:4]))
                 report('EDITORIAL word levels',sum(x in ('B1','B2') for x in (last.get('wordLevels') or [])[:5]))
-                report('EDITORIAL checks',*[k for k in ['focusUsed','noFoodDrift','meeting','images','questions','copy','armenian','facts','layout','translations','captions','vocabulary'] if last.get(k) is True])
+                report('EDITORIAL checks',*[k for k in ['feedbackApplied','focusUsed','noFoodDrift','meeting','images','questions','copy','armenian','facts','layout','translations','captions','vocabulary'] if last.get(k) is True])
             progress=job/'progress.json'
             if progress.is_file() and not progress.is_symlink() and (not (job/'state.json').exists() or progress.stat().st_mtime >= (job/'state.json').stat().st_mtime-1):
                 reason=json.loads(progress.read_bytes()).get('reason','')

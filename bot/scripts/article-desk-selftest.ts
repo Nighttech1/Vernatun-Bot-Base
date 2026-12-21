@@ -99,7 +99,7 @@ try{
   const jpeg=await sharp({create:{width:120,height:90,channels:3,background:"red"}}).jpeg().toBuffer();
   await fs.writeFile(path.join(dir,"media","image.jpg"),jpeg);
   const article={id,format:"meeting-hy-ru-v1",languageChecked:false,topicChecked:false,title:"Поздравления <на армянском>",revision:1,tag:"Язык",status:"review",slug:"armenian-greetings",description:"Декабрь",reviewedByEditor:false,blocks:[
-    {type:"p",text:"Начало"},{type:"image",url:"media/image.jpg",file:"media/image.jpg",sha256:digest(jpeg),alt:"Двое смеются",rights:"Wikimedia Commons",caption:"",origin:{source:"https://commons.wikimedia.org/wiki/File:Example.jpg"}},{type:"p",text:"Финал"},{type:"h2",text:"5 слов к встрече"},
+    {type:"p",text:"Начало"},{type:"image",url:"media/image.jpg",file:"media/image.jpg",sha256:digest(jpeg),alt:"Двое смеются",rights:"Wikimedia Commons",caption:"Встреча друзей",origin:{source:"https://commons.wikimedia.org/wiki/File:Example.jpg"}},{type:"p",text:"Финал"},{type:"h2",text:"5 слов к встрече"},
     ...["տուն [тун] — дом","ընկեր [ынкер] — друг","խոսք [хоск] — слово","օր [ор] — день","սեր [сер] — любовь"].map(text=>({type:"p",text})),
     {type:"h2",text:"7 вопросов для обсуждения"},
     ...Array.from({length:7},(_,i)=>[{type:"p",text:(i+1)+". Ո՞վ է "+(i+1)+"։"},{type:"p",text:"Вопрос "+(i+1)+"?"}]).flat()],
@@ -136,7 +136,8 @@ try{
   assert.match(rich.html,/Начало[\s\S]*<img src="tg:\/\/photo\?id=pic1"[\s\S]*Финал/);
   assert.ok(rich.html.includes("&lt;на армянском&gt;"));
   assert.match(rich.html,/Источники[\s\S]*commons.wikimedia.org[\s\S]*5 слов к встрече[\s\S]*7 вопросов[\s\S]*7. Ո՞վ է 7։<\/p>\s*<p>Вопрос 7\?<\/p>$/);
-  assert.doesNotMatch(rich.html,/figcaption|Двое смеются|Wikimedia Commons/);
+  assert.ok(rich.html.includes("<figcaption>Встреча друзей</figcaption>"));
+  assert.doesNotMatch(rich.html,/Двое смеются|Wikimedia Commons/);
   const named=structuredClone(article) as ArticleDraft;
   const picture=named.blocks[1]!;
   assert.ok(picture.type==="image");
@@ -152,9 +153,13 @@ try{
   assert.equal((await read("decision-1.json")).comment,"Добавить пример");
   article.revision++;await write("article.json",article);
   await desk.poll();await click(ok);await assert.rejects(read("decision-2.json"));
-  await click(buttons(1)[1]);
-  await receive({...context(),message:{reply_to_message:{message_id:100+replies.length},text:"Изменить подзаголовок"}});
+  assert.match(buttons(1)[2],/^art:img:/);
+  await click(buttons(1)[2],992);
+  await assert.rejects(read("decision-2.json"));
+  await click(buttons(1)[2]);
+  await receive({...context(),message:{reply_to_message:{message_id:100+replies.length},text:"Покажи момент встречи"}});
   assert.equal((await read("decision-2.json")).action,"changes");
+  assert.equal((await read("decision-2.json")).scope,"images");
   article.revision++;await write("article.json",article);await desk.poll();
   const approve = buttons(2)[0];
   await click(approve.replace("art:ok:", "art:view:"));

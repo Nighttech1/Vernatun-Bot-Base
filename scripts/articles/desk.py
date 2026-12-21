@@ -71,6 +71,23 @@ def word_count(article):
 def shorten(count):
     return f'Сейчас {count} слов. Сократи до 550–630 слов целиком. Сохрани смысл, пять слов и семь пар вопросов.'
 
+IMAGE_ONLY='[illustrations-only] '
+def image_feedback(comment):
+    return comment.startswith(IMAGE_ONLY) or bool(re.search(r'(?iu)иллюстр|картин|изображ|фот[ок]|сним[ок]|кадр|портрет|визуал|подпис[ьи]|афиш|пейзаж|рисунк|рисунок',comment))
+
+def image_only(comment):
+    if comment.startswith(IMAGE_ONLY): return True
+    if not image_feedback(comment): return False
+    # A compliment about the text does not request a rewrite.
+    return not bool(re.search(r'(?iu)(?:исправ|замени|добав|перепиш|сократ|поменя|измени|убери|обнов|поправ|передела)\w*\s+(?:ещ[её]\s+|также\s+|сам\w*\s+)?(?:текст|заголов|названи|абзац|начало|вступлен|лид\b|финал|вопрос|слов[ао]|перевод|формулировк|источник|ссылк)|(?:текст|абзац|вопрос|заголовок)\s+(?:нужно\s+)?(?:исправ|поменя|измени|сократ|перепиш)|(?:ошибк|опечатк)\w*\s+в\s+(?:стать|текст|вопрос|блок)',comment))
+
+def text_payload(a):
+    return [a[k] for k in ('title','description','tag','slug','sources')]+[[b for b in a['blocks'] if b['type']!='image']]
+
+def media_keys(a):
+    return {v for b in a.get('blocks',[]) if b['type']=='image'
+            for v in (b.get('sha256'),b.get('origin',{}).get('source')) if v}
+
 def requested(d):
     a=read(d/'article.json')
     request=read(d/'article-request.json')
@@ -83,13 +100,22 @@ def requested(d):
     vote=read(d/f'decision-{rev}.json')
     if (not vote and MEETING_ID.fullmatch(d.name) and a.get('status')=='review'
         and not any((d/f'{key}-{rev}.json').exists() for key in ('site','telegram','telegram-sending'))):
+        # Honor a pending image-only correction even if the preceding service
+        # delivered a rewritten draft while this release was being installed.
+        if launched and a.get('format')==FORMAT and not a.get('illustrationsChecked') and rev>1:
+            prior=read(d/f'decision-{rev-1}.json')
+            archive=d/f'article-{rev-1}.json'
+            if prior.get('action')=='changes' and prior.get('id')==d.name and prior.get('revision')==rev-1 and image_only(prior.get('comment','')):
+                source=read(archive)
+                if source.get('format')==FORMAT and sha(archive.read_bytes())==prior.get('hash'):
+                    return rev+1,source,IMAGE_ONLY+prior['comment'][:4000]
         if launched and a.get('format')!=FORMAT:
             return rev+1,a,'Сохрани тему и удачные места текста, обнови иллюстрации и языковые блоки.'
         if word_count(a)>MAX_WORDS: return rev+1,a,shorten(word_count(a))
         if launched and a.get('topicChecked') is not True and upcoming(read(d/'meta.json')):
             return rev+1,a,'Напиши заново по текущему пояснению встречи. Раскрой смысл темы через людей и их истории. Не повторяй старый сюжет.'
     if vote.get('action')=='changes' and vote.get('id')==d.name and vote.get('revision')==rev and vote.get('hash')==sha((d/'article.json').read_bytes()) and vote.get('comment','').strip():
-        return rev+1,a,vote['comment'][:4000]
+        return rev+1,a,(IMAGE_ONLY if vote.get('scope')=='images' else '')+vote['comment'][:4000]
     return None
 def upcoming(meta):
     match=MEETING_ID.fullmatch(meta.get('id',''))
@@ -217,20 +243,22 @@ def valid_media(b):
     require(url.scheme=='https' and url.netloc in ('commons.wikimedia.org','www.artic.edu','www.metmuseum.org','www.loc.gov','openverse.org') and not url.username)
     require(info['license'] in ('Public domain','CC0') and not info.get('synthetic'))
     cap=b['caption']
-    require(isinstance(cap,str) and len(cap)<=220 and not re.search(r'[\n\r<>]|https?://',cap))
-    if cap:
-        require(info['kind'] in ('place','portrait','object','art') and info['name'].strip())
-        require(cap==make_caption(info),'caption')
-    else: require(info['kind']=='scene')
+    require(isinstance(cap,str) and 3<=len(cap)<=220 and not re.search(r'[\n\r<>]|https?://|иллюстрация вернатуна|фото вернатуна|с помощью ии',cap,re.I),'caption')
+    require(info['kind'] in ('place','portrait','object','art','scene') and info['name'].strip(),'caption')
+    require(cap==make_caption(info),'caption')
+    require(12<=len(info.get('fit','').strip())<=650,'image_fit')
+    if info['kind']=='portrait':
+        # An identity must be documented by the catalog title, never inferred from a face.
+        evidence=info.get('identity','').strip().casefold()
+        require(len(evidence)>=3 and evidence in info.get('title','').replace('_',' ').casefold()
+            and not re.fullmatch('man|woman|portrait|people|мужчина|женщина|портрет|unknown',evidence),'portrait')
 
 def make_caption(info):
-    if info['kind']=='scene': return ''
     name=info['name'].strip()
     require(name and not re.search(r'(?<!\d)(?:1[0-9]{3}|20\d\d)(?!\d)',name),'invented_year')
     year=info.get('year','')
     require(not year or re.fullmatch(r'[12]\d{3}',year))
     return name+(', '+year if year else '')
-
 
 def discussion(blocks):
     require(len(blocks)>=16 and blocks[-8]==dict(type='h2',text=HEADING))
@@ -270,7 +298,7 @@ def validate(a,meta,rev):
             if a.get('format')==FORMAT: valid_media(b)
             photos.append(b)
         else: require(b['type'] in ('p','h2') and 2<=len(b['text'].strip())<=1000)
-    require(2<=len(photos)<=4 and len({b['file'] for b in photos})==len(photos))
+    require(1<=len(photos)<=4 and len({b['file'] for b in photos})==len(photos))
     require(1100<=sum(len(b.get('text','')) for b in blocks)<=14500)
     return photos
 def import_ready(d,jobs=JOBS):
@@ -282,6 +310,12 @@ def import_ready(d,jobs=JOBS):
     a=read(src/'ready.json')
     if MEETING_ID.fullmatch(d.name): require(a.get('format')==FORMAT)
     images=validate(a,read(d/'meta.json'),rev)
+    if MEETING_ID.fullmatch(d.name):
+        require(a.get('illustrationsChecked') is True)
+        if job[1].get('format')==FORMAT and (image_only(job[2]) or a.get('imageOnly')):
+            require(text_payload(a)==text_payload(job[1]),'copy_changed')
+        if job[1] and image_feedback(job[2]):
+            require(not media_keys(a).intersection(media_keys(job[1])),'photo_repeated')
     (d/'media').mkdir(mode=0o750,exist_ok=True)
     if ROOT in d.parents:
         require(not (d/'media').is_symlink())
@@ -318,7 +352,7 @@ def ensure_group(d,root=ROOT):
 
 # Only the importer can read the private workspace and write to the bot spool.
 # The public status never contains model messages, owner comments or draft text.
-STAGES={'writing','photos','polishing','checking','repair','retry','paused','ready','agenda'}
+STAGES={'planning','writing','photos','polishing','checking','repair','retry','paused','ready','agenda'}
 CAUSES={'sources','photos','language','review','agenda','service','timeout','format'}
 def sync_status(d,jobs=JOBS):
     job=requested(d)

@@ -1,5 +1,5 @@
 """One writer per timer invocation. Never writes approval records or contacts Telegram."""
-from desk import (ROOT,JOBS,TAGS,CAUSES,atomic,read,dirs,requested,require,validate,sha,today,upcoming,sources,lesson,FORMAT,valid_media,make_caption,word_count,MAX_WORDS,shorten,live_focus,culinary_topic,food_drift,focus_signature)
+from desk import (image_only,image_feedback,text_payload,media_keys,WORD,ROOT,JOBS,TAGS,CAUSES,atomic,read,dirs,requested,require,validate,sha,today,upcoming,sources,lesson,FORMAT,valid_media,make_caption,word_count,MAX_WORDS,shorten,live_focus,culinary_topic,food_drift,focus_signature)
 import json,os,subprocess,tempfile,time,re,urllib.parse
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -117,25 +117,33 @@ STYLE="""Ты пишешь на русском для современного �
 Одна лексема в словарной форме на армянском, произношение русскими буквами без скобок, короткий русский перевод. Проверь произношение, ударение, современное значение.
 Затем ровно семь разных открытых вопросов, от лёгкого личного опыта к более глубокому. Сначала естественная восточноармянская формулировка со знаком ՞ над нужной гласной и վերջակետ ։ в конце. Следом точный русский перевод с одним ? в конце. Без нумерации. Не требуй знания фактов и не подсказывай ответ.
 Структура JSON {"title":"8–150 знаков","description":"лид 40–220 знаков","slug":"короткая латиница через дефис","sources":[{"url":"https://..."}],"blocks":[{"type":"p","text":"..."},{"type":"image"},{"type":"h2","text":"..."},{"type":"p","text":"..."}],"words":[{"hy":"...","pron":"...","ru":"..."}],"questions":[{"hy":"...՞...։","ru":"...?"}]}.
-В blocks только основной текст без словаря, источников и вопросов. 9–18 блоков, первый и последний p, ровно два image после p внутри рассказа. Без Markdown и HTML. При невозможности проверки верни {"hold":true,"remarks":["причина"]}."""
+В blocks только основной текст без словаря, источников и вопросов. 9–18 блоков, первый и последний p. По смыслу выбери от одного до четырёх мест image сразу после абзаца p. Одно изображение достаточно, если в статье один сильный визуальный сюжет. Каждое место должно раскрывать отдельную деталь предыдущего абзаца, а не просто ассоциироваться с Арменией. Без Markdown и HTML. При невозможности проверки верни {"hold":true,"remarks":["причина"]}."""
 WRITER=STYLE+"""
-Если какой-то факт нельзя проверить, замени его доступным примером и проверь его. Можно опереться на факты и ссылки previous, перепроверив их. Фотографии будут подобраны позже, их отсутствие не препятствие для написания. В каждом блоке image укажи queries — массив из двух коротких разных общедоступных поисковых фраз на английском по 1–4 слова для поиска реального фото или существующей картины. Первая фраза конкретная, вторая шире. Ищи разные сюжеты. Не запрашивай генерацию и не раскрывай частные данные."""
-POLISH="""Ты фоторедактор «Вернатуна». Сопоставь приложенные изображения по порядку с gallery. Выбери два разных изображения из каталога, которые поддерживают две сцены draft. Допустима ассоциативная иллюстрация по теме, без утверждений, что на ней именно герои или место из текста. Исключи нейросетевые изображения, неуместные сюжеты, коллажи, логотипы и при culinary=false еду, напитки и кафе. Текст, источники, слова и вопросы проверяет другой редактор, не переписывай их.
-Ответ строго {"photos":[{"number":1,"alt":"...","kind":"scene","name":""},{"number":2,"alt":"...","kind":"place","name":"..."}]} в порядке вставки. У каждого фото number (номер от 1 в gallery), alt (для незрячих), kind и name. Если это просто люди, эмоция или проходная уличная сцена, kind=scene и name="" без видимой подписи. Подписывай только точно опознанное по карточке: place (конкретный собор или место), portrait (известный человек), object (опознаваемый объект), art (существующее произведение). В name только проверенное название на русском, для картины можно указать автора и название. Без года, ссылки, описания действия, слова иллюстрация и любых кредитов. Год съёмки или создания подставит система по каталогу. Не приписывай героям фото биографии, эмоции, отношения или национальность. Если нет двух уместных изображений, верни {"hold":true,"queries":["...","...","...","..."]} с четырьмя короткими новыми запросами к каталогам на английском без частной информации."""
+Если какой-то факт нельзя проверить, замени его доступным примером и проверь его. Можно опереться на факты и ссылки previous, перепроверив их. Фотографии будут подобраны позже, их отсутствие не препятствие для написания. В каждом блоке image укажи subject — какое именно действие, конкретное место или объект из соседнего абзаца нужно увидеть в кадре, и queries — массив из двух коротких разных общедоступных поисковых фраз на английском по 1–4 слова для поиска реального фото или существующей картины. Первая фраза конкретная, вторая шире. Ищи разные сюжеты. Не запрашивай генерацию и не раскрывай частные данные."""
+VISUAL_PLAN="""Ты автор, ответственный за иллюстрации к уже написанной статье. Текст зафиксирован. Прочти заголовок, все абзацы, тему, примечание и правку ownerFeedback. Полностью замени отвергнутый визуальный ряд. Не повторяй прошлые сюжеты, на которые жалуется владелец. Не предлагай не связанных с текстом людей или виды Армении ради национального колорита.
+Реши, сколько именно разных моментов стоит показать, от 1 до 4. Для одного сюжета достаточно одного точного кадра. Номера after относятся только к абзацам paragraphs, счёт с единицы, последний абзац оставь финальным. В subject опиши конкретный момент или объект из соседнего абзаца. Дай 2–3 разных коротких поисковых запроса на английском или армянском без частных данных. Если тема про людей, ищи узнаваемое действие и взаимоотношение. Избегай постановочных портретов и неизвестных персон.
+Верни только {"slots":[{"after":1,"subject":"...","queries":["...","..."]}]}."""
+POLISH="""Ты фоторедактор журнала. Прочти статью целиком, примечание и указания ownerFeedback. Изучи каждый приложенный кадр по порядку gallery. Номера slot — порядковые номера мест type=image внутри draft, от 1. Для каждого места оцени, показано ли конкретное действие, предмет, персонаж или ситуация из соседнего абзаца. Уважай замысел автора и замечания владельца. Само по себе совпадение города, страны, настроения или возраста недостаточно. Исключи посторонние портреты, позирование без связи с текстом, коллажи, надписи, сгенерированные картинки, а при culinary=false еду и напитки. Выбирай только сильные совпадения. Если подходит одна работа, верни одну и пропусти остальные места. Не дублируй сюжет.
+У каждой работы обязательна видимая содержательная подпись name по-русски. Для сцены (scene) коротко назови видимое действие и значимую деталь, без штампов и вымышленных историй. Для места (place), предмета (object), произведения (art) или портрета (portrait) укажи подтверждённое название или имя. У картины уместны автор и название. У постановочного портрета обязательно приведи точное имя в name и в identity дословный фрагмент имени из поля title каталога на исходном языке. Не угадывай личность, не принимай фотографа за героя и не маскируй неизвестный портрет под scene. Если имя нельзя проверить, пропусти портрет. Не добавляй в name дату, служебные кредиты и ссылки. Год будет добавлен из метаданных. Не выдавай иллюстрацию за снимок участников клуба. В fit объясни связь детали кадра с конкретным соседним абзацем, только для редактора. В alt дай описание для незрячих.
+Верни JSON {"photos":[{"slot":1,"number":1,"kind":"scene","name":"...","alt":"...","fit":"...","identity":""}]}. number от 1 в gallery. Если нет ни одного уместного кадра, верни {"hold":true,"queries":["...","..."]} с новыми короткими обезличенными запросами по сюжету."""
+VISUAL_RULES="""Проверь каждый приложенный кадр с соответствующей подписью и соседним абзацем по порядку. Количество выбирает автор от 1 до 4, одной содержательной работы достаточно. Каждый кадр должен самостоятельно раскрывать деталь соседнего абзаца. Отклоняй декоративные виды страны и несвязанные портреты. Оцени сам кадр, не доверяй полю fit. Подписи обязательны даже к сценам. Год только из метаданных. Неизвестный человек, позирующий для портрета, не подходит. Имя на портрете подтверждай по каталогу, не по лицу. Не приписывай случайным людям историю из текста. Проверь, выполнены ли замечания ownerFeedback, включая отказ от конкретных сюжетов. При culinary=false исключи гастрономические сюжеты. В imageFit верни массив из одного логического значения на каждую картинку строго по порядку. В remarks укажи только необходимые исправления и новые запросы в queries при браке фото."""
+VISUAL_EDITOR=VISUAL_RULES+"""
+Ты независимый выпускающий редактор замены иллюстраций. Текст уже ранее проверен и заблокирован для изменений, его и словарь заново не редактируй. Проверь только фото, подписи, размещение и выполнение правок к ним. Источники изображений указаны в origin. Верни {"images":true,"captions":true,"layout":true,"feedbackApplied":true,"imageFit":[true],"remarks":[],"queries":[]} с реальными оценками. Если есть брак, заполни соответствующие поля false."""
 REPAIR=STYLE+"""
-Ты редактор точечной правки. Входные данные draft уже содержат статью. Исправь замечания editorFeedback и верни JSON только с ключами из fields. По каждому такому ключу верни целиком исправленное значение, все удачные элементы оставь дословно. При правке blocks сохрани два места иллюстраций с их queries. Если меняешь источники, проверь их в интернете. При отсутствии надёжного подтверждения фрагмента убери его или замени примером из проверенного источника. Исправляй только текст и языковые разделы, подбор кадров независим. Недоступность фотографий не повод отклонять исправление. Уровни в слова не добавляй."""
-EDITOR="""Независимая приёмка статьи журнала «Вернатун». Проверь совпадение с topic.title и направлением topic.focus (пустое допустимо), отсутствие раскрытия заметок. Не передавай заметки поисковику.
-Проверь факты и даты по прямым источникам, уместность и точность армянского контекста. Оцени живой журнальный стиль, отсутствие выдуманных сцен и клише. Проверь основной текст и обе реально приложенные картинки. В remarks перечисли только ошибки, требующие исправления. Стилистические предпочтения не являются ошибкой. Фотография может быть атмосферной иллюстрацией, если текст и подпись не выдают её за документальное свидетельство. Оцени B1–B2 по употреблению в контексте, не требуй сертификат уровня. Исключи нерелевантную кухню, кафе, застолья и напитки при culinary=false. Проверь два разных оригинальных фото или произведения искусства, соответствие названия и года каталогу, отсутствие генерации и признаков подделки. У общих сцен пустая подпись обязательна, alt технический, rights не видны в Telegram.
+Ты редактор точечной правки. Входные данные draft уже содержат статью. Исправь замечания editorFeedback и верни JSON только с ключами из fields. По каждому такому ключу верни целиком исправленное значение, все удачные элементы оставь дословно. При правке blocks сохрани выбранные места иллюстраций с subject и queries. Если меняешь источники, проверь их в интернете. При отсутствии надёжного подтверждения фрагмента убери его или замени примером из проверенного источника. Исправляй только текст и языковые разделы, подбор кадров независим. Недоступность фотографий не повод отклонять исправление. Уровни в слова не добавляй."""
+EDITOR=VISUAL_RULES+"""
+Независимая приёмка статьи журнала «Вернатун». Проверь совпадение с topic.title и направлением topic.focus (пустое допустимо), отсутствие раскрытия заметок. Не передавай заметки поисковику.
+Проверь факты и даты по прямым источникам, уместность и точность армянского контекста. Оцени живой журнальный стиль, отсутствие выдуманных сцен и клише. Проверь основной текст и все приложенные картинки. В remarks перечисли только ошибки, требующие исправления. Стилистические предпочтения не являются ошибкой. Проверь, что каждый кадр связан с конкретным соседним фрагментом текста. Оцени B1–B2 по употреблению в контексте, не требуй сертификат уровня. Исключи нерелевантную кухню, кафе, застолья и напитки при culinary=false. Проверь каждое оригинальное фото или произведение искусства, соответствие названия и года каталогу, отсутствие генерации и признаков подделки. Все изображения подписаны, alt технический, rights не видны в Telegram.
 Особо тщательно сверь пять лексем, произношение кириллицей и перевод, а также каждую из семи пар вопросов. Нужны естественный современный восточноармянский, корректная пунктуация и точный смысловой перевод на русский. Никаких повторов по смыслу. 
 Отдельно оцени каждое из пяти слов по значению в этой теме и пользе в разговоре. Допустим только средний уровень B1 или B2 у каждого слова. Отклоняй базовые слова, их искусственно усложнённые формы, книжные редкости и специальную терминологию. В wordLevels запиши пять оценок от A1 до C2 строго по порядку слов. При отклонении укажи в remarks конкретное слово и предложи замену по теме.
-Верни {"wordLevels":["B1","B2","B1","B2","B1"],"facts":true,"images":true,"captions":true,"layout":true,"copy":true,"meeting":true,"armenian":true,"focusUsed":true,"noFoodDrift":true,"questions":true,"translations":true,"vocabulary":true,"remarks":[]} только если выпуск готов. Иначе укажи false у соответствующего поля и конкретные исправления в remarks."""
+Верни {"feedbackApplied":true,"imageFit":[true],"wordLevels":["B1","B2","B1","B2","B1"],"facts":true,"images":true,"captions":true,"layout":true,"copy":true,"meeting":true,"armenian":true,"focusUsed":true,"noFoodDrift":true,"questions":true,"translations":true,"vocabulary":true,"remarks":[]} только если выпуск готов. Иначе укажи false у соответствующего поля и конкретные исправления в remarks."""
 CHECKS=['facts','images','captions','layout','copy','meeting','armenian','focusUsed','noFoodDrift','questions','translations','vocabulary']
 
 
 def meeting_copy(draft):
     body=draft['blocks']
-    require(8<=len(body)<=20 and body[0]['type']==body[-1]['type']=='p')
-    require(sum(b['type']=='image' for b in body)==2)
+    require(5<=len(body)<=24 and body[0]['type']==body[-1]['type']=='p')
+    require(1<=sum(b['type']=='image' for b in body)<=4)
     for i,b in enumerate(body):
         if b['type']=='image': require(body[i-1]['type']=='p')
         else: require(b['type'] in ('p','h2') and 2<=len(b['text'].strip())<=1000)
@@ -159,51 +167,54 @@ def cached_gallery(work,rev,records):
         gallery.append(item)
     return gallery
 
-# Existing Commons originals with CC0 declarations. These are only candidates
-# for a matching subject when the live catalog cannot supply relevant photos.
+# Candidates indexed by the requested scene. A generic country or meeting title
+# never triggers these. Both visual selection and independent review still apply.
 COMMONS_RESERVE=(
-    ('9/9b/Friends_%28Unsplash%29.jpg','Friends, silhouettes at sunset, Asilah, Morocco','Mohamed Nohassi','2017'),
-    ('c/c5/Small_talk.jpg','Small talk, friends waiting and talking','Suzan Saleh','2023'),
-    ('4/47/Street_bench_in_Yerevan.JPG','Street bench in Yerevan, Armenia','Aschroet','2014'),
-    ('0/00/Republic_Square_2011_Yerevan_Armenia.jpg','Republic Square, Yerevan, Armenia','Antonreinig','2011'),
+    (r'conversation|discussion|talking|разговор|бесед|общени|знаком',
+     '6/6e/Young_people_in_conversation_%28Unsplash%29.jpg','Young people in conversation, Los Angeles','Alexis Brown','2016','CC0'),
+    (r'reunion|embrac|hugging|обнима|объят|встреча старых|воссоедин',
+     '9/9c/OLD_FRIENDS_EMBRACE_AT_LINN_CREEK%27S_SECOND_REUNION._LINN_CREEK_PROSPERED_UNTIL_THE_LATE_1920%27S_WHEN_THE_BAGNELL_DAM..._-_NARA_-_551334.jpg',
+     'Old friends embrace at Linn Creek reunion, US National Archives 551334','DOCUMERICA','1973','Public domain'),
+    (r'friends|sitting together|circle|кругу|друз|дружб|компани',
+     '1/12/Friends_circle.jpg','Friends circle','Darakshanehaluddin','2025','CC0'),
+    (r'conversation|gathering|talking|друз|разговор|бесед|общени',
+     '8/88/Friends_talk_on_a_blanket_on_the_lawn.jpg','Friends talk on a blanket on the lawn','Wake Technical Community College','2026','CC0'),
 )
 def reserve(meta,existing):
-    topic=meta['title']+' '+meta.get('focus','')
-    social=bool(re.search(r'вместе|друж|друг|близк|знаком|общени|отношени|разговор|своих',topic,re.I))
-    if not social and not re.search('ереван|город|улиц|архитектур',topic,re.I): return []
-    items=COMMONS_RESERVE if social else COMMONS_RESERVE[2:]
+    cues=meta.get('visualCues','')
+    items=[row for row in COMMONS_RESERVE if re.search(row[0],cues,re.I)]
+    if not items: return []
     by_source={x['origin']['source'] for x in existing}
     def fetch(item):
-        name,title,author,year=item
+        _,name,title,author,year,license=item
         source='https://commons.wikimedia.org/wiki/File:'+name.split('/')[-1]
         if source in by_source: return None
         try:
             data=download('https://upload.wikimedia.org/wikipedia/commons/'+name)
         except (ValueError,OSError,subprocess.SubprocessError): return None
         if not 5000<len(data)<8500000 or not data.startswith(b'\xff\xd8\xff'): return None
-        return data,dict(source=source,title=title,artist=author,year=year,collection='Wikimedia Commons',license='CC0')
+        return data,dict(source=source,title=title,artist=author,year=year,collection='Wikimedia Commons',license=license)
     with ThreadPoolExecutor(max_workers=2) as pool:
         return [x for x in pool.map(fetch,items) if x]
 
-def collect_images(draft,meta,work,rev,attempt,existing=(),alternatives=()):
+def collect_images(draft,meta,work,rev,attempt,existing=(),alternatives=(),excluded=()):
     gallery=list(existing)
-    used={k for i in gallery for k in (i['sha256'],i['origin']['source'])}
-    slots=[b.get('queries') or ['Yerevan','Armenia'] for b in draft['blocks'] if b['type']=='image']
+    used=set(excluded)|{k for i in gallery for k in (i['sha256'],i['origin']['source'])}
+    scenes=[b for b in draft['blocks'] if b['type']=='image']
+    slots=[b['queries'] for b in scenes]
     for queries in slots:
         require(isinstance(queries,list) and 1<=len(queries)<=3)
-    if alternatives:
-        slots=[alternatives[:3],alternatives[3:6] or slots[1]]
-    # Both slots use bounded downloads. De-duplicate again after the joins,
-    # including when the same record appeared in both catalogs concurrently.
-    backup=reserve(meta,gallery) if alternatives and not any('artist' in r['origin'] and r['origin']['collection']=='Wikimedia Commons' for r in gallery) else []
-    batches=[backup]
-    if len(backup)<2:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            batches+=list(pool.map(lambda q:web_photos(q,used,not culinary_topic(meta)),slots))
+    cues=' '.join([b.get('subject','') for b in scenes]+[q for slot in slots for q in slot])
+    if alternatives: slots=[alternatives[i:i+3] for i in range(0,len(alternatives),3)]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        batches=list(pool.map(lambda q:web_photos(q,used,not culinary_topic(meta)),slots))
+    if alternatives or not any(batches):
+        batches.insert(0,reserve(dict(meta,visualCues=cues),gallery))
     for batch in batches:
-        if len(gallery)>=6: break
+        if len(gallery)>=8: break
         for raw,info in batch:
             digest=sha(raw)
+            if digest in excluded or info['source'] in excluded: continue
             if any(r['sha256']==digest or r['origin']['source']==info['source'] for r in gallery): continue
             name=f'v{rev}-{digest}.'+('png' if raw.startswith(b'\x89PNG') else 'jpg')
             if not (work/name).exists(): atomic(work/name,raw)
@@ -212,7 +223,7 @@ def collect_images(draft,meta,work,rev,attempt,existing=(),alternatives=()):
             record=dict(file=name,sha256=digest,origin=info)
             atomic(work/f'photo-{attempt}-{len(gallery)}.json',record)
             gallery.append(record)
-            if len(gallery)>=6: break
+            if len(gallery)>=8: break
     return gallery
 
 def assemble(meta,rev,draft,gallery,context):
@@ -225,10 +236,9 @@ def assemble(meta,rev,draft,gallery,context):
         n=b['number']
         require(type(n) is int and 1<=n<=len(gallery))
         picked=gallery[n-1]
-        info=dict(picked['origin'],kind=b['kind'],name=b.get('name','').strip())
+        info=dict(picked['origin'],kind=b['kind'],name=b['name'].strip(),fit=b['fit'].strip(),identity=b.get('identity',''))
         caption=make_caption(info)
-        if info['kind']=='scene': info['name']=''
-        else: require(info['title'].strip() and not re.search('иллюстрация вернатуна|с помощью ии',caption,re.I))
+        if info['kind']!='scene': require(info['title'].strip())
         path='media/'+picked['file']
         # The existing site requires a credit. Telegram keeps the source link
         # separate from the optional caption and never displays alt as prose.
@@ -237,7 +247,7 @@ def assemble(meta,rev,draft,gallery,context):
                    rights=rights,caption=caption,origin=info)
         valid_media(block)
         blocks.append(block)
-    require(len({b['file'] for b in blocks if b['type']=='image'})==2)
+    require(len({b['file'] for b in blocks if b['type']=='image'})==sum(b['type']=='image' for b in blocks))
     slug=re.sub('[^a-z0-9]+','-',str(draft.get('slug','')).lower()).strip('-')[:75].rstrip('-') or 'vernatun'
     return dict(id=meta['id'],revision=rev,format=FORMAT,title=clean['title'].strip(),tag=meta['tag'],
         description=clean['description'].strip(),blocks=blocks,sources=clean['sources'],slug=slug+'-'+meta['id'].lower(),
@@ -279,16 +289,66 @@ def changes(draft,patch,fields):
     return result
 
 def choose(draft,selection):
-    require(isinstance(selection,list) and len(selection)==2,'photo_shape')
-    picks=iter(selection)
+    slots=sum(b['type']=='image' for b in draft['blocks'])
+    require(isinstance(selection,list) and 1<=len(selection)<=slots,'photo_shape')
+    picks={}
+    for i,pick in enumerate(selection,1):
+        slot=pick.get('slot',i)
+        require(type(slot) is int and 1<=slot<=slots and slot not in picks,'slot')
+        picks[slot]=pick
     blocks=[]
+    slot=0
     for b in draft['blocks']:
         if b['type']!='image':
             blocks.append(b)
             continue
-        item=next(picks)
-        blocks.append(dict(b,number=item['number'],alt=item['alt'],kind=item['kind'],name=item.get('name','')))
+        slot+=1
+        if slot not in picks: continue
+        item=picks[slot]
+        blocks.append(dict(b,number=item['number'],alt=item['alt'],kind=item['kind'],name=item['name'],
+                           fit=item['fit'],identity=item.get('identity','')))
     return dict(draft,blocks=blocks)
+
+def photo_plan(article,plan):
+    # Rebuild the model's input from reviewed plain text. The planner can only
+    # choose insertion points, never supply prose or translations.
+    body=[b for b in article['blocks'][:-21] if b['type']!='image']
+    count=sum(b['type']=='p' for b in body)
+    slots=plan['slots']
+    require(isinstance(slots,list) and 1<=len(slots)<=4)
+    by_index={}
+    for item in slots:
+        idx=item['after']
+        require(type(idx) is int and 1<=idx<count and idx not in by_index)
+        queries=item['queries']
+        require(isinstance(queries,list) and 1<=len(queries)<=3 and all(isinstance(x,str) and 1<=len(x)<=100 for x in queries))
+        by_index[idx]=dict(type='image',queries=queries,subject=item['subject'],query=' '.join(queries))
+    blocks=[]
+    idx=0
+    for b in body:
+        blocks.append(b)
+        if b['type']=='p':
+            idx+=1
+            if idx in by_index: blocks.append(by_index[idx])
+    words=[]
+    for b in article['blocks'][-20:-15]:
+        hy,pron,ru=WORD.fullmatch(b['text']).groups()
+        words.append(dict(hy=hy,pron=pron,ru=ru))
+    questions=[dict(hy=article['blocks'][-14+i*2]['text'].split('. ',1)[1],
+                    ru=article['blocks'][-13+i*2]['text']) for i in range(7)]
+    return dict(title=article['title'],description=article['description'],slug=article['slug'],sources=article['sources'],
+                blocks=blocks,words=words,questions=questions)
+
+def review_images(verdict,count):
+    fit=verdict.get('imageFit')
+    return (isinstance(fit,list) and len(fit)==count and all(v is True for v in fit)
+            and verdict.get('feedbackApplied') is True)
+
+def queries_from(answer,draft):
+    items=answer.get('queries')
+    if not isinstance(items,list): items=[]
+    qs=[q for q in items if isinstance(q,str) and re.fullmatch(r"[A-Za-zԱ-ևа-яА-ЯёЁ '’-]{2,80}",q)][:6]
+    return qs or [q for b in draft['blocks'] if b['type']=='image' for q in b.get('queries',[])[::-1]][:6]
 
 def generate(meta,job,work,cycle=0,round_no=1):
     rev,previous,comment=job
@@ -302,15 +362,35 @@ def generate(meta,job,work,cycle=0,round_no=1):
         except (OSError,ValueError) as exc: raise StageError('agenda_unavailable') from exc
         meta=dict(meta,focus=note)
         context=focus_signature(meta,note)
-        cache=restore(work,context,rev)
+        # Include revision, feedback, source article and image policy in the cache key.
+        cache_key=sha(json.dumps([ENGINE,context,rev,previous,comment],sort_keys=True,ensure_ascii=False).encode())
+        cache=restore(work,cache_key,rev)
         common=dict(topic=dict(title=meta['title'],focus=note),culinary=culinary_topic(meta),ownerFeedback=comment)
         old=previous if previous.get('briefVersion')==context else {}
+        locked=bool(previous and previous.get('format')==FORMAT and image_only(comment))
+        if locked and not old: raise StageError('agenda_changed')
+        excluded=media_keys(previous) if image_feedback(comment) else set()
+        if excluded:
+            excluded.update(media_keys(read(ROOT/meta['id']/'article.json')))
+            for f in (ROOT/meta['id']).glob('article-*.json'):
+                if re.fullmatch(r'article-\d+[.]json',f.name) and not f.is_symlink():
+                    excluded.update(media_keys(read(f)))
         feedback=state.get('remarks',[]) if state.get('context')==context and state.get('engine')==ENGINE else []
         print('WRITING',meta['id'],rev,attempt,flush=True)
         remarks=[]
         cause='format'
         def save(): atomic(work/'resume.json',cache)
         try:
+            if locked and not cache.get('draft'):
+                require(old.get('reviewedByEditor') and old.get('languageChecked') and old.get('topicChecked'))
+                stage('planning')
+                paragraphs=[b['text'] for b in old['blocks'][:-21] if b['type']=='p']
+                plan,writer=run(VISUAL_PLAN,dict(common,paragraphs=paragraphs,title=old['title'],lead=old['description'],
+                    rejected=[b.get('caption') or b.get('alt') for b in old['blocks'] if b['type']=='image'],editorFeedback=feedback))
+                draft=photo_plan(old,plan)
+                validate_draft(meeting_copy(draft),meta)
+                cache.update(draft=draft,writer=writer,locked=True)
+                save()
             if not cache.get('draft'):
                 stage('writing')
                 draft,writer=run(WRITER,dict(common,previous=old,editorFeedback=feedback))
@@ -328,14 +408,14 @@ def generate(meta,job,work,cycle=0,round_no=1):
                         cause='language'
                         save()
                     raise
-                atomic(work/f'copy-{attempt}.json',dict(draft=draft,thread=writer,context=context))
+                atomic(work/f'copy-{attempt}.json',dict(draft=draft,thread=writer,context=cache_key))
                 cache.update(draft=draft,writer=writer)
                 save()
             writer=cache['writer']
             draft=cache['draft']
             gallery=cache['gallery']
             fields=cache.get('fields') or cache.get('initial')
-            if fields:
+            if fields and not locked:
                 stage('repair')
                 cause='language' if set(fields)<=set(('words','questions')) else 'review'
                 corrections=cache.get('corrections')
@@ -353,16 +433,16 @@ def generate(meta,job,work,cycle=0,round_no=1):
                 cache.update(draft=fixed,fields=[],initial=[],corrections=[],hint='',repair=repair)
                 save()
                 draft=fixed
-            if len(gallery)<2 or cache.get('more'):
+            if not gallery or cache.get('more'):
                 stage('photos')
                 cause='photos'
-                gallery=collect_images(draft,meta,work,rev,attempt,gallery[-2:],cache.get('queries',[]))
+                gallery=collect_images(draft,meta,work,rev,attempt,gallery[-2:],cache.get('queries',[]),excluded)
                 cache.update(gallery=gallery,more=False)
                 save()
-                if len(gallery)<2:
-                    cache['queries']=[q for b in draft['blocks'] if b['type']=='image' for q in b.get('queries',[])[-1:]]+['Yerevan','Armenia']
+                if not gallery:
+                    cache['queries']=queries_from({},draft)
                     save()
-                    remarks=['Нужны дополнительные фотографии.']
+                    remarks=['Нужен другой запрос по конкретной детали абзаца.']
                     raise ValueError('no_licensed_photo')
             if 'selected' not in cache:
                 stage('polishing')
@@ -371,32 +451,46 @@ def generate(meta,job,work,cycle=0,round_no=1):
                 catalog=[dict(item['origin'],number=i+1) for i,item in enumerate(gallery)]
                 reply,polish=run(POLISH,dict(common,draft=draft,gallery=catalog,editorFeedback=feedback),pictures)
                 require(writer!=polish)
-                if reply.get('hold'):
-                    qs=reply.get('queries',[])
-                    if not isinstance(qs,list): qs=[]
-                    qs=[x for x in qs if isinstance(x,str) and re.fullmatch(r"[A-Za-z -]{2,60}",x)]
-                    cache.update(more=True,queries=qs or ['Yerevan street','Armenia','friends walking','Yerevan'])
+                if reply.get('hold') or not reply.get('photos'):
+                    cache.update(more=True,queries=queries_from(reply,draft))
                     save()
-                    remarks=['Подбери уместные кадры из обновлённой галереи.']
+                    remarks=['Отбери хотя бы одну точную иллюстрацию к абзацу. Не подставляй случайные кадры.']
                     raise ValueError('photo_review')
-                selected=reply.get('photos')
-                if selected is None: selected=[b for b in reply.get('blocks',[]) if b.get('type')=='image']
-                chosen=choose(draft,selected)
-                assemble(meta,rev,chosen,gallery,context)
+                selected=reply['photos']
+                try:
+                    chosen=choose(draft,selected)
+                    assemble(meta,rev,chosen,gallery,context)
+                except (ValueError,KeyError,TypeError) as exc:
+                    cache.update(more=True,queries=queries_from(reply,draft))
+                    save()
+                    remarks=['Сверь номер кадра, слот, fit и подпись name. Портрет без подтверждённого имени пропусти.']
+                    raise ValueError('invalid_selection') from exc
                 cache.update(selected=selected,polish=polish)
                 save()
             article=assemble(meta,rev,choose(draft,cache['selected']),gallery,context)
-            validate_draft(article,meta)
+            if locked:
+                article.update(slug=old['slug'],imageOnly=True)
+                require(text_payload(article)==text_payload(old),'copy_changed')
+            if media_keys(article)&excluded: raise StageError('photos')
+            try: validate_draft(article,meta)
+            except ValueError:
+                cache.pop('selected',None)
+                save()
+                remarks=['Выбери меньше иллюстраций и сократи подписи, сохрани текст в пределах четырёх минут.']
+                raise
             stage('checking')
             cause='review'
             photos=[work/Path(b['file']).name for b in article['blocks'] if b['type']=='image']
-            verdict,reviewer=run(EDITOR,dict(common,article=article),photos)
+            verdict,reviewer=run(VISUAL_EDITOR if locked else EDITOR,dict(common,article=article),photos)
             require(reviewer not in (cache['polish'],writer,cache.get('repair')))
             atomic(work/f'review-{attempt}.json',verdict)
-            bad={k for k in CHECKS if verdict.get(k) is not True}
-            if not intermediate_levels(verdict): bad.add('vocabulary')
+            checks=['images','captions','layout'] if locked else CHECKS
+            bad={k for k in checks if verdict.get(k) is not True}
+            if not locked and not intermediate_levels(verdict): bad.add('vocabulary')
+            if not review_images(verdict,len(photos)): bad.add('images')
+            if locked and (bad or verdict.get('remarks')!=[]): bad.add('images')
             if not bad and verdict.get('remarks')==[]:
-                article.update(topicChecked=True,languageChecked=True,reviewedByEditor=True,status='review')
+                article.update(illustrationsChecked=True,topicChecked=True,languageChecked=True,reviewedByEditor=True,status='review')
                 validate(article,meta,rev)
                 try: final_note=live_focus(meta)
                 except (ValueError,OSError) as exc: raise StageError('agenda_unavailable') from exc
@@ -415,10 +509,13 @@ def generate(meta,job,work,cycle=0,round_no=1):
                 cache.update(more='images' in bad)
                 cause='photos'
             if 'images' in bad:
-                cache['queries']=['Yerevan','Armenia street','Armenia','Yerevan people']
+                cache['queries']=queries_from(verdict,draft)
             if not bad or bad & {'facts','meeting','focusUsed','layout','copy','noFoodDrift'}:
                 fields+=['title','description','blocks','sources']
                 if 'facts' in bad: cause='sources'
+            if locked:
+                fields=[]
+                cause='photos'
             cache.update(fields=fields,corrections=remarks)
             save()
         except (KeyError,TypeError,ValueError,IndexError,AttributeError) as exc:
@@ -451,7 +548,7 @@ def release_staging(d):
     atomic(work/'collected.json',dict(revision=a['revision']))
     (work/'ready.json').unlink()
 
-ENGINE='resume-v2'
+ENGINE='illustrations-v3'
 MAX_PASSES=3
 
 def schedule(d,work,revision):
@@ -479,7 +576,9 @@ def produce():
             job=requested(d)
             if not job: continue
             work=JOBS/(d.name+'-'+str(job[0]))
-            if work.is_symlink() or (work/'ready.json').exists(): continue
+            if work.is_symlink(): continue
+            existing=read(work/'ready.json')
+            if existing and existing.get('illustrationsChecked'): continue
             budget=schedule(d,work,job[0])
             if budget is None: continue
             count,cycle=budget

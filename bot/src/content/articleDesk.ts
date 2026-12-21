@@ -144,6 +144,7 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
   const stages:Record<string,string>={
     agenda:"Сверяю тему и примечание в расписании.",
     writing:"Проверяю источники и пишу текст.",
+    planning:"Выбираю фрагменты статьи для новых иллюстраций. Текст сохранён.",
     photos:"Текст готов. Ищу фотографии и картины.",
     polishing:"Выбираю иллюстрации и проверяю подписи.",
     checking:"Сверяю факты, пять слов и семь пар вопросов.",
@@ -151,7 +152,7 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
     ready:"Проверка пройдена. Подготавливаю превью.",
   };
   const reasons:Record<string,string>={
-    photos:"Не удалось подобрать две подходящие иллюстрации.",
+    photos:"Пока нет подходящей иллюстрации с проверенной подписью.",
     language:"Нужна дополнительная проверка слов или переводов.",
     sources:"Пока не удалось подтвердить факты по источникам.",
     review:"Остались замечания редактора.",
@@ -318,11 +319,11 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
   bot.command("articles",list);
   bot.action("art:menu",list);
   const stale="Версия устарела или решение уже принято. Актуальный список доступен по /articles.";
-  async function decide(v:Version, comment?:string) {
+  async function decide(v:Version, comment?:string, images=false) {
     if (!readyForReview(v) || await replaced(v) || !await current(v)) return false;
-    return once(named(v,"decision"),{...stamp(v),...(comment ? {action:"changes",comment} : {action:"approve"})});
+    return once(named(v,"decision"),{...stamp(v),...(comment ? {action:"changes",comment,...(images?{scope:"images"}:{})} : {action:"approve"})});
   }
-  bot.action(/^art:(ok|rev|view):(V-\d{6}-ART-\d{1,12}):([0-9a-f]{24})$/,async ctx=>{
+  bot.action(/^art:(ok|rev|img|view):(V-\d{6}-ART-\d{1,12}):([0-9a-f]{24})$/,async ctx=>{
     if (!owner || !privateOwner(ctx) || ctx.callbackQuery.message?.chat.id!==owner) {
       await ctx.answerCbQuery("Доступно только владельцу в личном чате.").catch(()=>{}); return;
     }
@@ -340,8 +341,10 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
         await ctx.reply("Версия одобрена. После подтверждения сайта бот разместит полную статью в канале.");
         return;
       }
-      const prompt=await ctx.reply(`Замечания к статье «${v.article.title}», версия ${v.article.revision}. Ответьте на это сообщение текстом или голосом до 90 секунд.`,{reply_markup:{force_reply:true,input_field_placeholder:"Что исправить в статье?"}});
-      await once(path.join(root,"feedback-"+prompt.message_id+".json"),{...stamp(v),expires:Date.now()+24*3600_000});
+      const images=action==="img";
+      const label=images?"Иллюстрации. Текст, словарь и вопросы сохранятся. В ответе можно описать желаемый сюжет или просто написать «Замени фото».":"Замечания к тексту и иллюстрациям.";
+      const prompt=await ctx.reply(`${label} «${v.article.title}», версия ${v.article.revision}. Принимаю текст и голосовые сообщения до 90 секунд.`,{reply_markup:{force_reply:true,input_field_placeholder:images?"Пожелания к иллюстрациям":"Замечания к статье"}});
+      await once(path.join(root,"feedback-"+prompt.message_id+".json"),{...stamp(v),images,expires:Date.now()+24*3600_000});
     } catch { await ctx.reply("Не удалось обработать статью. Проверьте её состояние через /articles."); }
   });
   bot.on("message",async(ctx,next)=>{
@@ -357,7 +360,9 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       if (v.hash!==target.hash || !(Number(target.expires)>Date.now()) || await read(named(v,"decision"))) {await ctx.reply(stale);return;}
       const comment=("voice" in msg ? await (options.transcribe ?? transcribeScheduleVoice)(telegram,msg.voice,keys,env.telegramProxyUrl) : msg.text).trim();
       if (!comment || comment.length>4000 || comment.startsWith("/")) {await ctx.reply("Пришлите замечания в ответ на запрос, до 4000 символов.");return;}
-      await ctx.reply(await decide(v,comment) ? "Замечания переданы автору. Новая версия снова придёт на согласование." : stale);
+      const images=target.images===true;
+      const note=images?"Подбираю новые иллюстрации с подписями. Текст останется прежним.":"Замечания переданы редакции. Новая версия придёт на согласование.";
+      await ctx.reply(await decide(v,comment,images) ? note : stale);
     } catch { await ctx.reply("Не удалось обработать замечания. Ответьте текстом на запрос или повторно откройте /articles."); }
   });
   return {poll,start() {void poll();return setInterval(poll, 20_000);}};

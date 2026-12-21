@@ -22,7 +22,7 @@ export function articleWords(a:ArticleDraft) {
   if (first?.type!=="p" || first.text!==a.description) parts.push(a.description);
   for (const source of a.sources) parts.push(source.title);
   for (const b of a.blocks) {
-    if (b.type==="image") parts.push(...(b.caption!==undefined ? [b.caption,"Фото 1"] : [b.alt,b.rights]));
+    if (b.type==="image") parts.push(...(b.caption!==undefined ? [b.caption.trim()||b.alt.trim(),"Фото 1"] : [b.alt,b.rights]));
     else parts.push(b.text);
   }
   return parts.join(" ").match(/[\p{L}\p{N}]+/gu)?.length ?? 0;
@@ -85,7 +85,9 @@ export async function renderArticle({article: a, dir}: Version) {
       } else url = https(block.url);
       if (block.caption!==undefined) {
         if (!block.origin?.source) throw Error("Missing image provenance");
-        const credit=block.caption ? `<figcaption>${esc(block.caption)}</figcaption>` : "";
+        const label=block.caption.trim()||block.alt.trim();
+        if (!label) throw Error("Missing image caption");
+        const credit=`<figcaption>${esc(label)}</figcaption>`;
         lines.push(`<figure><img src="${url}"/>${credit}</figure>`);
         photoLinks.push(`<a href="${https(block.origin.source)}">Иллюстрация ${images}</a>`);
       } else {
@@ -124,6 +126,7 @@ export async function sendArticle(telegram: Telegram, recipient: string | number
     ...(preview ? {reply_markup: {inline_keyboard:[[
       {text:"Аппрув",callback_data:"art:ok:"+preview.key},
       {text:"Замечания",callback_data:"art:rev:"+preview.key},
+      {text:"Иллюстрации",callback_data:"art:img:"+preview.key},
     ]]}} : {}),
   };
   const api = telegram as unknown as {callApi(method: "sendRichMessage", args: typeof payload, options: {signal: AbortSignal}): Promise<{message_id:number}>};
