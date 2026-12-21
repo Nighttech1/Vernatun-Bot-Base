@@ -147,6 +147,10 @@ def inspect_editorial():
     root=Path('/var/lib/vernatun-articles')
     require(root.is_dir() and root.resolve()==root and root.stat().st_mode&stat.S_ISGID,'article spool')
     report('EDITORIAL timers ready')
+    for m in ['index','content/articleAnnouncements']:
+        for key in ['src/'+m+'.ts']+['dist/'+m+'.'+e for e in ['js','js.map','d.ts','d.ts.map']]:
+            report('BASEPIN',key,digest(BOT/key) if (BOT/key).is_file() else '-')
+
     for service in ['vernatun-article-import','vernatun-article-author']:
         state=command('systemctl','show',service,'-p','Result','-p','ActiveState','--value').splitlines()
         report('EDITORIAL service',service,*[v for v in state if re.fullmatch('[a-z-]{1,24}',v)])
@@ -161,6 +165,13 @@ def inspect_editorial():
         if (entry/'article.json').is_file() and not (entry/'article.json').is_symlink():
             article=json.loads((entry/'article.json').read_bytes())
             blocks=article.get('blocks',[])
+            parts=['Вернатун',article['tag'],article['title'],article['description'],'Источники']
+            parts.extend(s['title'] for s in article['sources'])
+            for b in blocks:
+                parts.extend([b.get('text',''),b.get('alt',''),b.get('rights','')])
+            count=len(re.findall(r'[^\W_]+',' '.join(parts)))
+            revision=article['revision']
+            report('EDITORIAL reading',count,'words', (count+179)//180,'min','published' if (entry/f'telegram-{revision}.json').is_file() else 'not published', 'decided' if (entry/f'decision-{revision}.json').is_file() else 'undecided')
             report('EDITORIAL review',article.get('reviewedByEditor') is True,'questions',sum(1 for b in blocks[-7:] if b.get('text','').endswith('?')))
         job=Path('/var/lib/vernatun-article-jobs')/(entry.name+'-1')
         if job.is_dir() and not job.is_symlink():
