@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
-import type { Telegram } from "telegraf";
+import type { Telegram, Context } from "telegraf";
 import { DATA_DIR } from "../shared/paths.js";
 import { SUBSCRIPTION_QUEUE_ROOT, type SubscriptionPhotoOptions } from "./subscriptionPhoto.js";
 
@@ -11,12 +11,12 @@ export const QUESTIONS_ADMIN_CHAT_ID = -1004460503407;
 export const DISCUSSION_WORKER_BUDGET_MS = 900_000;
 export const DISCUSSION_WAIT_MS = 960_000;
 export type DiscussionStage = "candidate" | "review" | "repair-1" | "review-after-repair-1" | "repair-2" | "review-after-repair-2" | "unknown";
-export type MeetingDiscussionOptions = SubscriptionPhotoOptions & { privateHostDraft?: boolean; freshAngles?: boolean; onQueued?: (jobId: string) => Promise<void> };
+export type MeetingDiscussionOptions = SubscriptionPhotoOptions & { focus?:string; privateHostDraft?: boolean; freshAngles?: boolean; onQueued?: (jobId: string) => Promise<void> };
 export type MeetingDiscussionFailure = { ok: false; error: string; jobId?: string; stage?: DiscussionStage; errorCode?: string; overlap?: boolean; draft?: DiscussionDraft };
 export type AnswerReview = { version: 1; status: "passed"; reviewerThreadId: string; checkedPairs: 190; questionSha256: string; repairRounds: 0 | 1 | 2 };
 export type MeetingDiscussion = { format: typeof DISCUSSION_FORMAT; topic: string; questions: { ru: string; hy: string }[]; answerReview: AnswerReview };
 export type DiscussionDeliveryResult = { ok: true; deliveredParts: number } | { ok: false; deliveredParts: number };
-export type DiscussionOptions = SubscriptionPhotoOptions & { stateDir?: string };
+export type DiscussionOptions = SubscriptionPhotoOptions & { stateDir?: string; previewDir?:string; reviewerId?:number; readFocus?:(topic:string)=>Promise<string> };
 
 type DiscussionDraft = Omit<MeetingDiscussion, "answerReview">;
 
@@ -84,7 +84,7 @@ export async function generateMeetingDiscussion(
       return fail("Очередь вопросов заполнена.", "queue_full");
     }
     if (options.signal?.aborted) return fail("Подготовка вопросов отменена.", "cancelled");
-    const job = { version: 1, id, kind: "meeting-discussion", format: DISCUSSION_FORMAT, createdAt: Date.now(), topic, caption, ...(options.freshAngles ? { freshAngles: true } : {}), ...(options.privateHostDraft ? { privateHostDraft: true } : {}) };
+    const job = { version: 1, id, kind: "meeting-discussion", format: DISCUSSION_FORMAT, createdAt: Date.now(), topic, caption, ...(options.focus ? {focus:options.focus.slice(0,7000)} : {}), ...(options.freshAngles ? { freshAngles: true } : {}), ...(options.privateHostDraft ? { privateHostDraft: true } : {}) };
     const temporary = path.join(queue, `.${id}.tmp`);
     await fs.writeFile(temporary, JSON.stringify(job), { flag: "wx", mode: 0o660 });
     await fs.rename(temporary, path.join(queue, `${id}.json`));
@@ -226,12 +226,15 @@ function deliverQuestions(telegram: Telegram, adminUserId: number, topic: string
     await fs.rename(temporary, file);
   };
   const done = (async (): Promise<DiscussionDeliveryResult> => {
-    let deliveredParts = 0;
+    const deliveredParts = 0;
     try {
       if (state.restoreRound) await save();
       // Use only the approved topic. Never read a newer meeting or pass along private notes.
+      const focus = await options.readFocus?.(topic).catch(()=>"") ?? "";
+      const reviewer = options.reviewerId ?? adminUserId;
+      const previewDir = options.previewDir ?? (options.stateDir ? path.join(options.stateDir,"previews") : undefined);
       const deadline = Date.now() + (options.timeoutMs ?? DISCUSSION_WAIT_MS);
-      let generated = await generateMeetingDiscussion(topic, `Тема: ${topic}`, {...options, freshAngles: !!state.restoreRound});
+      let generated = await generateMeetingDiscussion(topic, `Тема: ${topic}`, {...options, focus, privateHostDraft:true, freshAngles: !!state.restoreRound});
       // Only one fresh set, inside the original wait budget and BEFORE any Telegram send.
       if (!generated.ok && generated.overlap && !options.signal?.aborted && deadline > Date.now()) {
         state.firstFailure = "answer_overlap";
@@ -239,38 +242,199 @@ function deliverQuestions(telegram: Telegram, adminUserId: number, topic: string
         await save();
         const remaining = deadline - Date.now();
         if (remaining > 0) generated = await generateMeetingDiscussion(topic, `Тема: ${topic}`, {
-          ...options, freshAngles: true, timeoutMs: remaining,
+          ...options, focus, privateHostDraft:true, freshAngles: true, timeoutMs: remaining,
         });
       }
       if (!generated.ok) {
         state.stage = generated.stage ?? "unknown";
         state.errorCode = generated.overlap ? "answer_overlap" : generated.errorCode ?? "generation_unavailable";
-        throw new Error(generated.error);
-      }
-      state.status = "sending"; state.questionJobId = generated.jobId; state.discussion = generated.discussion;
-      await save();
-      for (const part of formatMeetingDiscussion(generated.discussion)) {
-        if (deliveredParts > 0) await new Promise(resolve => setTimeout(resolve, 1100));
-        await telegram.sendMessage(QUESTIONS_ADMIN_CHAT_ID, part);
-        deliveredParts++;
-        state.deliveredParts = deliveredParts;
+        await previewQuestions(telegram,reviewer,topic,focus,undefined,
+          generated.draft ? formatPrivateDiscussionDraft(generated.draft,topic) :
+            ["Не удалось проверить все вопросы. В чат ничего не отправлено. Можно уточнить направление для новой попытки."],
+          {directory:previewDir});
+        state.status="needs_revision";
         await save();
+        return {ok:false,deliveredParts:0};
       }
-      state.status = "sent";
+      state.questionJobId=generated.jobId;
+      state.status="previewing";
+      await save();
+      await previewQuestions(telegram,reviewer,topic,focus,generated.discussion,formatMeetingDiscussion(generated.discussion),{directory:previewDir});
+      state.status="awaiting_approval";
       await save();
       return { ok: true, deliveredParts };
     } catch {
       state.status = "failed"; state.deliveredParts = deliveredParts;
       await save().catch(() => {});
-      await telegram.sendMessage(adminUserId,
-        deliveredParts > 0
-          ? "⚠️ Анонс опубликован, но в чат администраторов дошла только часть вопросов. Повторно анонс не отправляйте."
-          : !!state.discussion
-            ? "⚠️ Анонс опубликован. Вопросы готовы, но доставка не подтверждена. Проверь чат админов перед повтором."
-            : "⚠️ Анонс опубликован. " + (state.errorCode === "answer_overlap" ? "Проверка нашла вопросы с похожими ответами. В чат админов ничего не отправлено." : state.stage === "candidate" ? "Не удалось собрать все 20 пар вопросов." : "Не удалось получить проверенные вопросы.") +
-              " Восстановление для чата админов доступно создателю в личке в течение суток. Анонс останется без изменений.\n/restore_questions " + topic).catch(() => {});
+      await telegram.sendMessage(options.reviewerId ?? adminUserId,
+        "Анонс опубликован. Не удалось доставить личное превью. В чат вопросов не отправляла. Новое превью — /meeting_questions "+topic.slice(0,160)).catch(()=>{});
       return { ok: false, deliveredParts };
     }
   })();
   return { started: true as const, done };
+}
+
+
+// Persist only the latest private preview per owner and topic. The callback carries
+// a random revision, never a transcript, topic, credential or destination.
+type Card = {
+  owner:number; topic:string; focus:string; revision:string; created:number;
+  status:"preview"|"editing"|"sending"|"sent"|"uncertain"; message:number;
+  packet?:MeetingDiscussion; delivered:number;
+};
+type PreviewOptions = {
+  expectedRevision?:string; directory?:string; onPart?:()=>Promise<void>;
+};
+function cardPath(directory:string|undefined,key:string) {
+  return path.join(directory ?? path.join(DATA_DIR,"question-previews"),key+".json");
+}
+async function saveCard(file:string,card:Card) {
+  const tmp=file+"."+randomUUID()+".tmp";
+  await fs.writeFile(tmp,JSON.stringify(card),{mode:0o600,flag:"wx"});
+  await fs.rename(tmp,file);
+}
+const activeCards = new Set<string>();
+async function exclusive<T>(file:string,fn:()=>Promise<T>) {
+  if(activeCards.has(file)) throw Error("preview_busy");
+  activeCards.add(file);
+  try { return await fn(); } finally { activeCards.delete(file); }
+}
+export async function previewQuestions(telegram:Telegram,owner:number,topic:string,focus:string,
+    packet:MeetingDiscussion|undefined,parts:string[],options:PreviewOptions={}) {
+  if(!Number.isSafeInteger(owner)||owner<=0||!parts.length) throw Error("invalid_preview");
+  const key=createHash("sha256").update(owner+"|"+topic.trim().toLowerCase()).digest("hex").slice(0,24);
+  const file=cardPath(options.directory,key);
+  const revision=randomUUID().replaceAll("-","").slice(0,16);
+  const data=(action:string)=>"mq:"+action+":"+key+":"+revision;
+  const reviewed=packet && parseMeetingDiscussion(packet,topic);
+  if(packet && !reviewed) throw Error("invalid_review");
+  const rows=[[{text:"🎙 Изменить направление",callback_data:data("edit")}]];
+  if(reviewed) rows.push([{text:"✅ Отправить в чат админов",callback_data:data("send")}]);
+  rows.push([{text:"Отменить",callback_data:data("cancel")}]);
+  return exclusive(file,async()=>{
+    await fs.mkdir(path.dirname(file),{recursive:true,mode:0o700});
+    if(options.expectedRevision && JSON.parse(await fs.readFile(file,"utf8")).revision!==options.expectedRevision) throw Error("stale");
+    for (const part of parts) {
+      await telegram.sendMessage(owner,part);
+      await options.onPart?.();
+    }
+    const source=focus ? "Ориентир — "+focus.slice(0,460)+(focus.length>460?"…":"") :
+      "Примечание к вопросам не получено. Направление можно задать голосом.";
+    const message=await telegram.sendMessage(owner,
+      "Тема «"+topic+"»\n"+source+"\n\n"+(reviewed ?
+      "Список проверен. В чат админов он уйдёт только после твоего одобрения." :
+      "Проверка не пройдена. Доступна доработка без отправки в чат."),
+      {reply_markup:{inline_keyboard:rows}});
+    await saveCard(file,{owner,topic,focus,revision,created:Date.now(),status:"preview",
+      message:message.message_id,packet:reviewed??undefined,delivered:0});
+    return revision;
+  });
+}
+export const questionControl = /^mq:(edit|send|cancel):([a-f0-9]{24}):([a-f0-9]{16})$/;
+type Editing = {file:string;revision:string;expires:number};
+const awaitingDirection = new Map<number,Editing>();
+export async function controlQuestions(ctx:Context,owner:number|null,directory?:string) {
+  const cb=ctx.callbackQuery;
+  if(!cb || !("data" in cb))return;
+  const match=questionControl.exec(cb.data);
+  const notice=(s:string)=>ctx.answerCbQuery(s).catch(()=>{});
+  if(!match || !owner || ctx.from?.id!==owner || ctx.from.is_bot || ctx.chat?.type!=="private" || ctx.chat.id!==owner ||
+      !cb.message || cb.message.chat.id!==owner) return notice("Только в личном чате создателя.");
+  const [,action,key,revision]=match;
+  const file=cardPath(directory,key!);
+  await exclusive(file,async()=>{
+    const card:Card=JSON.parse(await fs.readFile(file,"utf8"));
+    if(card.owner!==owner || card.message!==cb.message?.message_id || card.revision!==revision ||
+       Date.now()-card.created>48*3600000 || card.status!=="preview") return notice("Эта версия уже недоступна.");
+    if(action==="edit"){
+      awaitingDirection.set(owner,{file,revision:card.revision,expires:Date.now()+600000});
+      await notice("Жду голосовое или текст.");
+      await ctx.reply("🎙 Запиши голосовое до 90 секунд или напиши, о чём говорить и чем закончить встречу. Правка действует только на эту подборку. Выход — /cancel.");
+      return;
+    }
+    if(awaitingDirection.get(owner)?.file===file) awaitingDirection.delete(owner);
+    if(action==="cancel"){
+      await fs.unlink(file);
+      await notice("Предпросмотр закрыт.");
+      await ctx.editMessageReplyMarkup(undefined).catch(()=>{});
+      return;
+    }
+    const valid=parseMeetingDiscussion(card.packet,card.topic);
+    if(!valid) return notice("Отправка недоступна без проверки.");
+    const parts=formatMeetingDiscussion(valid);
+    card.status="sending";
+    await saveCard(file,card); // irreversible claim before the very first Telegram request
+    await notice("Отправляю одобренный список.");
+    await ctx.editMessageReplyMarkup(undefined).catch(()=>{});
+    try {
+      for(const part of parts) {
+        if(card.delivered) await new Promise(resolve=>setTimeout(resolve,1100));
+        await ctx.telegram.sendMessage(QUESTIONS_ADMIN_CHAT_ID,part);
+        card.delivered++;
+        await saveCard(file,card);
+      }
+      card.status="sent";
+      await saveCard(file,card);
+    } catch {
+      card.status="uncertain";
+      await saveCard(file,card).catch(()=>{});
+      await ctx.reply("Доставка не подтверждена. Автоматический повтор отключён во избежание дублей.");
+      return;
+    }
+    await ctx.reply("✅ Все 20 вопросов отправлены в чат администраторов.");
+  }).catch(()=>notice("Превью закрыто или уже обрабатывается."));
+}
+
+type RevisionOptions = {
+  directory?:string; generate?:typeof generateMeetingDiscussion;
+  transcribe:(voice:import("../schedule/voice.js").ScheduleVoice)=>Promise<string>;
+};
+export async function captureQuestionDirection(ctx:Context,owner:number|null,opts:RevisionOptions):Promise<boolean>{
+  if(!owner || ctx.from?.id!==owner || ctx.from.is_bot || ctx.chat?.type!=="private" || ctx.chat.id!==owner) return false;
+  const pending=awaitingDirection.get(owner);
+  const msg=ctx.message;
+  if(!pending || !msg || "forward_origin" in msg || !("text" in msg || "voice" in msg)) return false;
+  awaitingDirection.delete(owner);
+  if("text" in msg && msg.text.trim().startsWith("/")){
+    if(msg.text.trim()!=="/cancel")return false;
+    await ctx.reply("Ввод правки отменён. Прежний список сохранён.");
+    return true;
+  }
+  if(pending.expires<Date.now()){
+    await ctx.reply("Время ввода истекло. Кнопка изменения направления доступна под списком.");
+    return true;
+  }
+  const {file,revision}=pending;
+  const card=await exclusive(file,async()=>{
+    const saved:Card=JSON.parse(await fs.readFile(file,"utf8"));
+    if(saved.owner!==owner || saved.revision!==revision || saved.status!=="preview") throw Error("stale");
+    saved.status="editing";
+    await saveCard(file,saved);
+    return saved;
+  }).catch(()=>null);
+  if(!card){ await ctx.reply("У этой подборки уже есть новая версия или она закрыта.");return true; }
+  const revise=async()=>{
+    try{
+      const direction=("voice" in msg ? await opts.transcribe(msg.voice) : msg.text).trim();
+      if(!direction || direction.length>3000)throw Error("direction");
+      await ctx.reply("Уточнение принято. Готовлю новое превью.\n\n"+direction);
+      const focus=(direction+"\n\nИсходные ориентиры, если не противоречат уточнению выше:\n"+card.focus).slice(0,7000);
+      const result=await (opts.generate??generateMeetingDiscussion)(card.topic,"Тема: "+card.topic,{focus,privateHostDraft:true});
+      if(!result.ok && !result.draft) throw Error("no_result");
+      const current:Card=JSON.parse(await fs.readFile(file,"utf8"));
+      if(current.revision!==revision || current.status!=="editing")return;
+      await previewQuestions(ctx.telegram,owner,card.topic,focus,result.ok?result.discussion:undefined,
+        result.ok?formatMeetingDiscussion(result.discussion):formatPrivateDiscussionDraft(result.draft!,card.topic),
+        {directory:opts.directory,expectedRevision:revision});
+      await ctx.telegram.editMessageReplyMarkup(owner,card.message,undefined,undefined).catch(()=>{});
+    }catch{
+      await exclusive(file,async()=>{
+        const current:Card=JSON.parse(await fs.readFile(file,"utf8"));
+        if(current.revision===revision && current.status==="editing")await saveCard(file,{...current,status:"preview"});
+      }).catch(()=>{});
+      await ctx.reply("Не удалось применить правку. В чат ничего не отправлено. Для повторного ввода есть кнопка «Изменить направление» и текстовый режим.").catch(()=>{});
+    }
+  };
+  void revise().catch(()=>{});
+  return true;
 }

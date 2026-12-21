@@ -50,9 +50,9 @@ try {
   };
   const bot = { telegram, command: (name: string, fn: (ctx: unknown) => Promise<void>) => commands.set(name, fn), action: (name: string, fn: (ctx: unknown) => Promise<void>) => actions.set(name, fn) } as unknown as Telegraf;
   const prisma = { contentConfig: { findUnique: async () => null } } as unknown as PrismaClient;
-  const env = { testChatId: "", mainChatId: "-1001234567890", telegramChannelId: "offline-public-target", cartelTelegramUserIdsFromEnv: [owner] } as unknown as EnvShape;
+  const env = { botCreatorTelegramUserId:owner, testChatId: "", mainChatId: "-1001234567890", telegramChannelId: "offline-public-target", cartelTelegramUserIdsFromEnv: [owner] } as unknown as EnvShape;
   const stateDir = path.join(directory, "discussion-state");
-  registerPreflightPoster(bot, prisma, env, {}, { stateDir, pollMs: 5, timeoutMs: 3000 });
+  registerPreflightPoster(bot, prisma, env, {}, { stateDir, readFocus:async()=>"Личные истории", pollMs: 5, timeoutMs: 3000 });
   const fields = { title: "Комфорт против развития", subtitle: "", post_text: "Обсудим привычки и новые возможности.", date: "10.11.26", time: "20:00", location: "Клуб", footer: "" };
   const image = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: "white" } }).png().toBuffer();
   const take = async (kind: string) => {
@@ -88,7 +88,7 @@ try {
   const { job, name } = await take("meeting-discussion");
   assert.equal(job.topic, fields.title);
   assert.equal(job.caption, "Тема: " + fields.title);
-  assert.equal(job.privateHostDraft, undefined);
+  assert.equal(job.privateHostDraft,true); assert.equal(job.focus,"Личные истории");
   const questions = Array.from({ length: 20 }, (_, i) => ({
     ru: `Как вы относитесь к примеру номер ${i + 1}?`,
     hy: `Ինչպե՞ս եք վերաբերվում այս օրինակին ${i + 1}։`,
@@ -104,19 +104,19 @@ try {
   const files = await fs.readdir(stateDir);
   assert.equal(files.length, 1);
   const readState = async () => JSON.parse(await fs.readFile(path.join(stateDir, files[0]!), "utf8"));
-  for (let i = 0; i < 200 && (await readState()).status !== "sent"; i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal((await readState()).status, "sent");
+  for (let i = 0; i < 200 && (await readState()).status !== "awaiting_approval"; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal((await readState()).status, "awaiting_approval");
   assert.equal(photos.filter(photo => photo.id === "offline-public-target").length, 1);
   assert.equal(photos.filter(photo => photo.id === env.mainChatId).length, 1);
   assert.ok(replies.some(text => text.includes("успешно опубликован")));
   assert.equal(forbiddenDataWrites, 0);
   const packets = sentTexts.filter(m => /^\d+\. /m.test(m.text));
   assert.equal(packets.length, 1);
-  assert.equal(packets[0]!.id, -1004460503407);
+  assert.equal(packets[0]!.id, owner);
   assert.equal(packets[0]!.text.match(/^\d+\. /gm)?.length, 20);
   assert.equal((await fs.readdir(path.join(directory, "queue"))).filter(n => n.endsWith(".json")).length, 0);
   assert.ok(await fs.stat(path.join(directory, "archive.json")));
-  console.log("OK publication-admin-questions: approved channel + chat, duplicate approval, one reviewed bilingual set to admins only");
+  console.log("OK publication-admin-questions: approved channel + chat, duplicate approval, private preview only");
 } finally {
   Object.assign(fs, { mkdir: originalMkdir, writeFile: originalWriteFile });
   for (const key of keys) { if (previous[key] == null) delete process.env[key]; else process.env[key] = previous[key]; }

@@ -1,4 +1,4 @@
-import { parseMeetingRows, fetchClubMeeting } from "../src/modules/preflightPoster/registerMeetingQuestions.js";
+import { selectQuestionFocus, parseMeetingRows, fetchClubMeeting } from "../src/modules/preflightPoster/registerMeetingQuestions.js";
 import { selectFutureSheetAnnouncement, DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL as url } from "../src/modules/preflightPoster/fetchAnnouncementSheet.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -11,6 +11,11 @@ import { CB_MEETING_QUESTIONS, cartelQuickInlineKeyboard } from "../src/help/fam
 import { registerMeetingQuestions, type ManualMeetingQuestionsOptions } from "../src/modules/preflightPoster/registerMeetingQuestions.js";
 import { DISCUSSION_FORMAT, type MeetingDiscussion } from "../src/modules/preflightPoster/meetingDiscussion.js";
 
+const agenda='Дата,Время,Место,Тема,Примечание,Статус,Примечание к вопросам\n22.12.26,20:00,Клуб,Пока мы вместе,Платёж,1,"Среди своих, дружба\nТост и капсула времени"';
+assert.equal(selectQuestionFocus(agenda,"Пока мы вместе","2026-12-22","20:00:00"),"Среди своих, дружба\nТост и капсула времени");
+assert.equal(selectQuestionFocus(agenda,"Пока мы вместе","22.12.26","19:00"),"");
+assert.equal(selectQuestionFocus(agenda+"\n23.12.26,20:00,Клуб,Пока мы вместе,,,Не та тема","Пока мы вместе"),"");
+assert.throws(()=>selectQuestionFocus(agenda.replace("Примечание к вопросам","Старый столбец"),"Пока мы вместе"));
 const creator = 42;
 const env = { botCreatorTelegramUserId: creator } as EnvShape;
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "vernatun-manual-questions-"));
@@ -134,14 +139,14 @@ try {
   const queueRoot = path.join(root, "queue-worker");
   await fs.mkdir(path.join(queueRoot, "queue"), { recursive: true }); await fs.mkdir(path.join(queueRoot, "results"));
   await fs.writeFile(path.join(queueRoot, "worker-status.json"), JSON.stringify({ version: 1, ready: true, updatedAt: Date.now() }));
-  const queued = harness("real-adapter", { fetchMeeting: async () => sheet("Тема настоящей очереди"), queueOptions: { queueRoot, pollMs: 5, timeoutMs: 2000 } });
+  const queued = harness("real-adapter", { readFocus:async()=>"Тост и капсула времени", fetchMeeting: async () => sheet("Тема настоящей очереди"), queueOptions: { queueRoot, pollMs: 5, timeoutMs: 2000 } });
   await queued.actions.get(CB_MEETING_QUESTIONS)!(context(40, { callbackId: "queue" }));
   let queuedFile = "";
   for (let n = 0; n < 100; n++) { queuedFile = (await fs.readdir(path.join(queueRoot, "queue"))).find(name => name.endsWith(".json")) ?? ""; if (queuedFile) break; await new Promise(r => setTimeout(r, 10)); }
   assert.ok(queuedFile);
   const job = JSON.parse(await fs.readFile(path.join(queueRoot, "queue", queuedFile), "utf8"));
   assert.equal(job.format, DISCUSSION_FORMAT); assert.equal(job.kind, "meeting-discussion");
-  assert.equal(job.caption, `Тема: ${job.topic}`); assert.ok(!JSON.stringify(job).includes("Не передавать"));
+  assert.equal(job.focus,"Тост и капсула времени");assert.equal(job.caption, `Тема: ${job.topic}`); assert.ok(!JSON.stringify(job).includes("Не передавать"));
   await fs.writeFile(path.join(queueRoot, "results", `${job.id}.json`), JSON.stringify({ version: 1, id: job.id, ok: true, discussion: guide(job.topic) }));
   await queued.control.waitForIdle();
   assert.ok(queued.sent.some(message => message.text.startsWith("🗣 20 вопросов")));

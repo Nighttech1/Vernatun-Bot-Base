@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {generateReviewedDiscussion, parseDiscussionResponse, parseDiscussionReview} from './announce-subscription-worker.mjs';
+import {discussionPrompt,discussionReviewPrompt,discussionRepairPrompt,generateReviewedDiscussion, parseDiscussionResponse, parseDiscussionReview} from './announce-subscription-worker.mjs';
 
 // Intentionally mechanical contract data, not a claim of semantic diversity.
 const format='ru-hy-v2-answer-reviewed';
@@ -15,6 +15,10 @@ const guide={status:'discussed',format,topic,questions:Array.from({length:20},(_
 })),checks:{open_ended:true,medium_difficulty:true,varied_positions:true,topic_specific:true,no_politics_religion_history:true,faithful_armenian_translation:true}};
 const event=(value,n=1)=>JSON.stringify({type:'thread.started',thread_id:`20000000-0000-4000-8000-${String(n).padStart(12,'0')}`})+'\n'+JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(value)}});
 const candidate=parseDiscussionResponse(event(guide),topic);
+const focus="Чувство дома, тост и капсула времени";
+for(const prompt of [discussionPrompt({topic,focus}),discussionReviewPrompt(candidate,focus),discussionRepairPrompt({topic,focus},candidate,{conflicts:[],qualityIssues:[{index:1}],items:[]})]){
+ assert.ok(prompt.includes(focus) && prompt.includes("host brief"));
+}
 const digest=questions=>createHash('sha256').update(JSON.stringify(questions)).digest('hex');
 const audit=(questions=guide.questions,conflicts=[])=>({status:'reviewed',questionSha256:digest(questions),comparedPairs:190,
   items:questions.map((_,i)=>({index:i+1,angle:`Отдельный предмет проверки ${i+1}`,likelyAnswer:`Вероятный конкретный ответ ${i+1}`})),

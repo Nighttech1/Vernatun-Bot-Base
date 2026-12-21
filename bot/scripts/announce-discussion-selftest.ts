@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import type { Telegram } from "telegraf";
-import { formatMeetingDiscussion, parseMeetingDiscussion, restoreAdminQuestions, startMeetingDiscussionAfterPublish } from "../src/modules/preflightPoster/meetingDiscussion.js";
+import { controlQuestions, captureQuestionDirection, formatMeetingDiscussion, parseMeetingDiscussion, restoreAdminQuestions, startMeetingDiscussionAfterPublish } from "../src/modules/preflightPoster/meetingDiscussion.js";
 import { finalizeAnnounceFields } from "../src/modules/preflightPoster/generateAnnounce.js";
 
 const topic = "Выбор и его последствия";
@@ -74,8 +74,9 @@ assert.equal(finalized.subtitle, "");
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "vernatun-discussion-"));
 const sent: { id: number | string; text: string }[] = [];
-const telegram = { sendMessage: async (id: number | string, text: string) => { sent.push({ id, text }); return { message_id: sent.length }; } } as unknown as Telegram;
-const options = { queueRoot: root, stateDir: path.join(root, "delivery-state"), timeoutMs: 1000, pollMs: 5 };
+const controls:any[]=[];
+const telegram = {editMessageReplyMarkup:async()=>{},sendMessage: async (id: number | string, text: string, opts?:any) => { sent.push({ id, text }); if(opts?.reply_markup)controls.push({mid:sent.length,markup:opts.reply_markup}); return { message_id: sent.length }; } } as unknown as Telegram;
+const options = { readFocus: async()=>"капсула времени",queueRoot: root, stateDir: path.join(root, "delivery-state"), timeoutMs: 1000, pollMs: 5 };
 async function nextJob() {
   for (let i = 0; i < 100; i++) {
     const names = (await fs.readdir(path.join(root, "queue"))).filter(name => name.endsWith(".json"));
@@ -108,18 +109,52 @@ try {
   assert.equal(job.kind, "meeting-discussion");
   assert.equal(job.topic, topic);
   assert.equal(job.format, "ru-hy-v2-answer-reviewed");
-  assert.deepEqual(Object.keys(job).sort(), ["caption", "createdAt", "format", "id", "kind", "topic", "version"]);
+  assert.deepEqual(Object.keys(job).sort(), ["caption", "createdAt", "focus", "format", "id", "kind", "privateHostDraft", "topic", "version"]);
   await respond(job);
   if (!dispatched.started) throw new Error("Dispatch must start");
   const done = await dispatched.done;
   assert.equal(done.ok, true);
-  assert.ok(done.deliveredParts >= 1);
-  assert.ok(sent.every(message => message.id === -1004460503407), "Every question must go to the admin group");
+  assert.equal(done.deliveredParts,0);
+  assert.ok(sent.every(message => message.id === 100), "Only the private owner preview may be sent");
   assert.equal((sent.map(message => message.text).join("\n").match(/^\d+\. /gm) ?? []).length, 20);
 
   for (const [index, pair] of questions.entries()) {
     assert.equal(sent.filter(message => message.text.includes(`${index + 1}. ${pair.ru}\n${pair.hy}`)).length, 1);
   }
+  const directory=path.join(options.stateDir,"previews");
+  function action(control:any,kind:string,uid=100,transport=telegram) {
+    const data=control.markup.inline_keyboard.flat().find((b:any)=>b.callback_data.startsWith("mq:"+kind+":"))?.callback_data;
+    assert.ok(data && Buffer.byteLength(data)<=64);
+    const chat={type:"private",id:uid};
+    return controlQuestions({chat,from:{id:uid},callbackQuery:{data,message:{chat,message_id:control.mid}},
+      telegram:transport,answerCbQuery:async()=>{},editMessageReplyMarkup:async()=>{},reply:async()=>{}} as any,100,directory);
+  }
+  const old=controls.at(-1)!;
+  await action(old,"send",777);
+  await action(old,"edit");
+  let received="";
+  const voice={from:{id:100},chat:{type:"private",id:100},message:{voice:{file_id:"test",duration:10}},
+    telegram,reply:async()=>{}};
+  const deps={directory,transcribe:async()=>"Больше о дружбе и тосте",generate:async (_t:string,_c:string,o:any)=>{
+    received=o.focus;
+    return {ok:true as const,discussion:discussion as any,jobId:"revised"};
+  }};
+  assert.equal(await captureQuestionDirection({...voice,from:{id:15}} as any,100,deps),false);
+  assert.equal(await captureQuestionDirection(voice as any,100,deps),true);
+  for(let i=0;i<100 && controls.length<2;i++)await new Promise(r=>setTimeout(r,5));
+  await new Promise(r=>setTimeout(r,25));
+  assert.ok(received.includes("дружбе и тосте") && received.includes("капсула времени"));
+  const revised=controls.at(-1)!;
+  assert.notEqual(old,revised);
+  await action(old,"send");
+  assert.ok(sent.every(m=>m.id===100));
+  await Promise.all([action(revised,"send"),action(revised,"send")]);
+  await action(revised,"send");
+  const inGroup=sent.filter(m=>m.id===-1004460503407);
+  assert.deepEqual(inGroup.map(m=>m.text),chunks);
+  assert.ok(!inGroup.some(m=>m.text.includes("капсула времени")));
+  console.log("OK focus: owner-only voice correction, no sends without consent, stale and duplicate approvals blocked");
+
   // A stale worker's legacy Russian-only result must fail without sending a single question.
   const legacyDispatch = await startMeetingDiscussionAfterPublish(telegram, 100, 4, topic, { ok: true, sent: 1 }, options);
   const legacyJob = await nextJob();
@@ -140,13 +175,16 @@ try {
   if (!unreviewedDispatch.started) throw new Error("Unreviewed test must start");
   assert.deepEqual(await unreviewedDispatch.done, { ok: false, deliveredParts: 0 });
   assert.ok(sent.slice(unreviewedStart).every(message => !/^\d+\. /m.test(message.text)), "Unreviewed questions are never delivered");
-  let calls = 0;
-  const partial = { sendMessage: async () => { calls++; if (calls === 2) throw new Error("Test group delivery failure"); return { message_id: calls }; } } as unknown as Telegram;
-  const partialDispatch = await startMeetingDiscussionAfterPublish(partial, 100, 3, topic, { ok: true, sent: 1 }, options);
-  await respond(await nextJob(), boundedDiscussion);
-  if (!partialDispatch.started) throw new Error("Partial test must start");
-  assert.deepEqual(await partialDispatch.done, { ok: false, deliveredParts: 1 });
-  assert.deepEqual(await startMeetingDiscussionAfterPublish(partial, 100, 3, topic, { ok: true, sent: 1 }, options), { started: false, reason: "duplicate" });
+  let calls=0;
+  const partial = { sendMessage:async()=>{calls++;if(calls===2)throw Error("partial");return{message_id:calls};} } as unknown as Telegram;
+  const partialDispatch=await startMeetingDiscussionAfterPublish(telegram,100,3,topic,{ok:true,sent:1},options);
+  await respond(await nextJob(),boundedDiscussion);
+  if(!partialDispatch.started)throw Error("No preview");
+  await partialDispatch.done;
+  const partialControl=controls.at(-1)!;
+  await action(partialControl,"send",100,partial);
+  await action(partialControl,"send",100,partial);
+  assert.equal(calls,2,"No retry after ambiguous Telegram response");
   // A completed semantic rejection may restart preparation once but never Telegram delivery.
   async function overlap(job: {id:string}) {
     await fs.unlink(path.join(root, "queue", job.id + ".json"));
@@ -171,9 +209,9 @@ try {
     const result = await run.done;
     assert.equal(result.ok,succeeds);
     const delivery = sent.slice(before);
-    assert.equal(delivery.length,succeeds ? chunks.length : 1);
-    assert.ok(delivery.every(m=>m.id===(succeeds ? -1004460503407 : 100)));
-    if (!succeeds) assert.match(delivery[0]!.text,/похожими ответами/u);
+    assert.equal(delivery.length,succeeds ? chunks.length+1 : 2);
+    assert.ok(delivery.every(m=>m.id===100));
+    if (!succeeds) assert.ok(!JSON.stringify(controls.at(-1)).includes("mq:send:"));
     assert.deepEqual(await fs.readdir(path.join(root,"queue")),[]);
   }
   console.log("OK discussion overlap recovery: one fresh job, one reviewed delivery or no group send, duplicate callback blocked");
@@ -199,11 +237,11 @@ try {
   await respond(fresh);
   assert.ok((await recovery.done).ok);
   assert.equal((await restoreAdminQuestions(telegram,100,topic,913,isolated)).started,false);
-  assert.equal(JSON.parse(await fs.readFile(file,"utf8")).status,"sent");
+  assert.equal(JSON.parse(await fs.readFile(file,"utf8")).status,"awaiting_approval");
   console.log("OK recovery: pre-send failure only, same topic, recent publication, concurrent and replay protection");
 
-  const states = await Promise.all((await fs.readdir(options.stateDir)).map(async name => JSON.parse(await fs.readFile(path.join(options.stateDir, name), "utf8"))));
-  assert.ok(states.some(state => state.status === "sent"));
-  assert.ok(states.some(state => state.status === "failed" && state.deliveredParts === 1 && state.discussion.questions.length === 20));
+  const states = await Promise.all((await fs.readdir(options.stateDir)).filter(n=>n.endsWith(".json")).map(async name => JSON.parse(await fs.readFile(path.join(options.stateDir, name), "utf8"))));
+  assert.ok(states.some(state => state.status === "awaiting_approval"));
+  assert.ok(states.some(state => state.status === "needs_revision" && state.deliveredParts === 0));
   console.log("OK announce-discussion-selftest: twenty bounded RU/HY pairs, exact final question hash + semantic review provenance required, no unreviewed/legacy delivery, whole-pair chunks, successful-publication/admin-group-only gates, durable dedup and partial failure without retry");
 } finally { await fs.rm(root, { recursive: true, force: true }); }

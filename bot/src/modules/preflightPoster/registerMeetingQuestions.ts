@@ -8,7 +8,7 @@ import { CB_MEETING_QUESTIONS } from "../../help/familyMenu.js";
 import { DATA_DIR } from "../shared/paths.js";
 import { readTopicContext } from "./topicPlanner.js";
 import { evaluateSheetAnnouncementTime, selectFutureSheetAnnouncement, DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL, fetchAnnouncementFromSheet, type FetchAnnouncementSheetResult } from "./fetchAnnouncementSheet.js";
-import { formatMeetingDiscussion, formatPrivateDiscussionDraft, generateMeetingDiscussion, restoreAdminQuestions } from "./meetingDiscussion.js";
+import { formatMeetingDiscussion, formatPrivateDiscussionDraft, generateMeetingDiscussion, restoreAdminQuestions, previewQuestions, controlQuestions, questionControl } from "./meetingDiscussion.js";
 import type { SubscriptionPhotoOptions } from "./subscriptionPhoto.js";
 
 export type ManualMeetingQuestionsOptions = {
@@ -17,6 +17,7 @@ export type ManualMeetingQuestionsOptions = {
   queueOptions?: SubscriptionPhotoOptions;
   stateDir?: string;
   publicationStateDir?: string;
+  readFocus?:FocusReader;
 };
 
 /** Owner-only explicit action; model/Sheet work never blocks the update handler. */
@@ -26,6 +27,9 @@ export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: 
   const directory = path.resolve(options.stateDir ?? path.join(DATA_DIR, "manual-meeting-questions"));
   const fetchMeeting = options.fetchMeeting ?? (() => fetchClubMeeting(env.announceSheetWebAppUrl || DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL));
   const generate = options.generate ?? generateMeetingDiscussion;
+  const readFocus=options.readFocus ?? (options.stateDir ? async()=>"" : readQuestionFocus);
+  const previewDir=options.stateDir ? path.join(options.stateDir,"previews") : undefined;
+  bot.action(questionControl, async ctx=>{ await controlQuestions(ctx,resolveBotCreatorTelegramUserId(env),previewDir); });
 
   const start = async (ctx: Context) => {
     const uid = ctx.from?.id;
@@ -73,20 +77,23 @@ export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: 
         try { await fs.writeFile(file, JSON.stringify(state), { flag: "wx", mode: 0o640 }); claimed = true; }
         catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return; throw error; }
         let topic = explicit;
+        let date="",time="";
         if (!topic) {
           await bot.telegram.sendMessage(uid, "📖 Читаю активную тему из Google Таблицы для вопросов…");
           phase = "sheet";
           const fetched = await fetchMeeting();
           if (!fetched.ok || !fetched.event.topic.trim()) throw new Error("sheet_unavailable");
           topic = fetched.event.topic.trim();
+          date=fetched.event.date; time=fetched.event.time;
         }
         state.topic = topic; state.status = "generating";
         await save();
         phase = "delivery";
         await bot.telegram.sendMessage(uid, `🗣 ${explicit ? "Тема" : "Тема из таблицы"}: ${topic}\nГотовлю 20 коротких вопросов с армянским переводом и проверяю, чтобы вероятные ответы не повторялись. Это может занять несколько минут.`);
-        // No note, payment details or publication destinations enter this job.
+        // Only the dedicated editorial field. No public footer, payment data or destinations.
+        const focus=await readFocus(topic,date,time).catch(()=>"");
         phase = "generation";
-        const result = await generate(topic, `Тема: ${topic}`, { ...options.queueOptions, privateHostDraft: true, onQueued: async jobId => {
+        const result = await generate(topic, `Тема: ${topic}`, { ...options.queueOptions, focus, privateHostDraft: true, onQueued: async jobId => {
           state.jobId = jobId; state.stage = "unknown";
           await save();
         } });
@@ -101,11 +108,9 @@ export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: 
         state.discussion = result.ok ? result.discussion : result.draft; state.reviewPassed = result.ok; state.jobId = result.jobId; state.status = "sending";
         await save();
         phase = "delivery";
-        for (const part of parts) {
-          await bot.telegram.sendMessage(uid, part);
-          state.deliveredParts = Number(state.deliveredParts) + 1;
-          await save();
-        }
+        await previewQuestions(bot.telegram,uid,topic,focus,result.ok?result.discussion:undefined,parts,{
+          directory:previewDir,onPart:async()=>{state.deliveredParts=Number(state.deliveredParts)+1;await save();},
+        });
         state.status = "sent";
         await save();
       } catch {
@@ -142,20 +147,20 @@ export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: 
         ctx.chat.id !== owner || !ctx.message || !("text" in ctx.message) || "forward_origin" in ctx.message) return;
     const topic = ctx.message.text.replace(/^\/restore_questions(?:@\w+)?(?:\s+|$)/i,"").trim();
     if (!topic) {
-      await ctx.reply("Формат команды для чата админов — /restore_questions и точная тема опубликованной встречи.");
+      await ctx.reply("Формат команды восстановления превью — /restore_questions и точная тема опубликованной встречи.");
       return;
     }
     const recovery = await restoreAdminQuestions(bot.telegram,owner,topic,ctx.update.update_id,{
-      ...options.queueOptions, stateDir: options.publicationStateDir,
+      ...options.queueOptions, stateDir: options.publicationStateDir, readFocus, previewDir,
     }).catch(()=>null);
     if (!recovery?.started) {
       await ctx.reply("Восстановление не запущено. Нужна одна публикация за последние сутки с этой темой и сбоем до начала отправки вопросов.");
       return;
     }
     void recovery.done.then(async result => {
-      if (result.ok) await bot.telegram.sendMessage(owner,"Проверенные вопросы доставлены в чат администраторов.");
+      if (result.ok) await bot.telegram.sendMessage(owner,"Превью готово. Список остаётся в личке до одобрения.");
     }).catch(()=>{});
-    await ctx.reply("Готовлю новую подборку для чата администраторов. Анонс повторно не публикую.");
+    await ctx.reply("Готовлю личное превью для одобрения. Анонс повторно не публикую.");
   });
 
   return { waitForIdle: async () => { while (running.size) await Promise.allSettled([...running.values()]); } };
@@ -164,7 +169,7 @@ export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: 
 // A manually entered status can block the spill formula, breaking both the
 // selected-event endpoint and signed header validation. Read only A:E of the
 // same club tab, never trust the stale flag and never alter the spreadsheet.
-export function parseMeetingRows(csv: string) {
+function csvRows(csv:string) {
   if (!csv || csv.length > 2_000_000) throw Error("invalid agenda size");
   const rows: string[][] = [];
   let row: string[] = [], cell = "", quoted = false;
@@ -182,6 +187,11 @@ export function parseMeetingRows(csv: string) {
   }
   if (quoted) throw Error("truncated agenda");
   if (cell || row.length) rows.push([...row,cell]);
+  return rows;
+}
+
+export function parseMeetingRows(csv: string) {
+  const rows=csvRows(csv);
   if (rows.shift()?.slice(0,5).join("|") !== "Дата|Время|Место|Тема|Примечание" ||
       !rows.length || rows.length>1998) throw Error("agenda schema");
   return rows.flatMap((cells, i) => {
@@ -221,3 +231,39 @@ export async function fetchClubMeeting(url: string, attempts = 2,
   try { return selectFutureSheetAnnouncement(await rows(),new Date()); }
   catch { return result; }
 }
+
+type FocusReader = (topic:string, date?:string, time?:string) => Promise<string>;
+const normalizedTopic = (s:string) => s.normalize("NFC").trim().replace(/\s+/gu," ").toLowerCase();
+function slot(date:string, time:string) {
+  const local = /^(\d{1,2})[.](\d{1,2})[.](?:20)?(\d\d)$/.exec(date.trim());
+  const iso = /^20(\d\d)-(\d\d)-(\d\d)$/.exec(date.trim());
+  const hm = /^(\d{1,2})[:-](\d\d)(?::00)?$/.exec(time.trim());
+  if (!hm || (!local && !iso)) return "";
+  return [local?.[3] ?? iso![1], local?.[2] ?? iso![2], local?.[1] ?? iso![3],hm[1],hm[2]].map(Number).join("-");
+}
+
+// Column E is the public footer. Only column G may become a private discussion brief.
+export function selectQuestionFocus(csv:string,topic:string,date="",time=""):string {
+  const rows = csvRows(csv);
+  const header = rows.shift();
+  if (header?.[0]!=="Дата" || header[1]!=="Время" || header[3]!=="Тема" || header[6]!=="Примечание к вопросам") throw Error("focus_schema");
+  const stamp = slot(date,time);
+  const found = rows.filter(row=>normalizedTopic(row[3]??"")===normalizedTopic(topic) &&
+    (!(date || time) || (!!stamp && slot(row[0]??"",row[1]??"")===stamp)));
+  if (found.length!==1) return "";
+  const note = found[0]![6]?.trim() ?? "";
+  if (note.length>4000) throw Error("focus_length");
+  return note;
+}
+
+export async function readQuestionFocus(topic:string,date?:string,time?:string) {
+  const root="https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/";
+  for(const query of ["export?format=csv&gid=0&range=A2:G1999","gviz/tq?tqx=out:csv&gid=0&range=A2:G1999&headers=1"]){
+    try {
+      const response=await fetch(root+query,{headers:{"Cache-Control":"no-cache"},signal:AbortSignal.timeout(12000)});
+      if(response.ok) return selectQuestionFocus(await response.text(),topic,date,time);
+    } catch { /* Do not log sheet contents. */ }
+  }
+  throw Error("focus_unavailable");
+}
+

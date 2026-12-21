@@ -1,4 +1,4 @@
-import { fetchClubMeeting } from "./registerMeetingQuestions.js";
+import { fetchClubMeeting, readQuestionFocus } from "./registerMeetingQuestions.js";
 import { Markup, type Context, type Telegraf } from "telegraf";
 import { Input } from "telegraf";
 import type { PrismaClient } from "@prisma/client";
@@ -18,7 +18,8 @@ import {
 } from "./generateAnnounce.js";
 import { clearAwaitingAnnouncePromptReplace } from "./announcePromptAwait.js";
 import { publishAnnounceApproved } from "./publishApproved.js";
-import { startMeetingDiscussionAfterPublish, type DiscussionOptions } from "./meetingDiscussion.js";
+import { transcribeScheduleVoice } from "../schedule/voice.js";
+import { captureQuestionDirection, startMeetingDiscussionAfterPublish, type DiscussionOptions } from "./meetingDiscussion.js";
 import { extractAnnouncementTopic } from "../broadcaster/announcementTopic.js";
 import { renderAnnouncePoster } from "./renderAnnouncePoster.js";
 import { generateSubscriptionAnnouncePhoto, usesSubscriptionAnnouncePhoto } from "./subscriptionPhoto.js";
@@ -375,6 +376,9 @@ export function registerAwaitingAnnounceBriefCapture(
 ): void {
   bot.use(async (ctx, next) => {
     const uid = ctx.from?.id;
+    if (await captureQuestionDirection(ctx,resolveBotCreatorTelegramUserId(env),{
+      transcribe: voice=>transcribeScheduleVoice(ctx.telegram,voice,aiKeys,env.telegramProxyUrl),
+    })) return;
     const msg = ctx.message;
     if (!uid || !msg || !("text" in msg) || ctx.chat?.type !== "private") return next();
 
@@ -503,9 +507,15 @@ export function registerPreflightPoster(
     if (!pub.testOnly) {
       const topic = extractAnnouncementTopic(d.sourceBrief) ?? extractAnnouncementTopic(d.postText) ?? d.fields.title.trim();
       try {
-        const dispatch = await startMeetingDiscussionAfterPublish(bot.telegram, uid, d.preflightMessageId, topic, pub, discussionOptions);
+        const reviewerId = resolveBotCreatorTelegramUserId(env);
+        if (!reviewerId) throw Error("missing_question_owner");
+        const date=d.sourceBrief?.match(/^Дата:[ \t]*(.+)$/imu)?.[1]?.trim() ?? "";
+        const time=d.sourceBrief?.match(/^Время:[ \t]*(.+)$/imu)?.[1]?.trim() ?? "";
+        const dispatch = await startMeetingDiscussionAfterPublish(bot.telegram, uid, d.preflightMessageId, topic, pub, {
+          ...discussionOptions,reviewerId,readFocus:discussionOptions?.readFocus ?? (t=>readQuestionFocus(t,date,time)),
+        });
         if (dispatch.started) {
-          okNote += "\n🗣 Готовлю 20 вопросов для чата администраторов.";
+          okNote += "\n🗣 Готовлю личное превью для создателя клуба. Вопросы уйдут в чат админов только после отдельного одобрения.";
         } else if (dispatch.reason !== "duplicate") {
           okNote += "\n⚠️ Не удалось определить тему для вопросов.";
         }
@@ -615,5 +625,3 @@ export function registerPreflightPoster(
     await edit.catch(() => ctx.reply(note));
   });
 }
-
-
