@@ -205,11 +205,18 @@ if desk.upcoming(m):
             checks=sorted(job.glob('review-*.json'),key=lambda p:p.stat().st_mtime)
             if checks and not checks[-1].is_symlink():
                 last=json.loads(checks[-1].read_bytes())
-                report('EDITORIAL checks',*[k for k in ['focusUsed','noFoodDrift','meeting','images','questions'] if last.get(k) is True])
+                reasons={'unseen':'не (?:вижу|видн|получ|прилож|удалос|доступ|откры)|недоступ|невозможно|отсутств','caption':'подпис|описан|сцен|соответств|несовпад|совпад','document':'документ|вымыш|историч|искусств|выда[её]т','composition':'артефакт|пальц|пальц|кист|анатом|надпис|букв|искаж|лиц[оа]|рук|кадр','source':'источник|ссылк|факт|подтвержд','translate':'перевод|армянск|значени|язык','food':'застоль|кухн|угощен|еда|пищ|напитк|кофе|чашк|столом'}
+                for check in checks[-3:]:
+                    if check.is_symlink(): continue
+                    v=json.loads(check.read_bytes())
+                    comments=str(v.get('remarks',[])).casefold()
+                    report('EDITORIAL reasons',*[tag for tag,rex in reasons.items() if re.search(rex,comments)])
+                report('EDITORIAL generated images',sum('ИИ' in json.loads(f.read_bytes()).get('rights','') for f in job.glob('photo-*.json') if not f.is_symlink()))
+                report('EDITORIAL checks',*[k for k in ['focusUsed','noFoodDrift','meeting','images','questions','copy','armenian','facts','layout'] if last.get(k) is True])
             progress=job/'progress.json'
             if progress.is_file() and not progress.is_symlink():
                 reason=json.loads(progress.read_bytes()).get('reason','')
-                if re.fullmatch('[a-zA-Z_0-9]{1,40}',reason): report('EDITORIAL hold',reason)
+                if re.fullmatch('[a-zA-Z_0-9]{1,40}',reason) and not (job/'collected.json').exists(): report('EDITORIAL hold',reason,int(json.loads(progress.read_bytes()).get('attempts',0)))
             report('EDITORIAL progress',[(name,len(list(job.glob(name+'*.json')))) for name in ['copy-','photo-','review-','ready','progress']])
 
 def verify_discussions():
