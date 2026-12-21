@@ -15,14 +15,14 @@ export type Version = { article: ArticleDraft; dir: string; hash: string };
 export const WORDS_PER_MINUTE = 180;
 export const MAX_WORDS = WORDS_PER_MINUTE * 4;
 
-// Keep in sync with desk.word_count, including the public question block and image credits.
+// Keep in sync with desk.word_count, including the public question block and captions.
 export function articleWords(a:ArticleDraft) {
   const parts=["Вернатун",a.tag,a.title,"Источники"];
   const first=a.blocks[0];
   if (first?.type!=="p" || first.text!==a.description) parts.push(a.description);
   for (const source of a.sources) parts.push(source.title);
   for (const b of a.blocks) {
-    if (b.type==="image") parts.push(...(b.caption!==undefined ? [b.caption.trim()||b.alt.trim(),"Фото 1"] : [b.alt,b.rights]));
+    if (b.type==="image") parts.push(...(b.caption!==undefined ? [b.caption.trim()||b.alt.trim()] : [b.alt,b.rights]));
     else parts.push(b.text);
   }
   return parts.join(" ").match(/[\p{L}\p{N}]+/gu)?.length ?? 0;
@@ -59,7 +59,7 @@ export async function renderArticle({article: a, dir}: Version) {
   if (a.description && a.blocks[0]?.type === "p" && a.blocks[0].text !== a.description)
     lines.push(`<p><i>${esc(a.description)}</i></p>`);
   const media: { id:string; media: {type:"photo";media:string} }[] = [];
-  const photoLinks:string[]=[];
+  const photoSources = new Set<string>();
   const attachments: Record<string, ReturnType<typeof Input.fromBuffer>> = {};
   let images = 0, afterParagraph = false, hasInterior = false, seenParagraph = false, bytes = 0;
   for (const block of a.blocks) {
@@ -89,7 +89,7 @@ export async function renderArticle({article: a, dir}: Version) {
         if (!label) throw Error("Missing image caption");
         const credit=`<figcaption>${esc(label)}</figcaption>`;
         lines.push(`<figure><img src="${url}"/>${credit}</figure>`);
-        photoLinks.push(`<a href="${https(block.origin.source)}">Иллюстрация ${images}</a>`);
+        photoSources.add(https(block.origin.source).split("#")[0]!);
       } else {
         lines.push(`<figure><img src="${url}"/><figcaption>${esc(block.alt)}<cite>${esc(block.rights)}</cite></figcaption></figure>`);
       }
@@ -102,11 +102,22 @@ export async function renderArticle({article: a, dir}: Version) {
     } else throw Error("Invalid text block");
   }
   if (!hasInterior) throw Error("An image between paragraphs is required");
-  if (a.sources.length) {
+  // Old drafts may mix media URLs into the bibliography. Never emit those
+  // links, even when the article is reopened or forwarded to the channel.
+  const sources = a.sources.filter(({url}) => {
+    const u = new URL(url);
+    let file: string;
+    try { file = decodeURIComponent(u.pathname).replace(/\/+$/, ""); }
+    catch { return false; }
+    return !photoSources.has(https(url).split("#")[0]!) &&
+      !["upload.wikimedia.org","images.metmuseum.org","live.staticflickr.com","openverse.org"].includes(u.hostname) &&
+      !/(?:\.(?:jpe?g|png|gif|webp|tiff?|avif|svg)|\/(?:File|Файл|Պատկեր):[^/]*)$/iu.test(file) &&
+      !(u.hostname==="commons.wikimedia.org" && /file:/i.test(u.searchParams.get("title") ?? ""));
+  });
+  if (sources.length) {
     const ending=lines.at(-21)==="<h2>5 слов к встрече</h2>" ? lines.splice(-21) : lines.at(-8)==="<h2>7 вопросов для обсуждения</h2>" ? lines.splice(-8) : [];
     lines.push("<hr/><h3>Источники</h3>");
-    for (const src of a.sources) lines.push(`<p><a href="${https(src.url)}">${esc(src.title)}</a></p>`);
-    if (photoLinks.length) lines.push("<p>"+photoLinks.join(" · ")+"</p>");
+    for (const src of sources) lines.push(`<p><a href="${https(src.url)}">${esc(src.title)}</a></p>`);
     lines.push(...ending);
   }
   const html = lines.join("\n");

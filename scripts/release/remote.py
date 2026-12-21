@@ -172,7 +172,7 @@ def verify_catalogs():
         result=command('sudo','-n','-u','vernatun-announce','-g','vernatun-articles','python3','-B','-',cwd=EDITORIAL,timeout=110,input='''
 import produce
 if hasattr(produce,'web_photos'):
-    items=produce.reserve(dict(title='Дружба',visualCues='friends conversation'),[])[:2] if hasattr(produce,'reserve') else produce.web_photos(['Yerevan','Armenia'],set(),True)
+    items=produce.reserve(dict(paragraph='Туманян'),[])[:2] if hasattr(produce,'reserve') else produce.web_photos(['Yerevan','Armenia'],set(),True)
     print(len(items))
 ''').strip()
         report('EDITORIAL catalog sample',result if result in ('0','1','2') else 'unavailable')
@@ -201,7 +201,7 @@ def inspect_editorial():
             if not blocks or blocks[0].get('text')!=article['description']: parts.append(article['description'])
             parts.extend(s['title'] for s in article['sources'])
             for b in blocks:
-                parts.extend([b['caption'],'Иллюстрация 1'] if 'caption' in b else [b.get('text',''),b.get('alt',''),b.get('rights','')])
+                parts.extend([b['caption'] or b['alt']] if 'caption' in b else [b.get('text',''),b.get('alt',''),b.get('rights','')])
             count=len(re.findall(r'[^\W_]+',' '.join(parts)))
             revision=article['revision']
             food=re.compile(r'(?iu)\b(?:ед[ауыеой]|пищ\w*|блюд\w*|кухн\w*|застоль\w*|угоща\w*|долм\w*|толм\w*|лаваш\w*|шашлык\w*|рецепт\w*|кофе\w*|пирог\w*|выпечк\w*|хлеб\w*|суп[ауы]?|сыр[ауы]?|ресторан\w*|кафе|обед\w*|ужин\w*|готовить|чай|чая|чаем|чашк\w*|хоровац\w*|абрикос\w*|гранат\w*)\b')

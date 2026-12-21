@@ -2,7 +2,7 @@
 import stat, unicodedata, csv, hashlib, io, json, os, re, subprocess, tempfile, time
 from datetime import datetime, timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, unquote
 from zoneinfo import ZoneInfo
 
 ROOT = Path('/var/lib/vernatun-articles')
@@ -64,7 +64,7 @@ def word_count(article):
     if not blocks or blocks[0].get('text')!=article['description']: parts.append(article['description'])
     parts.extend(s['title'] for s in article['sources'])
     for b in blocks:
-        if b['type']=='image' and 'caption' in b: parts.extend([b['caption'],'Фото 1'])
+        if b['type']=='image' and 'caption' in b: parts.append(b['caption'] or b['alt'])
         else: parts.extend([b.get('alt',''),b.get('rights','')] if b['type']=='image' else [b['text']])
     return len(re.findall(r'[^\W_]+',' '.join(parts)))
 
@@ -78,6 +78,8 @@ def image_feedback(comment):
 def image_only(comment):
     if comment.startswith(IMAGE_ONLY): return True
     if not image_feedback(comment): return False
+    # Removing photo credits is a presentation change, not an edit to sources.
+    comment=re.sub(r'(?iu)\bссылк\w*\s+(?:на|к)\s+(?:(?:отдельн|сам|эти|все|кажд)\w*\s+){0,3}(?:картин|изображ|фото|иллюстр|сним|кадр)\w*','',comment)
     # A compliment about the text does not request a rewrite.
     return not bool(re.search(r'(?iu)(?:исправ|замени|добав|перепиш|сократ|поменя|измени|убери|обнов|поправ|передела)\w*\s+(?:ещ[её]\s+|также\s+|сам\w*\s+)?(?:текст|заголов|названи|абзац|начало|вступлен|лид\b|финал|вопрос|слов[ао]|перевод|формулировк|источник|ссылк)|(?:текст|абзац|вопрос|заголовок)\s+(?:нужно\s+)?(?:исправ|поменя|измени|сократ|перепиш)|(?:ошибк|опечатк)\w*\s+в\s+(?:стать|текст|вопрос|блок)',comment))
 
@@ -183,7 +185,7 @@ def food_drift(a,meta):
     return any(FOOD_SCENE.search(part) for part in parts)
 
 
-def sources(raw):
+def sources(raw,*,preserve=False):
     require(isinstance(raw,list) and 2<=len(raw)<=3)
     result=[]
     for item in raw:
@@ -191,6 +193,11 @@ def sources(raw):
         u=urlsplit(url)
         require(u.scheme=='https' and u.hostname and '.' in u.hostname and not u.username and not u.password
                 and not u.port and len(url)<1200 and not re.search(r'[\s\\<>]',url))
+        # Bibliography is for research only. Media provenance lives in origin.
+        path=unquote(u.path).rstrip('/')
+        require(preserve or (u.hostname not in ('upload.wikimedia.org','images.metmuseum.org','live.staticflickr.com','openverse.org')
+                and not re.search(r'(?i)(?:\.(?:jpe?g|png|gif|webp|tiff?|avif|svg)|/(?:File|Файл|Պատկեր):[^/]*)$',path)
+                and not (u.hostname=='commons.wikimedia.org' and re.search(r'(?i)\bfile:',unquote(u.query)))),'image_source')
         require(url not in [x['url'] for x in result])
         result.append(dict(title=u.hostname,url=url))
     return result
@@ -237,6 +244,54 @@ def check_lesson(blocks):
             require(key and key not in seen,'repeat')
             seen.add(key)
 
+# Only concrete names and distinctive details qualify. Generic terms cannot
+# establish a match even when the same word appears in the text and catalog.
+GENERIC=re.compile(r'(?iu)(?:file|image|photo|portrait|unknown|picture|people|men|women|woman|man|young|old|group|girls?|boys?|famil\w*|together|friends?\w*|reunion|meet\w*|convers\w*|discussion|talk\w*|hug\w*|embrac\w*|armenia\w*|with|and|the|jpg|jpeg|png|люд\w*|женщин\w*|мужчин\w*|человек\w*|девуш\w*|друз\w*|друг\w*|друж\w*|вместе|знаком\w*|общени\w*|разговор\w*|бесед\w*|встреч\w*|объя\w*|обним\w*|близк\w*|семь\w*|памят\w*|воспомин\w*|портрет\w*|фото\w*|армени\w*|армян\w*)')
+
+def details(value):
+    return [t for t in re.findall(r'[^\W\d_]{3,}',value) if not GENERIC.fullmatch(t)]
+
+def excerpt(fragment,text):
+    return (isinstance(fragment,str) and 3<=len(fragment.strip())<=150 and
+            bool(re.search(r'(?<!\w)'+re.escape(fragment.strip())+r'(?!\w)',text.replace('_',' '),re.I)))
+
+# Compare names across the three scripts used in the article and catalogs.
+# This is a rejection filter, never a substitute for looking at the image.
+ROMAN=dict(zip('абвгдеёжзийклмнопрстуфхцчшщъыьэюя',
+               'a b v g d e e zh z i i k l m n o p r s t u f kh ts ch sh shch . y . e yu ya'.split()))
+ROMAN.update(zip('աբգդեզէըթժիլխծկհձղճմյնշոչպջռսվտրցւփքօֆ',
+                 'a b g d e z e e t zh i l kh ts k h dz gh ch m y n sh o ch p j r s v t r ts v p k o f'.split()))
+def name_key(word):
+    word=word.casefold().replace('ու','u')
+    if word in ('республики','հանրապետության'): return 'republic'
+    if word in ('площадь','հրապարակ'): return 'square'
+    roman=''.join(ROMAN.get(c,c) for c in word).replace('.','')
+    return roman.replace('ian','yan').replace('ye','e').replace('kh','h')
+
+def check_subject(info,paragraph):
+    anchor=info.get('anchor','')
+    identity=info.get('identity','')
+    require(excerpt(anchor,paragraph) and anchor in paragraph and details(anchor),'paragraph_anchor')
+    require(excerpt(identity,info.get('title','')) and details(identity),'catalog_subject')
+    # A name should survive Russian case endings in the caption. Translation
+    # of the original catalog title is checked separately by the visual editor.
+    keys=[w.casefold() for w in details(anchor)]
+    caption=[w.casefold() for w in details(info['name'])]
+    require(any(x==y or (len(x)>=5 and len(y)>=5 and x[:5]==y[:5])
+                for x in keys for y in caption),'caption_subject')
+    names=[name_key(w) for w in details(anchor) if w[0].isupper()]
+    if info['kind']=='portrait':
+        require(names,'portrait_name')
+        names=names[-1:]  # a shared given name alone cannot attest a surname
+    if names:
+        documented=[name_key(w) for w in details(identity)]
+        def matches(n,d):
+            return n==d or (len(d)>=4 and n.startswith(d) and n[len(d):] in ('a','u','om','e','i','y','ya','ov','am','ah'))
+        require(any(matches(n,d) and any(matches(n,name_key(w)) for w in caption)
+                    for n in names for d in documented),'wrong_subject')
+    if info['kind']=='scene':
+        require(len(set(keys))>=2 or any(w[0].isupper() for w in details(anchor)),'generic_scene')
+
 def valid_media(b):
     info=b['origin']
     url=urlsplit(info['source'])
@@ -279,7 +334,7 @@ def validate(a,meta,rev):
     require(re.fullmatch('[a-z0-9]+(?:-[a-z0-9]+)*',a['slug']) and len(a['slug'])<130)
     require(8<=len(a['title'])<=180 and 25<=len(a['description'])<=420)
     if MEETING_ID.fullmatch(meta['id']):
-        require(meta['kind']=='meeting' and sources(a['sources'])==a['sources'])
+        require(meta['kind']=='meeting' and sources(a['sources'],preserve=a.get('imageOnly') is True)==a['sources'])
         require(a.get('topicChecked') is True and re.fullmatch('[0-9a-f]{64}',a.get('briefVersion','')),'topic_review')
         if a.get('format')==FORMAT:
             check_lesson(a['blocks'])
@@ -295,12 +350,20 @@ def validate(a,meta,rev):
             require(blocks[i-1]['type']=='p' and b['alt'].strip() and b['rights'].strip())
             require(re.fullmatch(r'media/v'+str(rev)+r'-[0-9a-f]{64}\.(jpg|png)',b['file']) and b['file']==b['url'])
             require(b['sha256'] in b['file'])
-            if a.get('format')==FORMAT: valid_media(b)
+            if a.get('format')==FORMAT:
+                valid_media(b)
+                check_subject(b['origin'],blocks[i-1]['text'])
+                require(a.get('imageOnly') is True or all(s['url'].split('#')[0]!=b['origin']['source'].split('#')[0] for s in a['sources']),'image_source')
             photos.append(b)
         else: require(b['type'] in ('p','h2') and 2<=len(b['text'].strip())<=1000)
     require(1<=len(photos)<=4 and len({b['file'] for b in photos})==len(photos))
     require(1100<=sum(len(b.get('text','')) for b in blocks)<=14500)
     return photos
+PHOTO_POLICY='illustrations-v5'
+
+def checked_gallery(a):
+    return a.get('illustrationsChecked') is True and a.get('photoPolicy')==PHOTO_POLICY
+
 def import_ready(d,jobs=JOBS):
     job=requested(d)
     if not job: return
@@ -308,10 +371,12 @@ def import_ready(d,jobs=JOBS):
     src=jobs/(d.name+'-'+str(rev))
     if not src.is_dir() or src.is_symlink() or not (src/'ready.json').is_file(): return
     a=read(src/'ready.json')
-    if MEETING_ID.fullmatch(d.name): require(a.get('format')==FORMAT)
+    if MEETING_ID.fullmatch(d.name):
+        if not checked_gallery(a): return  # previous engine, await a fresh review
+        require(a.get('format')==FORMAT)
     images=validate(a,read(d/'meta.json'),rev)
     if MEETING_ID.fullmatch(d.name):
-        require(a.get('illustrationsChecked') is True)
+        if a.get('imageOnly'): require(job[1].get('format')==FORMAT,'missing_original')
         if job[1].get('format')==FORMAT and (image_only(job[2]) or a.get('imageOnly')):
             require(text_payload(a)==text_payload(job[1]),'copy_changed')
         if job[1] and image_feedback(job[2]):
