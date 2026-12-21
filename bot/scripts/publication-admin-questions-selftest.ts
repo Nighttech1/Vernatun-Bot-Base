@@ -115,7 +115,8 @@ try {
   assert.equal(packets[0]!.id, owner);
   assert.equal(packets[0]!.text.match(/^\d+\. /gm)?.length, 20);
   assert.equal((await fs.readdir(path.join(directory, "queue"))).filter(n => n.endsWith(".json")).length, 0);
-  assert.ok(await fs.stat(path.join(directory, "archive.json")));
+  const published=JSON.parse(await fs.readFile(path.join(directory, "archive.json"),"utf8"));
+  assert.ok(Date.parse(published.approvedAt)<=Date.parse(published.publishedAt));
   console.log("OK publication-admin-questions: approved channel + chat, duplicate approval, private preview only");
 } finally {
   Object.assign(fs, { mkdir: originalMkdir, writeFile: originalWriteFile });

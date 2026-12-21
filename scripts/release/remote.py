@@ -101,8 +101,8 @@ def wait_ready(idle=False):
     raise RuntimeError('worker not ready or still processing jobs')
 
 # New files join the inventory only if their exact live baseline matches.
-OLD_BOT='a8f4737725bdc8e5d1e2136741357acc13c6d607'
-BASELINE='eeda7479a2de3d50a36947e302dd695a6d0304f4'
+OLD_BOT='7df149907d1230ce6f862cb724c77832ad52a2a5'
+BASELINE='3c81fa6035ab963c19e9a2339d726f4a2055bf33'
 EXTRA={
     "src/organizer/creatorConversation.ts": "cbf7f6bb14aa84927885afbd9834e59ea41e0c1028a1bdfc80d7861153a0af4c",
     "dist/organizer/creatorConversation.js": "d6991c2b5f74e37a73059eed26711d8eab8c9ac8c63f4e85af5e19fa72b57b96",
@@ -147,21 +147,36 @@ EXTRA.update({
     "dist/content/articleAnnouncements.d.ts": "3e0f71df603c98353f8977a0ff8bb4b0ebdf5b6165e448feca2837fc652ce4c5",
     "dist/content/articleAnnouncements.d.ts.map": "5517426ea18873e3a7a27e5b8def7090c0f0a60d1b44db948e84da83f070b588"
 })
+EXTRA.update({
+    "src/modules/broadcaster/lastMeetingAnnounce.ts": "08f22bd1151f28c9153e2034f6f9034e2dab2a22f21672619f47cd099944ae36",
+    "dist/modules/broadcaster/lastMeetingAnnounce.js": "0fa0c10c7c902e1a6e85abc7c0189f3022e1ca92183441ef02aa2f5ad6d06dd5",
+    "dist/modules/broadcaster/lastMeetingAnnounce.js.map": "c2281dc89be914211c6c01b6f7fb89070098fbb1aacb06a20e398adb7b5f594b",
+    "dist/modules/broadcaster/lastMeetingAnnounce.d.ts": "4f3bc64f549ef122e0e41e0761c73cfa5561222b329866fa1d65255591886517",
+    "dist/modules/broadcaster/lastMeetingAnnounce.d.ts.map": "1a5c435abf19df7e90a3dd70f9a99b5b019955d50e7970aed1adddf3cb9807e7",
+    "src/modules/preflightPoster/publishApproved.ts": "dcb30aa600020c287c2e095fa7de93f7078e2cf1dcd43971dd5e7b088b256ae0",
+    "dist/modules/preflightPoster/publishApproved.js": "c7051524865088d8bc144a56b6604a401e85b930348110a168cf5e3c929cb431",
+    "dist/modules/preflightPoster/publishApproved.js.map": "6733a86502b0a64aa0af149b2ecbd0d268a67f5f0480c8df3b71e0dd5619a0d8",
+    "dist/modules/preflightPoster/publishApproved.d.ts": "62e2f9f8c368952cb342022bf14b39f4f783c51c1ff8117933c913f99665790b",
+    "dist/modules/preflightPoster/publishApproved.d.ts.map": "b89e269757a981c69fb90f6efe5e5d1a54df46e5f924ae2283018ad3417a82c2",
+    "src/help/familyMenu.ts": "733f244c322550776eeb465be7ff631020cefbda74b5968c6c05b2349e203412",
+    "dist/help/familyMenu.js": "c5fdde51dbd5d3d4e58fe0e3e098ab33015b3d95a6992f31339ea11109863898",
+    "dist/help/familyMenu.js.map": "5aa359f20674ac6f9d10a877540ac0e1c7c8215e81989b6b628aa5d6153ebaae",
+    "dist/help/familyMenu.d.ts": "b94989ea61eb6dd0161e9a9b72f71ba18bb88b3ae7b4fd240fdbaf81766eddb4",
+    "dist/help/familyMenu.d.ts.map": "349991ae9dd46382929d8735616dfece7a9b894a742cf57a7763a670d1eb2b28"
+})
 EDITORIAL=Path('/opt/vernatun-editorial/current')
 TIMERS=['vernatun-article-import.timer','vernatun-article-author.timer']
-def image_inventory():
-    for m in ['modules/broadcaster/lastMeetingAnnounce','modules/preflightPoster/publishApproved','help/familyMenu']:
-        for key in ['src/'+m+'.ts']+['dist/'+m+'.'+e for e in ['js','js.map','d.ts','d.ts.map']]:
-            report('BASEPIN',key,digest(BOT/key) if (BOT/key).is_file() else '-')
-    for url in [
-        'https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrsearch=Yerevan&gsrlimit=2&prop=imageinfo&iiprop=url%7Cextmetadata&iiurlwidth=1280',
-        'https://api.artic.edu/api/v1/artworks/search?q=friends&query%5Bterm%5D%5Bis_public_domain%5D=true&fields=id,title,image_id,is_public_domain&limit=3',
-        'https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&isPublicDomain=true&q=friends',
-        'https://api.openverse.org/v1/images/?q=Yerevan&license=cc0,pdm&page_size=5']:
-        try:
-            raw=command('sudo','-n','-u','vernatun-announce','curl','--max-time','10','-sL','-A','VernatunEditorial/1.0 (https://vernatunspeakclub.com)','-w','%{http_code}',url,timeout=12)
-            report('EDITORIAL media',url.split('/')[2],raw[-3:] if raw[-3:].isdigit() else 'error',len(raw))
-        except Exception: report('EDITORIAL media',url.split('/')[2],'unavailable')
+def verify_catalogs():
+    # Read-only smoke test, without model calls, publication or saving any media.
+    try:
+        result=command('sudo','-n','-u','vernatun-announce','-g','vernatun-articles','python3','-B','-',cwd=EDITORIAL,timeout=110,input='''
+import produce
+if hasattr(produce,'web_photos'):
+    items=produce.web_photos(['Yerevan','Armenia'],set(),True)
+    print(len(items))
+''').strip()
+        report('EDITORIAL catalog sample',result if result in ('0','1','2') else 'unavailable')
+    except Exception: report('EDITORIAL catalog sample unavailable')
 def inspect_editorial():
     for unit in TIMERS: command('systemctl','is-active','--quiet',unit)
     root=Path('/var/lib/vernatun-articles')
@@ -186,13 +201,13 @@ def inspect_editorial():
             if not blocks or blocks[0].get('text')!=article['description']: parts.append(article['description'])
             parts.extend(s['title'] for s in article['sources'])
             for b in blocks:
-                parts.extend([b.get('text',''),b.get('alt',''),b.get('rights','')])
+                parts.extend([b['caption'],'Иллюстрация 1'] if 'caption' in b else [b.get('text',''),b.get('alt',''),b.get('rights','')])
             count=len(re.findall(r'[^\W_]+',' '.join(parts)))
             revision=article['revision']
             food=re.compile(r'(?iu)\b(?:ед[ауыеой]|пищ\w*|блюд\w*|кухн\w*|застоль\w*|угоща\w*|долм\w*|толм\w*|лаваш\w*|шашлык\w*|рецепт\w*|кофе\w*|пирог\w*|выпечк\w*|хлеб\w*|суп[ауы]?|сыр[ауы]?|ресторан\w*|кафе|обед\w*|ужин\w*|готовить|чай|чая|чаем|чашк\w*|хоровац\w*|абрикос\w*|гранат\w*)\b')
             report('EDITORIAL revision',revision,'food markers',sum(len(food.findall(x)) for x in parts),'body blocks',sum(bool(food.search(b.get('text',''))) for b in blocks[:-8]),'preview', (entry/f'preview-{revision}.json').is_file())
             report('EDITORIAL reading',count,'words', (count+179)//180,'min','published' if (entry/f'telegram-{revision}.json').is_file() else 'not published', 'decided' if (entry/f'decision-{revision}.json').is_file() else 'undecided')
-            report('EDITORIAL review',article.get('reviewedByEditor') is True,'questions',sum(1 for b in blocks[-7:] if b.get('text','').endswith('?')))
+            report('EDITORIAL review',article.get('reviewedByEditor') is True,'questions',sum(1 for b in blocks[-14:] if b.get('text','').endswith('?')) if article.get('languageChecked') else sum(1 for b in blocks[-7:] if b.get('text','').endswith('?')), 'bilingual',article.get('languageChecked') is True)
         jobs=Path('/var/lib/vernatun-article-jobs')
         job=jobs/(entry.name+'-'+str(revision))
         if (jobs/(entry.name+'-'+str(revision+1))).is_dir(): job=jobs/(entry.name+'-'+str(revision+1))
@@ -225,7 +240,7 @@ if desk.upcoming(m):
                     comments=str(v.get('remarks',[])).casefold()
                     report('EDITORIAL reasons',*[tag for tag,rex in reasons.items() if re.search(rex,comments)])
                 report('EDITORIAL generated images',sum('ИИ' in json.loads(f.read_bytes()).get('rights','') for f in job.glob('photo-*.json') if not f.is_symlink()))
-                report('EDITORIAL checks',*[k for k in ['focusUsed','noFoodDrift','meeting','images','questions','copy','armenian','facts','layout'] if last.get(k) is True])
+                report('EDITORIAL checks',*[k for k in ['focusUsed','noFoodDrift','meeting','images','questions','copy','armenian','facts','layout','translations','captions','vocabulary'] if last.get(k) is True])
             progress=job/'progress.json'
             if progress.is_file() and not progress.is_symlink():
                 reason=json.loads(progress.read_bytes()).get('reason','')
@@ -777,7 +792,7 @@ class Delivery:
                 else: self.check(self.s['history'][-1],True)
                 require(not self.tx.exists(),'interrupted transaction, recover in apply')
                 self.rotate(True)
-                if not self.mini and BOT==Path("/opt/vernatun-bot/bot"): image_inventory(); inspect_editorial(); verify_discussions()
+                if not self.mini and BOT==Path("/opt/vernatun-bot/bot"): inspect_editorial(); verify_discussions()
                 probe()
                 report('preview OK, uploaded 0 bytes of release data, removed none')
                 return
@@ -824,7 +839,7 @@ class Delivery:
                 self.rotate()
                 self.show()
                 if not self.mini and BOT==Path("/opt/vernatun-bot/bot"):
-                    try: verify_discussions(); inspect_editorial()
+                    try: verify_discussions(); inspect_editorial(); verify_catalogs()
                     except Exception: report('supplementary read-only checks unavailable')
                 report('release health OK')
             finally:

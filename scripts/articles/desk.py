@@ -64,21 +64,29 @@ def word_count(article):
     if not blocks or blocks[0].get('text')!=article['description']: parts.append(article['description'])
     parts.extend(s['title'] for s in article['sources'])
     for b in blocks:
-        parts.extend([b.get('alt',''),b.get('rights','')] if b['type']=='image' else [b['text']])
+        if b['type']=='image' and 'caption' in b: parts.extend([b['caption'],'Фото 1'])
+        else: parts.extend([b.get('alt',''),b.get('rights','')] if b['type']=='image' else [b['text']])
     return len(re.findall(r'[^\W_]+',' '.join(parts)))
 
 def shorten(count):
-    return f'Сейчас {count} слов. Сократи материал до 600–650 слов целиком, сохрани смысл, армянский контекст и семь вопросов.'
+    return f'Сейчас {count} слов. Сократи до 550–630 слов целиком. Сохрани смысл, пять слов и семь пар вопросов.'
 
 def requested(d):
     a=read(d/'article.json')
-    if not a: return 1,{},''
+    request=read(d/'article-request.json')
+    launched=(request.get('id')==d.name and request.get('format')==FORMAT and
+              (request.get('mode')=='manual' or (request.get('mode')=='auto' and 0<request.get('due',0)<=time.time()*1000)))
+    if not a:
+        if MEETING_ID.fullmatch(d.name) and not launched: return None
+        return 1,{},''
     rev=a['revision']
     vote=read(d/f'decision-{rev}.json')
     if (not vote and MEETING_ID.fullmatch(d.name) and a.get('status')=='review'
         and not any((d/f'{key}-{rev}.json').exists() for key in ('site','telegram','telegram-sending'))):
+        if launched and a.get('format')!=FORMAT:
+            return rev+1,a,'Сохрани тему и удачные места текста, обнови иллюстрации и языковые блоки.'
         if word_count(a)>MAX_WORDS: return rev+1,a,shorten(word_count(a))
-        if a.get('topicChecked') is not True and upcoming(read(d/'meta.json')):
+        if launched and a.get('topicChecked') is not True and upcoming(read(d/'meta.json')):
             return rev+1,a,'Напиши заново по текущему пояснению встречи. Раскрой смысл темы через людей и их истории. Не повторяй старый сюжет.'
     if vote.get('action')=='changes' and vote.get('id')==d.name and vote.get('revision')==rev and vote.get('hash')==sha((d/'article.json').read_bytes()) and vote.get('comment','').strip():
         return rev+1,a,vote['comment'][:4000]
@@ -161,6 +169,64 @@ def sources(raw):
         result.append(dict(title=u.hostname,url=url))
     return result
 
+VOCAB='5 слов к встрече'
+FORMAT='meeting-hy-ru-v1'
+WORD=re.compile(r"([Ա-Ֆա-և]+(?:[-֊][Ա-Ֆա-և]+)*) \[([а-яёА-ЯЁ́ʼ’' -]{1,80})\] — ([А-ЯЁа-яё][^\n]{0,99})")
+def lesson(words,questions):
+    require(isinstance(words,list) and len(words)==5 and isinstance(questions,list) and len(questions)==7,'lesson_size')
+    tail=[dict(type='h2',text=VOCAB)]
+    for item in words:
+        tail.append(dict(type='p',text=f"{item['hy'].strip()} [{item['pron'].strip()}] — {item['ru'].strip()}"))
+    tail.append(dict(type='h2',text=HEADING))
+    for i,pair in enumerate(questions,1):
+        tail.extend([dict(type='p',text=f"{i}. {pair['hy'].strip()}"),dict(type='p',text=pair['ru'].strip())])
+    check_lesson(tail)
+    return tail
+
+def check_lesson(blocks):
+    require(len(blocks)>=21 and blocks[-21]==dict(type='h2',text=VOCAB) and blocks[-15]==dict(type='h2',text=HEADING),'sections')
+    require(not any(b.get('text') in (VOCAB,HEADING) for b in blocks[:-21]))
+    words=set()
+    for b in blocks[-20:-15]:
+        m=WORD.fullmatch(b['text'])
+        require(b['type']=='p' and m and re.search('[а-яё]',m[2],re.I) and not re.search('[Ա-և]|[?՞]',m[3]),'word')
+        words.add(m[1].casefold())
+    require(len(words)==5,'duplicate_word')
+    seen=set()
+    for i in range(7):
+        hy,ru=blocks[-14+2*i],blocks[-13+2*i]
+        prefix=f'{i+1}. '
+        require(hy['type']==ru['type']=='p' and hy['text'].startswith(prefix),'question_order')
+        a=hy['text'][len(prefix):]; b=ru['text']
+        require('՞' in a and a.endswith('։') and re.search('[Ա-Ֆա-և]',a) and not re.search('[а-яё?]',a,re.I),'hy')
+        require(b.endswith('?') and b.count('?')==1 and re.search('[а-яё]',b,re.I) and not re.search(r'^[0-9]+[.)]|[Ա-և]',b),'ru')
+        for q in (a,b):
+            require(5<=len(q)<=260 and not re.search(r'[\r\n]',q))
+            key=re.sub(r'[^\w]','',q.casefold().replace('ё','е'))
+            require(key and key not in seen,'repeat')
+            seen.add(key)
+
+def valid_media(b):
+    info=b['origin']
+    url=urlsplit(info['source'])
+    require(url.scheme=='https' and url.netloc in ('commons.wikimedia.org','www.artic.edu','www.metmuseum.org','www.loc.gov','openverse.org') and not url.username)
+    require(info['license'] in ('Public domain','CC0') and not info.get('synthetic'))
+    cap=b['caption']
+    require(isinstance(cap,str) and len(cap)<=220 and not re.search(r'[\n\r<>]|https?://',cap))
+    if cap:
+        require(info['kind'] in ('place','portrait','object','art') and info['name'].strip())
+        require(cap==make_caption(info),'caption')
+    else: require(info['kind']=='scene')
+
+def make_caption(info):
+    if info['kind']=='scene': return ''
+    name=info['name'].strip()
+    require(name and not re.search(r'(?<!\d)(?:1[0-9]{3}|20\d\d)(?!\d)',name),'invented_year')
+    year=info.get('year','')
+    require(not year or re.fullmatch(r'[12]\d{3}',year))
+    return name+(', '+year if year else '')
+
+
 def discussion(blocks):
     require(len(blocks)>=16 and blocks[-8]==dict(type='h2',text=HEADING))
     require(all(b.get('text')!=HEADING for b in blocks[:-8]))
@@ -182,17 +248,21 @@ def validate(a,meta,rev):
     if MEETING_ID.fullmatch(meta['id']):
         require(meta['kind']=='meeting' and sources(a['sources'])==a['sources'])
         require(a.get('topicChecked') is True and re.fullmatch('[0-9a-f]{64}',a.get('briefVersion','')),'topic_review')
-        discussion(a['blocks'])
+        if a.get('format')==FORMAT:
+            check_lesson(a['blocks'])
+            require(a.get('languageChecked') is True)
+        else: discussion(a['blocks'])
         require(word_count(a)<=MAX_WORDS,'reading_time')
     else: require([s['url'] for s in a['sources']]==[s['url'] for s in meta['sources']])
     blocks=a['blocks']
-    require(8<=len(blocks)<=40 and blocks[0]['type']=='p' and blocks[-1]['type']=='p')
+    require(8<=len(blocks)<=50 and blocks[0]['type']=='p' and blocks[-1]['type']=='p')
     photos=[]
     for i,b in enumerate(blocks):
         if b['type']=='image':
             require(blocks[i-1]['type']=='p' and b['alt'].strip() and b['rights'].strip())
             require(re.fullmatch(r'media/v'+str(rev)+r'-[0-9a-f]{64}\.(jpg|png)',b['file']) and b['file']==b['url'])
             require(b['sha256'] in b['file'])
+            if a.get('format')==FORMAT: valid_media(b)
             photos.append(b)
         else: require(b['type'] in ('p','h2') and 2<=len(b['text'].strip())<=1000)
     require(2<=len(photos)<=4 and len({b['file'] for b in photos})==len(photos))
@@ -205,6 +275,7 @@ def import_ready(d,jobs=JOBS):
     src=jobs/(d.name+'-'+str(rev))
     if not src.is_dir() or src.is_symlink() or not (src/'ready.json').is_file(): return
     a=read(src/'ready.json')
+    if MEETING_ID.fullmatch(d.name): require(a.get('format')==FORMAT)
     images=validate(a,read(d/'meta.json'),rev)
     (d/'media').mkdir(mode=0o750,exist_ok=True)
     if ROOT in d.parents:

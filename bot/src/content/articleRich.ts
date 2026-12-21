@@ -4,11 +4,11 @@ import path from "node:path";
 import { Input, type Telegram } from "telegraf";
 import sharp from "sharp";
 
-type ImageBlock = { type: "image"; url: string; file?: string; sha256?: string; alt: string; rights: string };
+type ImageBlock = { type: "image"; url: string; file?: string; sha256?: string; alt: string; rights: string; caption?:string; origin?:{source:string} };
 type ArticleBlock = { type: "p" | "h2" | "h3"; text: string } | ImageBlock;
 export type ArticleDraft = {
   id: string; revision: number; status: string; reviewedByEditor: boolean;
-  slug: string; tag: string; title: string; description: string;
+  format?:string; languageChecked?:boolean; slug: string; tag: string; title: string; description: string;
   blocks: ArticleBlock[]; sources: {title: string; url: string}[];
 };
 export type Version = { article: ArticleDraft; dir: string; hash: string };
@@ -22,7 +22,7 @@ export function articleWords(a:ArticleDraft) {
   if (first?.type!=="p" || first.text!==a.description) parts.push(a.description);
   for (const source of a.sources) parts.push(source.title);
   for (const b of a.blocks) {
-    if (b.type==="image") parts.push(b.alt,b.rights);
+    if (b.type==="image") parts.push(...(b.caption!==undefined ? [b.caption,"Фото 1"] : [b.alt,b.rights]));
     else parts.push(b.text);
   }
   return parts.join(" ").match(/[\p{L}\p{N}]+/gu)?.length ?? 0;
@@ -59,6 +59,7 @@ export async function renderArticle({article: a, dir}: Version) {
   if (a.description && a.blocks[0]?.type === "p" && a.blocks[0].text !== a.description)
     lines.push(`<p><i>${esc(a.description)}</i></p>`);
   const media: { id:string; media: {type:"photo";media:string} }[] = [];
+  const photoLinks:string[]=[];
   const attachments: Record<string, ReturnType<typeof Input.fromBuffer>> = {};
   let images = 0, afterParagraph = false, hasInterior = false, seenParagraph = false, bytes = 0;
   for (const block of a.blocks) {
@@ -82,7 +83,14 @@ export async function renderArticle({article: a, dir}: Version) {
         media.push({id, media:{type:"photo", media:"attach://" + id}});
         url = "tg://photo?id=" + id;
       } else url = https(block.url);
-      lines.push(`<figure><img src="${url}"/><figcaption>${esc(block.alt)}<cite>${esc(block.rights)}</cite></figcaption></figure>`);
+      if (block.caption!==undefined) {
+        if (!block.origin?.source) throw Error("Missing image provenance");
+        const credit=block.caption ? `<figcaption>${esc(block.caption)}</figcaption>` : "";
+        lines.push(`<figure><img src="${url}"/>${credit}</figure>`);
+        photoLinks.push(`<a href="${https(block.origin.source)}">Иллюстрация ${images}</a>`);
+      } else {
+        lines.push(`<figure><img src="${url}"/><figcaption>${esc(block.alt)}<cite>${esc(block.rights)}</cite></figcaption></figure>`);
+      }
     } else if (["p","h2","h3"].includes(block.type) && block.text.trim()) {
       if (block.type === "p") {
         seenParagraph = true;
@@ -93,9 +101,10 @@ export async function renderArticle({article: a, dir}: Version) {
   }
   if (!hasInterior) throw Error("An image between paragraphs is required");
   if (a.sources.length) {
-    const ending=lines.at(-8)==="<h2>7 вопросов для обсуждения</h2>" ? lines.splice(-8) : [];
+    const ending=lines.at(-21)==="<h2>5 слов к встрече</h2>" ? lines.splice(-21) : lines.at(-8)==="<h2>7 вопросов для обсуждения</h2>" ? lines.splice(-8) : [];
     lines.push("<hr/><h3>Источники</h3>");
     for (const src of a.sources) lines.push(`<p><a href="${https(src.url)}">${esc(src.title)}</a></p>`);
+    if (photoLinks.length) lines.push("<p>"+photoLinks.join(" · ")+"</p>");
     lines.push(...ending);
   }
   const html = lines.join("\n");

@@ -36,6 +36,7 @@ export async function publishAnnounceApproved(
   postText: string,
   imagePng: Buffer,
   topicTitle?: string | null,
+  approvedAt = new Date().toISOString(),
 ): Promise<{ ok: true; sent: number; warnings?: string; testOnly?: true } | { ok: false; error: string }> {
   const dest = resolveAnnouncePublishDestinations(env, listenMode);
   if (!announceDestinationsConfigured(dest)) {
@@ -75,11 +76,10 @@ export async function publishAnnounceApproved(
   if (sent === 0) {
     return { ok: false, error: warnings.join("; ") || "Не удалось отправить ни в одну цель." };
   }
-  await saveLastMeetingAnnounceFromPublish({ text: postText, topicTitle, pngBuffer: imagePng }).catch((e) => {
+  if (realPublication) await saveLastMeetingAnnounceFromPublish({ text: postText, topicTitle, approvedAt, pngBuffer: imagePng }).catch((e) => {
     console.warn("[publishApproved] saveLastMeetingAnnounce:", e);
   });
 
   return { ok: true, sent, ...(realPublication ? {} : { testOnly: true }),
     ...(warnings.length ? { warnings: warnings.join("; ") } : {}) };
 }
-

@@ -15,6 +15,9 @@ on:
       - scripts/articles/produce.py
       - bot/src/content/articleAnnouncements.ts
       - bot/src/content/articleDesk.ts
+      - bot/src/modules/broadcaster/lastMeetingAnnounce.ts
+      - bot/src/modules/preflightPoster/publishApproved.ts
+      - bot/src/help/familyMenu.ts
       - bot/src/content/articleRich.ts
       - bot/src/modules/vocabRenderer/registerVocabRenderer.ts
       - scripts/release/pack.sh

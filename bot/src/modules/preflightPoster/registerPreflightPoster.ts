@@ -475,6 +475,7 @@ export function registerPreflightPoster(
       await ctx.answerCbQuery("Используйте актуальные кнопки под анонсом").catch(() => {});
       return;
     }
+    const approvedAt=new Date().toISOString();
     publishingByAdmin.add(uid);
     try {
     if (!(await requirePrivateCartelMember(ctx, prisma, env))) return;
@@ -493,7 +494,7 @@ export function registerPreflightPoster(
       routing.listenMode,
       d.postText,
       d.imagePng,
-      extractAnnouncementTopic(d.sourceBrief),
+      extractAnnouncementTopic(d.sourceBrief), approvedAt,
     );
     if (draftsByAdmin.get(uid) === d) { draftsByAdmin.delete(uid); previewDestinations.delete(uid); }
     if (!pub.ok) {

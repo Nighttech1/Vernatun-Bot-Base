@@ -18,7 +18,7 @@ function named(v:Version, kind:string) { return path.join(v.dir, kind+"-"+v.arti
 function isReview(v:Version) { return articleWords(v.article)<=MAX_WORDS && v.article.status === "review" && v.article.reviewedByEditor === true; }
 // Legacy, already approved articles retain their receipts. Pending drafts need the new topic check.
 function readyForReview(v:Version) {
-  return isReview(v) && "topicChecked" in v.article && v.article.topicChecked===true;
+  return isReview(v) && (v.article.format!==format || v.article.languageChecked===true) && "topicChecked" in v.article && v.article.topicChecked===true;
 }
 function ref(v:Version) { return v.article.id+":"+v.hash.slice(0,24); }
 function stamp(v:Version) { return {id:v.article.id, revision:v.article.revision, hash:v.hash, at:new Date().toISOString()}; }
@@ -44,14 +44,17 @@ async function once(file:string, record:RecordFile): Promise<boolean> {
 }
 
 const spool="/var/lib/vernatun-articles";
-type Publication={meetingStart:number; topicTitle?:string|null; publishedAt:string};
+const format="meeting-hy-ru-v1";
+type Publication={approvedAt?:string;meetingStart:number; topicTitle?:string|null; publishedAt:string};
 type Next=()=>Promise<Publication|null>;
 const normalize=(title:string)=>title.normalize("NFC").toLowerCase().trim().replace(/\s+/gu," ");
 function identity(a:Publication|null) {
   if (!a?.topicTitle || !Number.isFinite(a.meetingStart) || !(a.meetingStart>Date.now()) ||
       !(Date.parse(a.publishedAt)<=Date.now())) return;
+  const approved=Date.parse(a.approvedAt ?? a.publishedAt);
+  if (!Number.isFinite(approved) || approved>Date.parse(a.publishedAt)) return;
   const local=new Date(a.meetingStart+10800000).toISOString().slice(0,16).replace(/\D/g,"");
-  return {id:"V-"+local.slice(0,6)+"-ART-"+local.slice(6), title:a.topicTitle, start:a.meetingStart, publishedAt:a.publishedAt};
+  return {id:"V-"+local.slice(0,6)+"-ART-"+local.slice(6), title:a.topicTitle, start:a.meetingStart, publishedAt:a.publishedAt, due:approved+86_400_000};
 }
 type Meeting=NonNullable<ReturnType<typeof identity>>;
 async function pinned(root:string,m:Meeting) {
@@ -92,11 +95,12 @@ export async function vocabularySource(root=spool,next:Next=loadNextPublishedAnn
       String(site.url).replace(/\/$/,"")!=="https://vernatunspeakclub.com/articles/"+v.article.slug ||
       !/^https:\/\/t\.me\/mosarmclub\/\d+$/.test(String(tg.url))) return null;
   const lines=v.article.blocks.flatMap(b=>b.type==="image"?[]:[b.text]);
-  if (lines.at(-8)!=="7 вопросов для обсуждения") return null;
-  const questions=lines.slice(-7).join("\n");
+  const count=v.article.format===format ? 14 : 7;
+  if (lines.at(-count-1)!=="7 вопросов для обсуждения") return null;
+  const questions=lines.slice(-count).join("\n");
   return {topicTitle:m.title, publishedAt:m.publishedAt, hash:v.hash,
     announceText:["Тема: "+m.title, v.article.title, v.article.description, "Вопросы для обсуждения",questions,
-      lines.slice(0,-8).join("\n")].join("\n").slice(0,8000),
+      lines.slice(0,-count-1).join("\n")].join("\n").slice(0,8000),
     claim:()=>once(named(v,"vocabulary"),stamp(v))};
 }
 
@@ -117,8 +121,47 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
   };
   const current = async (v:Version) => (await load(v.article.id)).hash===v.hash;
   const busy = new Set<string>();
+  const requestFile=(id:string)=>path.join(root,id,"article-request.json");
+  const replaced=async(v:Version)=>v.article.format!==format && !!await read(requestFile(v.article.id));
+  async function enqueue(m:Meeting,manual:boolean) {
+    if (!manual && Date.now()<m.due) return "waiting";
+    if (!await seedMeeting(root,m,env.announceSheetWebAppUrl,options.lookup,options.focus)) return "mismatch";
+    const check=identity(await next());
+    if (!check || check.id!==m.id || check.title!==m.title || check.publishedAt!==m.publishedAt) return "mismatch";
+    const existing=await loadVersion(root,m.id).catch((err)=>{
+      if ((err as NodeJS.ErrnoException).code!=="ENOENT") throw err;
+      return null;
+    });
+    if (existing) {
+      const vote=await read(named(existing,"decision"));
+      if (vote?.action==="approve" || await read(named(existing,"telegram"))) return "approved";
+      if (vote?.action==="changes") return "queued";
+      if (existing.article.format===format) return "ready";
+    }
+    const created=await once(requestFile(m.id),{id:m.id,format,mode:manual?"manual":"auto",due:m.due,at:Date.now()});
+    return created?"started":"queued";
+  }
+  async function manualArticle(ctx:Context) {
+    if (!privateOwner(ctx)) {
+      if (ctx.callbackQuery) await ctx.answerCbQuery("Только для владельца в личке.").catch(()=>{});
+      return;
+    }
+    if (ctx.callbackQuery) await ctx.answerCbQuery().catch(()=>{});
+    try {
+      const m=identity(await next());
+      if (!m) {await ctx.reply("Пока нет опубликованного анонса предстоящей встречи.");return;}
+      const status=await enqueue(m,true);
+      if (status==="ready") {await preview(await load(m.id),true);return;}
+      await ctx.reply(status==="approved"?"Статья уже одобрена. Повторного выпуска не будет.":
+        status==="mismatch"?"Анонс и расписание пока не совпадают. Задание не создано.":
+        status==="started"?`Готовлю статью «${m.title}». Превью придёт сюда на согласование.`:
+        `Статья «${m.title}» уже в работе. Повторного запуска не будет.`);
+    } catch {await ctx.reply("Не удалось проверить анонс или запустить статью. Статус доступен в /articles.");}
+  }
+  bot.command("article",manualArticle);
+  bot.action("art:now",manualArticle);
   async function preview(v:Version, explicit=false) {
-    if (!owner || !readyForReview(v) || busy.has(v.hash) || await read(named(v,"decision"))) return;
+    if (!owner || !readyForReview(v) || await replaced(v) || busy.has(v.hash) || await read(named(v,"decision"))) return;
     const receipt = named(v,"preview");
     if (!explicit && await read(receipt)) return;
     if (busy.has(v.hash)) return;
@@ -161,9 +204,11 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
     try {
       const m=identity(await next());
       if (!m || (retryAfter.get(m.id) ?? 0)>Date.now()) return;
-      if (!await pinned(root,m)) {
+      const known=await pinned(root,m);
+      if (!known && Date.now()<m.due) return;
+      if (Date.now()>=m.due && !await read(requestFile(m.id))) {
         retryAfter.set(m.id,Date.now()+180_000);
-        if (!await seedMeeting(root,m,env.announceSheetWebAppUrl,options.lookup,options.focus)) return;
+        if (await enqueue(m,false)==="mismatch") return;
         retryAfter.delete(m.id);
       }
       const v=await loadVersion(root,m.id);
@@ -192,19 +237,27 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       for (const dir of dirs.sort((a,b)=>b.name.localeCompare(a.name))) {
         if (meeting?.id!==dir.name || !dir.isDirectory() || !articleId.test(dir.name)) continue;
         const v=await load(dir.name).catch(()=>null);
-        if (!v || !readyForReview(v) || await read(named(v,"decision"))) continue;
+        if (!v || !readyForReview(v) || await replaced(v) || await read(named(v,"decision"))) continue;
         buttons.push([{text:v.article.title.slice(0,58)+" · v"+v.article.revision,callback_data:"art:view:"+ref(v)}]);
         if (buttons.length>=50) break;
       }
     } catch { await ctx.reply("Список статей временно недоступен."); return; }
-    if (!buttons.length) {await ctx.reply("Статьи · нет материалов на согласовании.");return;}
+    if (!buttons.length) {
+      const m=identity(await next());
+      if (!m) {await ctx.reply("Пока нет опубликованного анонса предстоящей встречи.");return;}
+      const scheduled=new Date(m.due).toLocaleString("ru-RU",{timeZone:"Europe/Moscow",dateStyle:"short",timeStyle:"short"});
+      const status=await read(requestFile(m.id)) ? "Задание уже создано." :
+        m.due>=m.start ? "До встречи меньше суток. Доступен ручной запуск." : "Автозапуск "+scheduled+" МСК.";
+      await ctx.reply(`«${m.title}». ${status}`,{reply_markup:{inline_keyboard:[[{text:"📝 Статья сейчас",callback_data:"art:now"}]]}});
+      return;
+    }
     await ctx.reply("Статьи · выберите материал для проверки.",{reply_markup:{inline_keyboard:buttons}});
   }
   bot.command("articles",list);
   bot.action("art:menu",list);
   const stale="Версия устарела или решение уже принято. Актуальный список доступен по /articles.";
   async function decide(v:Version, comment?:string) {
-    if (!readyForReview(v) || !await current(v)) return false;
+    if (!readyForReview(v) || await replaced(v) || !await current(v)) return false;
     return once(named(v,"decision"),{...stamp(v),...(comment ? {action:"changes",comment} : {action:"approve"})});
   }
   bot.action(/^art:(ok|rev|view):(V-\d{6}-ART-\d{1,12}):([0-9a-f]{24})$/,async ctx=>{
@@ -215,7 +268,7 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
     const [,action,id,hash]=ctx.match;
     try {
       const v=await load(id);
-      if (!readyForReview(v) || !v.hash.startsWith(hash) || await read(named(v,"decision"))) {await ctx.reply(stale);return;}
+      if (!readyForReview(v) || await replaced(v) || !v.hash.startsWith(hash) || await read(named(v,"decision"))) {await ctx.reply(stale);return;}
       if (action==="view") { await preview(v,true); return; }
       const receipt=await read(named(v,"preview"));
       if (receipt?.hash!==v.hash) {await ctx.reply(stale);return;}

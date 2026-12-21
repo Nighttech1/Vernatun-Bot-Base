@@ -23,7 +23,7 @@ const bot={
   command:()=>{},action:(key:any,fn:any)=>actions.push([key,fn]),
   on:(_:any,fn:any)=>{receive=fn;},
 } as unknown as Telegraf;
-const meeting={meetingStart:Date.parse("2099-12-22T20:00:00+03:00"),publishedAt:new Date().toISOString(),topicTitle:"Пока мы вместе"};
+const meeting={meetingStart:Date.parse("2099-12-22T20:00:00+03:00"),publishedAt:new Date(Date.now()-3600000).toISOString(),approvedAt:new Date(Date.now()-86400001).toISOString(),topicTitle:"Пока мы вместе"};
 let announced=false, starts=0;
 const next=async()=>announced?meeting:null;
 const row={date:"22.12.99",time:"20:00",place:"Клуб",topic:meeting.topicTitle,note:"PAYMENT"};
@@ -47,11 +47,32 @@ try{
   await desk.poll();
   await assert.rejects(read("meta.json"));
   announced=true;
+  const dueApproval=meeting.approvedAt;
+  meeting.approvedAt=meeting.publishedAt;
+  const nowHandler=actions.find(([k])=>k==="art:now")[1];
+  await desk.poll();
+  await nowHandler({...context(992),callbackQuery:{}});
+  await assert.rejects(read("meta.json"));
+  meeting.approvedAt=dueApproval;
   row.time="19:00";
   await init().poll();
   await assert.rejects(read("meta.json"));
   row.time="20:00";
   await desk.poll();
+  const automatic=await read("article-request.json");
+  assert.equal(automatic.mode,"auto");
+  assert.equal(automatic.due,Date.parse(dueApproval)+86400000);
+  await init().poll();
+  assert.deepEqual(await read("article-request.json"),automatic);
+  await fs.unlink(path.join(dir,"article-request.json"));
+  meeting.approvedAt=meeting.publishedAt;
+  await Promise.all([nowHandler({...context(),callbackQuery:{}}),nowHandler({...context(),callbackQuery:{}})]);
+  assert.equal(replies.filter(x=>x.text.startsWith("Готовлю статью")).length,1);
+  const request=await read("article-request.json");
+  assert.equal(request.mode,"manual");
+  meeting.approvedAt=dueApproval;
+  await desk.poll();
+  assert.deepEqual(await read("article-request.json"),request);
   const meta=await read("meta.json");
   assert.equal(meta.focus,"PRIVATE");
   assert.ok(!JSON.stringify(meta).includes("PAYMENT"));
@@ -59,9 +80,11 @@ try{
   await fs.mkdir(path.join(dir,"media"),{recursive:true});
   const jpeg=await sharp({create:{width:120,height:90,channels:3,background:"red"}}).jpeg().toBuffer();
   await fs.writeFile(path.join(dir,"media","image.jpg"),jpeg);
-  const article={id,topicChecked:false,title:"Поздравления <на армянском>",revision:1,tag:"Язык",status:"review",slug:"armenian-greetings",description:"Декабрь",reviewedByEditor:false,blocks:[
-    {type:"p",text:"Начало"},{type:"image",url:"media/image.jpg",file:"media/image.jpg",sha256:digest(jpeg),alt:"Тост",rights:"Редакция"},{type:"p",text:"Финал"},{type:"h2",text:"7 вопросов для обсуждения"},
-    ...Array.from({length:7},(_,i)=>({type:"p",text:(i+1)+". Вопрос "+(i+1)+"?"}))],
+  const article={id,format:"meeting-hy-ru-v1",languageChecked:false,topicChecked:false,title:"Поздравления <на армянском>",revision:1,tag:"Язык",status:"review",slug:"armenian-greetings",description:"Декабрь",reviewedByEditor:false,blocks:[
+    {type:"p",text:"Начало"},{type:"image",url:"media/image.jpg",file:"media/image.jpg",sha256:digest(jpeg),alt:"Двое смеются",rights:"Wikimedia Commons",caption:"",origin:{source:"https://commons.wikimedia.org/wiki/File:Example.jpg"}},{type:"p",text:"Финал"},{type:"h2",text:"5 слов к встрече"},
+    ...["տուն [тун] — дом","ընկեր [ынкер] — друг","խոսք [хоск] — слово","օր [ор] — день","սեր [сер] — любовь"].map(text=>({type:"p",text})),
+    {type:"h2",text:"7 вопросов для обсуждения"},
+    ...Array.from({length:7},(_,i)=>[{type:"p",text:(i+1)+". Ո՞վ է "+(i+1)+"։"},{type:"p",text:"Вопрос "+(i+1)+"?"}]).flat()],
     sources:[{title:"Клуб",url:"https://vernatunspeakclub.com/"}]};
   const boundary=structuredClone(article) as ArticleDraft;
   const first=boundary.blocks[0]!;
@@ -85,6 +108,8 @@ try{
   article.reviewedByEditor=true;await write("article.json",article);
   await desk.poll();assert.equal(sent.length,0);
   article.topicChecked=true;await write("article.json",article);
+  await desk.poll();assert.equal(sent.length,0);
+  article.languageChecked=true;await write("article.json",article);
   await desk.poll();await desk.poll();assert.equal(sent.length,1);
   assert.equal(sent[0].chat_id,owner);
   assert.ok(!sent[0].protect_content, "The owner can forward an automatic preview");
@@ -92,7 +117,13 @@ try{
   assert.match(rich.html,/чтение до 1 мин/);
   assert.match(rich.html,/Начало[\s\S]*<img src="tg:\/\/photo\?id=pic1"[\s\S]*Финал/);
   assert.ok(rich.html.includes("&lt;на армянском&gt;"));
-  assert.ok(rich.html.indexOf("Источники")<rich.html.indexOf("7 вопросов") && rich.html.endsWith("7. Вопрос 7?</p>"));
+  assert.match(rich.html,/Источники[\s\S]*commons.wikimedia.org[\s\S]*5 слов к встрече[\s\S]*7 вопросов[\s\S]*7. Ո՞վ է 7։<\/p>\s*<p>Вопрос 7\?<\/p>$/);
+  assert.doesNotMatch(rich.html,/figcaption|Двое смеются|Wikimedia Commons/);
+  const named=structuredClone(article) as ArticleDraft;
+  const picture=named.blocks[1]!;
+  assert.ok(picture.type==="image");
+  picture.caption="Собор, 1991";
+  assert.ok((await renderArticle({...probe,article:named})).html.includes("<figcaption>Собор, 1991</figcaption>"));
   assert.equal(rich.media[0].media.media,"attach://pic1");
   assert.ok(Buffer.isBuffer(sent[0].pic1.source));
   const [ok,changes]=buttons(0);

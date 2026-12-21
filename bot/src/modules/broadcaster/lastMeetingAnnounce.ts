@@ -25,6 +25,7 @@ export type LastMeetingAnnounce = {
   photoFileId: string | null;
   localImagePath: string | null;
   publishedAt: string;
+  approvedAt?: string;
 };
 
 type MetaFile = {
@@ -33,6 +34,7 @@ type MetaFile = {
   photoFileId?: string | null;
   hasLocalImage?: boolean;
   publishedAt: string;
+  approvedAt?: string;
 };
 
 type PublishedInvite = LastMeetingAnnounce & { meetingStart: number; photoBytes?: Buffer };
@@ -104,6 +106,7 @@ export async function saveLastMeetingAnnounceFromPublish(opts: {
   topicTitle?: string | null;
   photoFileId?: string | null;
   pngBuffer?: Buffer;
+  approvedAt?: string;
 }): Promise<void> {
   const text = opts.text;
   if (!text.trim()) return;
@@ -121,9 +124,10 @@ export async function saveLastMeetingAnnounceFromPublish(opts: {
     }
   }
   const publishedAt = new Date().toISOString();
+  const approvedAt=opts.approvedAt ?? publishedAt;
   await rememberPublication({
     announceText: text, topicTitle: resolveAnnouncementTopic(text, opts.topicTitle),
-    photoFileId: opts.photoFileId?.trim() || null, localImagePath: null, publishedAt,
+    photoFileId: opts.photoFileId?.trim() || null, localImagePath: null, publishedAt, approvedAt,
   }, opts.pngBuffer);
 
   let hasLocalImage = false;
@@ -137,7 +141,7 @@ export async function saveLastMeetingAnnounceFromPublish(opts: {
     topicTitle: resolveAnnouncementTopic(text, opts.topicTitle),
     photoFileId: opts.photoFileId?.trim() || null,
     hasLocalImage,
-    publishedAt,
+    publishedAt, approvedAt,
   };
   await fs.writeFile(metaPath, JSON.stringify(meta, null, 2), "utf8");
 }
@@ -161,6 +165,7 @@ async function readMetaFile(): Promise<MetaFile | null> {
 export async function loadLastMeetingAnnounceText(): Promise<{
   announceText: string;
   publishedAt: string;
+  approvedAt?: string;
   topicTitle?: string | null;
 } | null> {
   const parsed = await readMetaFile();
@@ -170,7 +175,7 @@ export async function loadLastMeetingAnnounceText(): Promise<{
   return {
     announceText,
     topicTitle: resolveAnnouncementTopic(announceText, parsed.topicTitle),
-    publishedAt: parsed.publishedAt ?? "",
+    publishedAt: parsed.publishedAt ?? "", approvedAt:parsed.approvedAt,
   };
 }
 
@@ -200,6 +205,6 @@ export async function loadLastMeetingAnnounce(): Promise<LastMeetingAnnounce | n
     photoFileId,
     topicTitle: resolveAnnouncementTopic(announceText, parsed.topicTitle),
     localImagePath,
-    publishedAt: parsed.publishedAt ?? "",
+    publishedAt: parsed.publishedAt ?? "", approvedAt:parsed.approvedAt,
   };
 }

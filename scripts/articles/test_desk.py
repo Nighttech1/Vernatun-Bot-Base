@@ -7,12 +7,6 @@ def sample():
     header=['ID']+['']*5+['Тема статьи']
     row=['V-202612-ART-1406','','','','Образование','','Бесплатные курсы армянского языка','','Как выбрать курс','','https://www.example.org/a https://www.example.org/b','','','В очереди']+['']*7+['Факты\nВопрос?']
     return ','.join(header)+'\n'+','.join(row)
-def fake(task, data, images=(),art=False):
-    if images:
-        assert len(images)==2
-        return dict(facts=True,images=True,layout=True,copy=True,remarks=[]),'editor'
-    section=[dict(type='p',text='Первый абзац про учёбу. '*12),dict(type='image',query='Yerevan',alt='Класс',visual='Школа'),dict(type='h2',text='Как выбрать'),dict(type='p',text='Второй абзац про учёбу. '*14)]
-    return dict(title='Зимняя школа в Армении',description='Как выбрать программу и понять, сколько времени понадобится.',slug='test-article',blocks=section*2),'writer'
 class DeskTests(unittest.TestCase):
     def setUp(self):
         self.day=datetime.date(2026,12,14)
@@ -22,41 +16,6 @@ class DeskTests(unittest.TestCase):
         self.assertFalse(list(topics(sample().replace('Образование','Другой тег'),self.day)))
         self.assertFalse(list(topics(sample().replace('В очереди','Выпущено'),self.day)))
         self.assertFalse(list(topics(sample().replace('https:','file:'),self.day)))
-    def test_loop(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(produce,'run',fake), patch.object(produce,'image',lambda b,s:(b'\xff\xd8\xff'+bytes([len(s)])*10000,'CC0')):
-            root=Path(tmp)
-            d=root/self.meta['id'];d.mkdir();atomic(d/'meta.json',self.meta)
-            for rev in (1,2):
-                work=root/(d.name+'-'+str(rev));work.mkdir()
-                produce.generate(self.meta,requested(d),work)
-                import_ready(d,root)
-                a=d/'article.json'
-                self.assertEqual(read(a)['revision'],rev)
-                with patch.object(produce,'JOBS',root):
-                    produce.release_staging(d)
-                    self.assertTrue((work/'collected.json').exists())
-                    self.assertFalse(list(work.glob('*.jpg')))
-                    self.assertTrue(all((d/b['file']).is_file() for b in read(a)['blocks'] if b['type']=='image'))
-                self.assertIsNone(requested(d))
-                vote=d/f'decision-{rev}.json'
-                decision=dict(id=d.name,revision=rev,hash='wrong',action='changes',comment='Проще')
-                atomic(vote,decision)
-                self.assertIsNone(requested(d))
-                decision.update(hash=sha(a.read_bytes()))
-                if rev==2: decision.update(action='approve')
-                atomic(vote,decision)
-            self.assertIsNone(requested(d))
-            self.assertTrue((d/'article-1.json').exists())
-    def test_rejected(self):
-        def reject(*args):
-            a,t=fake(*args)
-            if t=='editor': a['images']=False
-            return a,t
-        with tempfile.TemporaryDirectory() as tmp, patch.object(produce,'run',reject), patch.object(produce,'image',lambda b,s:(b'\xff\xd8\xff'+bytes([len(s)])*10000,'CC0')):
-            with self.assertRaises(produce.StageError): produce.generate(self.meta,(1,{},''),Path(tmp))
-            self.assertFalse((Path(tmp)/'ready.json').exists())
-            self.assertEqual(read(Path(tmp)/'edit.json')['next'],2)
-
 class MeetingArticleTests(unittest.TestCase):
     def test_next_only(self):
         self.assertFalse(desk.upcoming(next(topics(sample(),datetime.date(2026,12,14)))))
@@ -81,53 +40,6 @@ class MeetingArticleTests(unittest.TestCase):
             self.assertEqual(requested(d)[0],2)
             atomic(d/'telegram-1.json',dict(sent=True))
             self.assertIsNone(requested(d))
-
-    @patch.object(produce,'live_focus',return_value='среди своих')
-    def test_meeting(self,focus):
-        meta=dict(id='V-209912-ART-222000',kind='meeting',title='Пока мы вместе',focus='старое пояснение',tag=desk.TAGS[0],
-                  start=int(datetime.datetime(2099,12,22,17,tzinfo=datetime.timezone.utc).timestamp()*1000),publishedAt='2026-12-21T11:00:00Z')
-        self.assertTrue(desk.upcoming(meta))
-        draft,_=fake('',{})
-        draft.update(questions=[f'Как поступил бы участник {i}?' for i in range(7)],sources=[dict(url='https://example.org/a'),dict(url='https://example.org/b')])
-        for qs in [draft['questions'][:-1],draft['questions']*2,draft['questions'][:1]*7,['А что? Зачем?']*7]:
-            with self.assertRaises(ValueError): produce.meeting_copy(dict(draft,questions=qs))
-        calls=[]
-        def ai(task,data,images=()):
-            self.assertEqual(data['topic']['focus'],'среди своих')
-            if task==produce.POLISH: return data['article'],'polish'
-            if images: return dict(facts=True,layout=True,images=True,copy=True,meeting=True,armenian=True,questions=True,focusUsed=True,noFoodDrift=True,remarks=[]),'second'
-            calls.append(task)
-            if len(calls)==1:
-                return dict(draft,blocks=draft['blocks']+[dict(type='p',text='мы '*280)]*2),'oversized'
-            self.assertIn('Сократи',data['editorFeedback'][0])
-            return draft,'first'
-        with tempfile.TemporaryDirectory() as tmp,patch.object(produce,'run',ai),patch.object(produce,'image',lambda b,s:(b'\xff\xd8\xff'+bytes([len(s)])*10000,'CC0')):
-            root=Path(tmp)
-            d=root/meta['id'];d.mkdir();atomic(d/'meta.json',meta)
-            desk.ensure_group(d,root)
-            self.assertEqual(d.stat().st_mode&0o777,0o750)
-            self.assertEqual((d/'meta.json').stat().st_mode&0o777,0o640)
-            work=root/(d.name+'-1');work.mkdir()
-            produce.generate(meta,requested(d),work)
-            import_ready(d,root)
-            a=read(d/'article.json')
-            self.assertEqual(len(calls),2)
-            self.assertEqual(focus.call_count,2)
-            self.assertTrue(a['topicChecked'])
-            self.assertEqual(a['briefVersion'],desk.focus_signature(meta,'среди своих'))
-            self.assertIsNone(requested(d))
-            legacy=dict(a); legacy.pop('topicChecked')
-            atomic(d/'article.json',legacy)
-            self.assertEqual(requested(d)[0],2)
-            atomic(d/'decision-1.json',dict(action='approve'))
-            self.assertIsNone(requested(d))
-            self.assertFalse((work/'copy-0.json').exists())
-            self.assertLessEqual(desk.word_count(a),720)
-            self.assertEqual(a['blocks'][-8]['text'],desk.HEADING)
-            self.assertTrue(a['blocks'][-1]['text'].startswith('7. '))
-            self.assertNotIn('focus',a)
-            a['blocks'].pop()
-            with self.assertRaises(ValueError): desk.validate(a,meta,1)
 
 class FocusTests(unittest.TestCase):
     meta=dict(kind='meeting',title='Пока мы вместе',id='V-202612-ART-222000',tag=desk.TAGS[0],
@@ -157,59 +69,119 @@ class FocusTests(unittest.TestCase):
             with self.assertRaisesRegex(produce.StageError,'agenda_unavailable'):
                 produce.generate(self.meta,(1,{},''),Path(tmp))
             writer.assert_not_called()
-    def test_no_food_in_rewrite_and_editor_veto(self):
-        first,_=fake('',{})
-        first.update(questions=[f'Как поступил бы участник {i}?' for i in range(7)],sources=[dict(url='https://example.org/a'),dict(url='https://example.org/b')])
-        with tempfile.TemporaryDirectory() as tmp,patch.object(produce,'live_focus',side_effect=['Люди','Дружба']),patch.object(produce,'image',lambda b,s:(b'\xff\xd8\xff'+bytes([len(s)])*10000,'CC0')):
-            steps=[]
-            def ai(task,data,images=()):
-                if task==produce.POLISH: return data['article'],'polish'
-                steps.append(data['topic']['focus'])
-                self.assertFalse(data['culinary'])
-                if images:
-                    return dict(facts=True,layout=True,images=True,copy=True,meeting=True,armenian=True,questions=True,focusUsed=False,noFoodDrift=True,remarks=[]),'editor'
-                if len(steps)==1: return dict(first,title='Армянское застолье'),'bad'
-                self.assertNotIn('previous',data)
-                return first,'fresh'
-            with patch.object(produce,'run',ai), self.assertRaises(produce.StageError):
-                produce.generate(self.meta,(2,dict(first,title='Застолье'),''),Path(tmp))
-            self.assertEqual(steps,['Люди','Дружба','Дружба'])
-            self.assertFalse((Path(tmp)/'copy-0.json').exists())
-            self.assertFalse((Path(tmp)/'ready.json').exists())
-    def test_post_image_edit_cannot_swap_media(self):
-        a,_=fake('',{})
-        a.update(questions=[f'Как поступил бы участник {i}?' for i in range(7)],sources=[dict(url='https://example.org/a'),dict(url='https://example.org/b')])
-        article=dict(produce.meeting_copy(a),tag=desk.TAGS[0])
-        for b in article['blocks']:
-            if b['type']=='image': b.update(file='checked.png',rights='CC0')
-        reply=dict(article,blocks=[dict(b,file='wrong.png',alt='Новая подпись') if b['type']=='image' else b for b in article['blocks']])
-        with patch.object(produce,'run',return_value=(reply,'proofreader')):
-            clean,_,_=produce.refine(article,self.meta,'',[])
-            self.assertEqual(clean['blocks'][1]['alt'],'Новая подпись')
-            self.assertEqual(clean['blocks'][1]['file'],'checked.png')
-            reply['title']='Большой семейный ужин'
-            self.assertEqual(produce.refine(article,self.meta,'',[])[0],article)
-
-    def test_independent_correction(self):
-        with tempfile.TemporaryDirectory() as tmp,patch.object(produce,'live_focus',return_value=self.meta['focus']):
-            work=Path(tmp)
-            context=desk.focus_signature(self.meta,self.meta['focus'])
-            atomic(work/'edit.json',dict(context=context,next=1,article={},remarks=['Исправить подпись']))
-            atomic(work/'copy-0.json',dict(context=context,thread='writer'))
-            draft,_=fake('',{})
-            draft.update(questions=[f'Как поступил бы участник {i}?' for i in range(7)],sources=[dict(url='https://example.org/a'),dict(url='https://example.org/b')])
-            draft['blocks']=[b.copy() for b in draft['blocks']]
-            for i in range(2):
-                img=b'\xff\xd8\xff'+bytes([i])*9000
-                name='v2-'+sha(img)+'.jpg'
-                atomic(work/name,img)
-                atomic(work/f'photo-0-{i}.json',dict(file=name,sha256=sha(img),rights='CC0'))
-                draft['blocks'][1+i*4]['number']=i+1
-            result=dict.fromkeys(produce.MEETING_CHECKS,True)
-            job=(2,{},'')
-            with patch.object(produce,'run',return_value=(dict(result,article=draft,images=False,remarks=[]),'editor')):
-                with self.assertRaises(produce.StageError): produce.final_review(self.meta,job,work)
-            self.assertFalse((work/'ready.json').exists())
-            with patch.object(produce,'run',return_value=(dict(result,article=draft,remarks=[]),'editor')):
-                produce.final_review(self.meta,job,work)
-            self.assertTrue(read(work/'ready.json')['topicChecked'])
+class MagazineTests(unittest.TestCase):
+    meta=dict(kind='meeting',title='Пока мы вместе',id='V-209912-ART-222000',tag=desk.TAGS[0],
+              start=int(datetime.datetime(2099,12,22,17,tzinfo=datetime.timezone.utc).timestamp()*1000),
+              focus='старое',publishedAt='2026-12-21T08:00:00Z')
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        self.d=self.root/self.meta['id'];self.d.mkdir()
+        atomic(self.d/'meta.json',self.meta)
+        desk.ensure_group(self.d,self.root)
+        self.work=self.root/(self.d.name+'-1');self.work.mkdir()
+        self.request=dict(format=desk.FORMAT,id=self.d.name,mode='manual')
+        atomic(self.d/'article-request.json',self.request)
+        self.words=[dict(hy=a,pron=b,ru=c) for a,b,c in [('ընկեր','ынкер','друг'),('տուն','тун','дом'),('սեր','сер','любовь'),('հուշ','уш','воспоминание'),('ժպիտ','жпит','улыбка')]]
+        self.questions=[dict(hy=f'Ի՞նչ է նշանակում {i}։',ru=f'Что означает {i}?') for i in range(7)]
+        self.draft=dict(title='Люди, которых мы помним',description='Что остаётся в памяти после встречи.',slug='memory',
+            sources=[dict(url='https://example.org/a'),dict(url='https://example.org/b')],words=self.words,questions=self.questions,
+            blocks=[dict(type='p',text='Однажды во дворе. '*17),dict(type='image',queries=['Yerevan','Armenia'],number=1,kind='place',name='Ереван',alt='Ереван'),
+                    dict(type='h2',text='Новый взгляд'),dict(type='p',text='Среди своих в городе. '*14),dict(type='p',text='Друзья по школе. '*18),
+                    dict(type='image',queries=['friends','street'],number=2,kind='scene',name='',alt='Друзья смеются'),
+                    dict(type='h2',text='Память'),dict(type='p',text='Общее воспоминание. '*16)])
+        self.flags=dict.fromkeys(produce.CHECKS,True)
+        self.steps=[]
+        self.focus='Новое пояснение'
+        for mock in [patch.object(produce,'run',self.ai),patch.object(produce,'live_focus',lambda _:self.focus),patch.object(produce,'web_photos',self.images)]:
+            mock.start();self.addCleanup(mock.stop)
+    def images(self,q,used,no_food):
+        self.assertTrue(no_food)
+        n=len(used)
+        used.add(n)
+        return [(b'\xff\xd8\xff'+bytes([n])*10000,dict(title='Yerevan' if n==0 else 'Street scene',source='https://commons.wikimedia.org/wiki/File:'+str(n),collection='Wikimedia Commons',year='1991' if n==0 else '',license='CC0'))]
+    def ai(self,task,data,images=()):
+        self.assertEqual(data['topic']['focus'],self.focus)
+        self.steps.append(task)
+        if task==produce.EDITOR:
+            self.assertEqual(len(images),2)
+            return dict(self.flags,remarks=[]),'editor'
+        if task==produce.POLISH: self.assertEqual(len(images),2)
+        return self.draft,'writer' if task==produce.WRITER else 'polish'
+    def test_loop(self):
+        for rev in (1,2):
+            work=self.root/(self.d.name+'-'+str(rev));work.mkdir(exist_ok=True)
+            produce.generate(self.meta,requested(self.d),work)
+            import_ready(self.d,self.root)
+            a=read(self.d/'article.json')
+            self.assertEqual(a['revision'],rev)
+            self.assertTrue(a['languageChecked'])
+            self.assertEqual(a['briefVersion'],desk.focus_signature(self.meta,self.focus))
+            self.assertNotIn(self.focus,str(a))
+            self.assertEqual(a['blocks'][1]['caption'],'Ереван, 1991')
+            self.assertEqual(a['blocks'][5]['caption'],'')
+            self.assertEqual(a['blocks'][-21]['text'],desk.VOCAB)
+            self.assertEqual(a['blocks'][-20]['text'],'ընկեր [ынкер] — друг')
+            self.assertEqual(a['blocks'][-2]['text'],'7. Ի՞նչ է նշանակում 6։')
+            self.assertEqual(a['blocks'][-1]['text'],'Что означает 6?')
+            with patch.object(produce,'JOBS',self.root):
+                produce.release_staging(self.d)
+                self.assertTrue((work/'collected.json').exists())
+                self.assertFalse(list(work.glob('*.jpg')))
+            self.assertIsNone(requested(self.d))
+            vote=self.d/f'decision-{rev}.json'
+            decision=dict(id=self.d.name,revision=rev,hash='wrong',action='changes',comment='Проще')
+            atomic(vote,decision)
+            self.assertIsNone(requested(self.d))
+            decision.update(hash=sha((self.d/'article.json').read_bytes()))
+            if rev==2: decision.update(action='approve')
+            atomic(vote,decision)
+            self.focus='Дружба и поддержка'
+        self.assertIsNone(requested(self.d))
+        self.assertTrue((self.d/'article-1.json').exists())
+    def test_delay(self):
+        self.assertEqual(requested(self.d)[0],1)
+        atomic(self.d/'article-request.json',dict(self.request,mode='auto',due=50000))
+        with patch.object(desk.time,'time',return_value=49): self.assertIsNone(requested(self.d))
+        with patch.object(desk.time,'time',return_value=50): self.assertEqual(requested(self.d)[0],1)
+    def test_legacy_once(self):
+        atomic(self.d/'article.json',dict(revision=2,status='review'))
+        self.assertEqual(requested(self.d)[0],3)
+        atomic(self.d/'decision-2.json',dict(action='approve'))
+        self.assertIsNone(requested(self.d))
+    def test_sections(self):
+        for w,q in [(self.words[:-1],self.questions),(self.words[:1]*5,self.questions),(self.words,self.questions[:-1]),(self.words,self.questions[:1]*7)]:
+            with self.assertRaises(ValueError): desk.lesson(w,q)
+        self.questions[1]['hy']='Только русский?'
+        with self.assertRaises(ValueError): desk.lesson(self.words,self.questions)
+    def test_no_images_no_ai(self):
+        with patch.object(produce,'web_photos',return_value=[]),self.assertRaises(produce.StageError):
+            produce.generate(self.meta,requested(self.d),self.work)
+        self.assertNotIn(produce.POLISH,self.steps)
+        self.assertFalse((self.work/'ready.json').exists())
+    def test_language_or_editor_veto(self):
+        for key in ('translations','vocabulary','images','focusUsed'):
+            self.flags[key]=False
+            with self.assertRaises(produce.StageError): produce.generate(self.meta,requested(self.d),self.work)
+            self.assertFalse((self.work/'ready.json').exists())
+            self.flags[key]=True
+    def test_no_food(self):
+        self.draft['title']='Семейное застолье'
+        with self.assertRaises(produce.StageError): produce.generate(self.meta,requested(self.d),self.work)
+        self.assertNotIn(produce.POLISH,self.steps)
+    def test_no_swap(self):
+        self.draft['blocks'][1]['number']=2
+        with self.assertRaises(produce.StageError): produce.generate(self.meta,requested(self.d),self.work)
+        self.assertNotIn(produce.EDITOR,self.steps)
+    def test_year(self):
+        self.assertEqual(produce.year_of('1991-09-21'),'1991')
+        self.assertEqual(produce.year_of('circa 1890'),'')
+        self.assertEqual(desk.make_caption(dict(kind='art',name='Картина',year='')),'Картина')
+        with self.assertRaises(ValueError): desk.make_caption(dict(kind='place',name='Собор, 2025',year=''))
+    def test_no_download_from_model(self):
+        with self.assertRaises(ValueError): produce.download('https://example.org/picture.jpg')
+    def test_over_budget(self):
+        self.draft['blocks']+=[dict(type='p',text='мы '*260)]*2
+        with self.assertRaises(produce.StageError): produce.generate(self.meta,requested(self.d),self.work)
+        self.assertIn('Сократи',read(self.work/'edit.json')['remarks'][0])
