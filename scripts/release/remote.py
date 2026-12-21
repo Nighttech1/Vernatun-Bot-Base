@@ -149,6 +149,19 @@ EXTRA.update({
 })
 EDITORIAL=Path('/opt/vernatun-editorial/current')
 TIMERS=['vernatun-article-import.timer','vernatun-article-author.timer']
+def image_inventory():
+    for m in ['modules/broadcaster/lastMeetingAnnounce','modules/preflightPoster/publishApproved','help/familyMenu']:
+        for key in ['src/'+m+'.ts']+['dist/'+m+'.'+e for e in ['js','js.map','d.ts','d.ts.map']]:
+            report('BASEPIN',key,digest(BOT/key) if (BOT/key).is_file() else '-')
+    for url in [
+        'https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrsearch=Yerevan&gsrlimit=2&prop=imageinfo&iiprop=url%7Cextmetadata&iiurlwidth=1280',
+        'https://api.artic.edu/api/v1/artworks/search?q=friends&query%5Bterm%5D%5Bis_public_domain%5D=true&fields=id,title,image_id,is_public_domain&limit=3',
+        'https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&isPublicDomain=true&q=friends',
+        'https://api.openverse.org/v1/images/?q=Yerevan&license=cc0,pdm&page_size=5']:
+        try:
+            raw=command('sudo','-n','-u','vernatun-announce','curl','--max-time','10','-sL','-A','VernatunEditorial/1.0 (https://vernatunspeakclub.com)','-w','%{http_code}',url,timeout=12)
+            report('EDITORIAL media',url.split('/')[2],raw[-3:] if raw[-3:].isdigit() else 'error',len(raw))
+        except Exception: report('EDITORIAL media',url.split('/')[2],'unavailable')
 def inspect_editorial():
     for unit in TIMERS: command('systemctl','is-active','--quiet',unit)
     root=Path('/var/lib/vernatun-articles')
@@ -764,7 +777,7 @@ class Delivery:
                 else: self.check(self.s['history'][-1],True)
                 require(not self.tx.exists(),'interrupted transaction, recover in apply')
                 self.rotate(True)
-                if not self.mini and BOT==Path("/opt/vernatun-bot/bot"): inspect_editorial(); verify_discussions()
+                if not self.mini and BOT==Path("/opt/vernatun-bot/bot"): image_inventory(); inspect_editorial(); verify_discussions()
                 probe()
                 report('preview OK, uploaded 0 bytes of release data, removed none')
                 return
