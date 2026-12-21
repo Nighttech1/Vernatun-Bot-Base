@@ -75,7 +75,9 @@ assert.equal(finalized.subtitle, "");
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "vernatun-discussion-"));
 const sent: { id: number | string; text: string }[] = [];
 const controls:any[]=[];
-const telegram = {editMessageReplyMarkup:async()=>{},sendMessage: async (id: number | string, text: string, opts?:any) => { sent.push({ id, text }); if(opts?.reply_markup)controls.push({mid:sent.length,markup:opts.reply_markup}); return { message_id: sent.length }; } } as unknown as Telegram;
+let replaced=false;
+const notices:string[]=[];
+const telegram = {editMessageReplyMarkup:async()=>{replaced=true;},sendMessage: async (id: number | string, text: string, opts?:any) => { sent.push({ id, text }); if(opts?.reply_markup)controls.push({mid:sent.length,markup:opts.reply_markup}); return { message_id: sent.length }; } } as unknown as Telegram;
 const options = { readFocus: async()=>"капсула времени",queueRoot: root, stateDir: path.join(root, "delivery-state"), timeoutMs: 1000, pollMs: 5 };
 async function nextJob() {
   for (let i = 0; i < 100; i++) {
@@ -127,7 +129,7 @@ try {
     assert.ok(data && Buffer.byteLength(data)<=64);
     const chat={type:"private",id:uid};
     return controlQuestions({chat,from:{id:uid},callbackQuery:{data,message:{chat,message_id:control.mid}},
-      telegram:transport,answerCbQuery:async()=>{},editMessageReplyMarkup:async()=>{},reply:async()=>{}} as any,100,directory);
+      telegram:transport,answerCbQuery:async(msg:string)=>{notices.push(msg);},editMessageReplyMarkup:async()=>{},reply:async()=>{}} as any,100,directory);
   }
   const old=controls.at(-1)!;
   await action(old,"send",777);
@@ -141,8 +143,8 @@ try {
   }};
   assert.equal(await captureQuestionDirection({...voice,from:{id:15}} as any,100,deps),false);
   assert.equal(await captureQuestionDirection(voice as any,100,deps),true);
-  for(let i=0;i<100 && controls.length<2;i++)await new Promise(r=>setTimeout(r,5));
-  await new Promise(r=>setTimeout(r,25));
+  for(let i=0;i<400 && !replaced;i++)await new Promise(r=>setTimeout(r,5));
+  assert.ok(replaced,"Old controls must be retired after the revised card is committed");
   assert.ok(received.includes("дружбе и тосте") && received.includes("капсула времени"));
   const revised=controls.at(-1)!;
   assert.notEqual(old,revised);
@@ -151,6 +153,7 @@ try {
   await Promise.all([action(revised,"send"),action(revised,"send")]);
   await action(revised,"send");
   const inGroup=sent.filter(m=>m.id===-1004460503407);
+  assert.ok(inGroup.length,JSON.stringify({notices,targets:sent.map(m=>m.id)}));
   assert.deepEqual(inGroup.map(m=>m.text),chunks);
   assert.ok(!inGroup.some(m=>m.text.includes("капсула времени")));
   console.log("OK focus: owner-only voice correction, no sends without consent, stale and duplicate approvals blocked");
