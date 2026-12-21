@@ -265,7 +265,7 @@ if desk.upcoming(m):
                 p=status_file(job/'progress.json')
                 cache=status_file(job/'resume.json')
                 planned=[b for b in cache.get('draft',{}).get('blocks',[]) if b.get('type')=='image']
-                if cache.get('locked') and planned and not cache.get('gallery') and st.get('stage') in ('retry','paused','photos'):
+                if cache.get('locked') and planned and st.get('stage')!='ready':
                     # Report only availability and broad categories, never user text.
                     cue=str([(b.get('subject',''),b.get('queries',[])) for b in planned]).casefold()
                     groups={'archive':'archiv|old|истори|стар|памят|воспомин|memory|memor|album','screen':'cinema|film|кино|фильм|мульт|театр|theat','written':'letter|postcard|book|writing|note|pen|пис|почт|книг|открытк|слово|блокнот|язык','music':'music|song|песн|музык|гитар|инструмент','art':'худож|картин|искусств|painting|sculpt|painter|arts|museum','city':'street|city|building|courtyard|yard|yerevan|город|улиц|двор|ереван|дом|окн|здан|балкон','indoor':'комнат|интерьер|помещ|стул|стол|зал|interior|indoor|chairs|room|hall|table','place':'армени|armenia|гора|пейзаж|деревн|village|mountain|москв|moscow','family':'родн|близк|family|семейн|семь|дет|children|мам|бабуш|поколен','group':'together|group|people|audience|crowd|person|man|люд|человек|компани|вместе|групп|мужчи|женщи','detail':'рук|детал|hand|detail|close.up|телефон|phone|ключ|key|предмет|вещ','travel':'поезд|аэропорт|вокзал|дорог|автобус|вагон|движен|travel|train|road|bus|airport'}
