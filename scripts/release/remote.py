@@ -265,6 +265,30 @@ if desk.upcoming(m):
                 p=status_file(job/'progress.json')
                 cache=status_file(job/'resume.json')
                 planned=[b for b in cache.get('draft',{}).get('blocks',[]) if b.get('type')=='image']
+                if cache.get('locked') and planned and not cache.get('gallery') and st.get('stage') in ('retry','paused','photos'):
+                    # Report only availability and broad categories, never user text.
+                    cue=str([(b.get('subject',''),b.get('queries',[])) for b in planned]).casefold()
+                    groups={'archive':'archiv|old|истори|стар|памят|воспомин|memory|memor|album','screen':'cinema|film|кино|фильм|мульт|театр|theat','written':'letter|postcard|book|writing|note|pen|пис|почт|книг|открытк|слово|блокнот|язык','music':'music|song|песн|музык|гитар|инструмент','art':'худож|картин|искусств|painting|sculpt|painter|arts|museum','city':'street|city|building|courtyard|yard|yerevan|город|улиц|двор|ереван|дом|окн|здан|балкон','indoor':'комнат|интерьер|помещ|стул|стол|зал|interior|indoor|chairs|room|hall|table','place':'армени|armenia|гора|пейзаж|деревн|village|mountain|москв|moscow','family':'родн|близк|family|семейн|семь|дет|children|мам|бабуш|поколен','group':'together|group|people|audience|crowd|person|man|люд|человек|компани|вместе|групп|мужчи|женщи','detail':'рук|детал|hand|detail|close.up|телефон|phone|ключ|key|предмет|вещ','travel':'поезд|аэропорт|вокзал|дорог|автобус|вагон|движен|travel|train|road|bus|airport'}
+                    report('EDITORIAL photo requirements',*[k for k,pat in groups.items() if re.search(pat,cue)])
+                    try:
+                        probe=command('sudo','-n','-u','vernatun-announce','-g','vernatun-articles','python3','-B','-',cwd=EDITORIAL,timeout=55,input="""
+import produce as p,concurrent.futures as f
+def check(site):
+    try:
+        if site=='commons':
+            r=p.catalog('https://commons.wikimedia.org/w/api.php',action='query',format='json',generator='search',gsrnamespace=6,gsrsearch='Yerevan filetype:bitmap',gsrlimit=10,prop='imageinfo',iiprop='url|size|extmetadata',iiurlwidth=1280)
+            print(site,'error' if r.get('error') else 'found',len(r.get('query',{}).get('pages',{})))
+        elif site=='page':
+            r=p.download('https://commons.wikimedia.org/wiki/File:Small_talk.jpg')
+            print(site,len(r),int(b'licensetpl_short' in r),int(b'upload.wikimedia.org' in r))
+        else:
+            print(site,len(list(getattr(p,site)('Yerevan'))))
+    except Exception as e: print(site,type(e).__name__)
+with f.ThreadPoolExecutor(max_workers=2) as pool: list(pool.map(check,['commons','page','openverse','museum']))
+""")
+                        for line in probe.splitlines():
+                            if re.fullmatch('[a-zA-Z0-9 ]{1,52}',line): report('EDITORIAL photo provider',line)
+                    except Exception: report('EDITORIAL photo catalog probe timeout')
                 report('EDITORIAL photo plan','copy locked',cache.get('locked') is True,'slots',len(planned),'suggestions',sum(len(b.get('options',[])) for b in planned),'replanned',bool(cache.get('planner')))
                 report('EDITORIAL recovered material',bool(cache.get('draft')),'gallery',len(cache.get('gallery',[])),'selected',bool(cache.get('selected')),'pending fields',len(cache.get('fields',[])))
                 report('EDITORIAL reviewed vocabulary',status_file(job/'state.json').get('stage')=='ready' and article.get('languageChecked') is True if (entry/'article.json').is_file() else False)
