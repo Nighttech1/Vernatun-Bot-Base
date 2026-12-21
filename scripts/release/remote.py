@@ -130,6 +130,22 @@ const {env}=await import('./dist/env.js');
 const {createTelegramProxyAgent}=await import('./dist/telegram/proxy.js');
 const {Telegram}=await import('telegraf');
 const {QUESTIONS_ADMIN_CHAT_ID:id}=await import('./dist/modules/preflightPoster/meetingDiscussion.js');
+const {DATA_DIR}=await import('./dist/modules/shared/paths.js');
+const {parseMeetingDiscussion}=await import('./dist/modules/preflightPoster/meetingDiscussion.js');
+const fs=await import('node:fs');
+for(const dir of ['meeting-discussions','manual-meeting-questions']){
+  try {
+    const root=DATA_DIR+'/'+dir;
+    const latest=fs.readdirSync(root).filter(n=>/^[0-9a-f]{64}[.]json$/.test(n))
+      .map(n=>root+'/'+n).filter(f=>fs.lstatSync(f).isFile() && fs.statSync(f).mtimeMs>Date.now()-86400000)
+      .sort((a,b)=>fs.statSync(b).mtimeMs-fs.statSync(a).mtimeMs).slice(0,3);
+    for(const file of latest){
+      const v=JSON.parse(fs.readFileSync(file));
+      const ok=!!parseMeetingDiscussion(v.discussion,v.topic);
+      console.log('PACKET',dir,v.status,v.stage??'none',v.errorCode??'none',ok?'reviewed':'unverified',v.deliveredParts,Math.round((v.updatedAt-v.createdAt)/1000));
+    }
+  } catch {}
+}
 const agent=createTelegramProxyAgent(env.telegramProxyUrl);
 const api=new Telegram(env.botToken,agent ? {agent} : {});
 try {
@@ -141,6 +157,8 @@ try {
 } catch {}
 process.exit(0);
 """)
+    for line in result.splitlines():
+        if re.fullmatch(r'PACKET (?:meeting-discussions|manual-meeting-questions) [a-z_]{1,25} [a-z0-9-]{1,25} [a-z_]{1,35} (?:reviewed|unverified) [0-9] [0-9]{1,6}',line): report(line)
     report('admin destination verified','ADMIN_POST_OK' in result)
     # Only reparse a previous failed candidate in place, without a model call.
     try:
@@ -148,11 +166,42 @@ process.exit(0);
         require(user=='vernatun-announce','unknown service user')
         summary=command('sudo','-n','-u',user,'node','--input-type=module',cwd=WORKER.parent,timeout=25,input=r"""
 import fs from 'node:fs';
-import {parseDiscussionResponse} from './worker.mjs';
+import {parseDiscussionResponse,parseDiscussionReview} from './worker.mjs';
 const root='/var/lib/vernatun-announce/workspaces';
 const ids=fs.readdirSync(root+'/jobs').filter(x=>/^[a-f0-9-]{36}$/.test(x));
 const jobs=ids.map(id=>({id,file:root+'/jobs/'+id+'/discussion-stage-timings.json'}))
   .filter(x=>fs.existsSync(x.file)).sort((a,b)=>fs.statSync(b.file).mtimeMs-fs.statSync(a.file).mtimeMs);
+for(const {id,file} of jobs.slice(0,5)){
+  try{
+    const {timings}=JSON.parse(fs.readFileSync(file));
+    if(fs.statSync(file).mtimeMs<Date.now()-86400000)continue;
+    const {topic,privateHostDraft}=JSON.parse(fs.readFileSync(root+'/completed/'+id+'.json'));
+    let discussion,review;
+    for(const t of timings){
+      if(!/^(candidate|review|repair-[12]|review-after-repair-[12])$/.test(t.stage))continue;
+      let detail='invalid';
+      try{
+        const raw=fs.readFileSync(root+'/jobs/'+id+'/discussion-'+t.stage+'.jsonl','utf8');
+        if(t.stage.startsWith('review')){
+          review=parseDiscussionReview(raw,discussion);
+          detail=review.verdict==='pass'?'pass':review.conflicts.length?'overlap':review.qualityIssues.length?'quality':'missing_targets';
+        }else{
+          const next=parseDiscussionResponse(raw,topic);
+          detail='valid';
+          if(review){
+            const flagged=new Set([...review.conflicts.flatMap(c=>c.replaceIndexes),...review.qualityIssues.map(i=>i.index)]);
+            next.questions.forEach((q,i)=>{
+              const same=JSON.stringify(discussion.questions[i])===JSON.stringify(q);
+              if(flagged.has(i+1)===same)detail=same?'missed_edit':'extra_edit';
+            });
+          }
+          discussion=next;
+        }
+      }catch{}
+      console.log('STAGE',privateHostDraft?'private':'auto',t.stage,t.status,Math.round(t.durationMs/1000),detail);
+    }
+  }catch{}
+}
 for(const {id,file} of jobs.slice(0,6)){
   const {timings}=JSON.parse(fs.readFileSync(file));
   if(timings[0]?.stage!=='candidate'||timings[0]?.status!=='failed')continue;
@@ -162,6 +211,8 @@ for(const {id,file} of jobs.slice(0,6)){
   break;
 }
 """)
+        for line in summary.splitlines():
+            if re.fullmatch(r'STAGE (private|auto) [a-z0-9-]{1,25} (failed|completed) [0-9]{1,5} [a-z_]{1,25}',line): report(line)
         report('previous candidate accepted', 'RECOVERED_20' in summary)
     except Exception: report('previous candidate unavailable')
 
