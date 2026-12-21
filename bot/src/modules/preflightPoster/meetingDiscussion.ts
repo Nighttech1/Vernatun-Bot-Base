@@ -173,6 +173,53 @@ export async function startMeetingDiscussionAfterPublish(
   const state: Record<string, unknown> = { version: 1, publicationKey: key, topic, status: "pending", createdAt: Date.now(), deliveredParts: 0 };
   try { await fs.writeFile(file, JSON.stringify(state), { flag: "wx", mode: 0o640 }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return { started: false, reason: "duplicate" }; throw error; }
+  return deliverQuestions(telegram,adminUserId,topic,file,state,options);
+}
+
+// Owner-triggered recovery only for a uniquely matching, recent publication that
+// failed during preparation. A prior Telegram attempt is never safe to repeat.
+export async function restoreAdminQuestions(
+  telegram: Telegram, owner: number, topic: string, requestId: number, options: DiscussionOptions = {},
+) {
+  if (!Number.isSafeInteger(owner) || owner <= 0 || !Number.isSafeInteger(requestId) ||
+      !topic.trim() || topic.length > 500 || /[\r\n]/u.test(topic)) return {started:false as const};
+  const dir = path.resolve(options.stateDir ?? path.join(DATA_DIR, "meeting-discussions"));
+  const now = Date.now();
+  const matches: {file:string; state:Record<string,unknown>}[] = [];
+  for (const name of await fs.readdir(dir)) {
+    if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
+    const file = path.join(dir,name);
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.size > 100000 || stat.mtimeMs < now - 86400000) continue;
+    const state = JSON.parse(await fs.readFile(file,"utf8"));
+    if (state?.version === 1 && state.publicationKey + ".json" === name &&
+        state.topic === topic && Number.isSafeInteger(state.createdAt) &&
+        state.createdAt <= now && state.createdAt >= now - 86400000) matches.push({file,state});
+  }
+  if (matches.length !== 1) return {started:false as const};
+  const {file,state} = matches[0]!;
+  if (state.status !== "failed" || state.deliveredParts !== 0 || state.discussion != null ||
+      state.questionJobId != null || !state.errorCode || state.restoreRequest === requestId)
+    return {started:false as const};
+  // Claim this exact failure generation. A later deliberate retry needs a new
+  // failed generation; duplicates and concurrent requests contend for one file.
+  const round = typeof state.restoreRound === "number" ? state.restoreRound : 0;
+  const claim = file + ".restore-" + round;
+  try { await fs.writeFile(claim, String(requestId), {flag:"wx",mode:0o600}); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return {started:false as const};
+    throw error;
+  }
+  state.restoreRequest = requestId;
+  state.restoreRound = round + 1;
+  state.status = "pending";
+  delete state.stage;
+  delete state.errorCode;
+  return deliverQuestions(telegram,owner,topic,file,state,options);
+}
+
+function deliverQuestions(telegram: Telegram, adminUserId: number, topic: string, file: string,
+  state: Record<string,unknown>, options: DiscussionOptions) {
   const save = async () => {
     const temporary = `${file}.${randomUUID()}.tmp`;
     await fs.writeFile(temporary, JSON.stringify({ ...state, updatedAt: Date.now() }), { flag: "wx", mode: 0o640 });
@@ -181,9 +228,10 @@ export async function startMeetingDiscussionAfterPublish(
   const done = (async (): Promise<DiscussionDeliveryResult> => {
     let deliveredParts = 0;
     try {
+      if (state.restoreRound) await save();
       // Use only the approved topic. Never read a newer meeting or pass along private notes.
       const deadline = Date.now() + (options.timeoutMs ?? DISCUSSION_WAIT_MS);
-      let generated = await generateMeetingDiscussion(topic, `Тема: ${topic}`, options);
+      let generated = await generateMeetingDiscussion(topic, `Тема: ${topic}`, {...options, freshAngles: !!state.restoreRound});
       // Only one fresh set, inside the original wait budget and BEFORE any Telegram send.
       if (!generated.ok && generated.overlap && !options.signal?.aborted && deadline > Date.now()) {
         state.firstFailure = "answer_overlap";
@@ -220,9 +268,9 @@ export async function startMeetingDiscussionAfterPublish(
           : !!state.discussion
             ? "⚠️ Анонс опубликован. Вопросы готовы, но доставка не подтверждена. Проверь чат админов перед повтором."
             : "⚠️ Анонс опубликован. " + (state.errorCode === "answer_overlap" ? "Проверка нашла вопросы с похожими ответами. В чат админов ничего не отправлено." : state.stage === "candidate" ? "Не удалось собрать все 20 пар вопросов." : "Не удалось получить проверенные вопросы.") +
-              " Повторно анонс не отправляй. Для личной копии отправь мне команду\n/meeting_questions " + topic.slice(0, 160)).catch(() => {});
+              " Восстановление для чата админов доступно создателю в личке в течение суток. Анонс останется без изменений.\n/restore_questions " + topic).catch(() => {});
       return { ok: false, deliveredParts };
     }
   })();
-  return { started: true, done };
+  return { started: true as const, done };
 }

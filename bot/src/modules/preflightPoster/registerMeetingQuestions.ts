@@ -8,7 +8,7 @@ import { CB_MEETING_QUESTIONS } from "../../help/familyMenu.js";
 import { DATA_DIR } from "../shared/paths.js";
 import { readTopicContext } from "./topicPlanner.js";
 import { evaluateSheetAnnouncementTime, selectFutureSheetAnnouncement, DEFAULT_ANNOUNCE_SHEET_WEB_APP_URL, fetchAnnouncementFromSheet, type FetchAnnouncementSheetResult } from "./fetchAnnouncementSheet.js";
-import { formatMeetingDiscussion, formatPrivateDiscussionDraft, generateMeetingDiscussion } from "./meetingDiscussion.js";
+import { formatMeetingDiscussion, formatPrivateDiscussionDraft, generateMeetingDiscussion, restoreAdminQuestions } from "./meetingDiscussion.js";
 import type { SubscriptionPhotoOptions } from "./subscriptionPhoto.js";
 
 export type ManualMeetingQuestionsOptions = {
@@ -16,6 +16,7 @@ export type ManualMeetingQuestionsOptions = {
   generate?: typeof generateMeetingDiscussion;
   queueOptions?: SubscriptionPhotoOptions;
   stateDir?: string;
+  publicationStateDir?: string;
 };
 
 /** Owner-only explicit action; model/Sheet work never blocks the update handler. */
@@ -135,6 +136,28 @@ export function registerMeetingQuestions(bot: Telegraf, env: EnvShape, options: 
 
   bot.action(CB_MEETING_QUESTIONS, start);
   bot.command("meeting_questions", start);
+  bot.command("restore_questions", async ctx => {
+    const owner = resolveBotCreatorTelegramUserId(env);
+    if (!owner || ctx.from?.id !== owner || ctx.from.is_bot || ctx.chat?.type !== "private" ||
+        ctx.chat.id !== owner || !ctx.message || !("text" in ctx.message) || "forward_origin" in ctx.message) return;
+    const topic = ctx.message.text.replace(/^\/restore_questions(?:@\w+)?(?:\s+|$)/i,"").trim();
+    if (!topic) {
+      await ctx.reply("Формат команды для чата админов — /restore_questions и точная тема опубликованной встречи.");
+      return;
+    }
+    const recovery = await restoreAdminQuestions(bot.telegram,owner,topic,ctx.update.update_id,{
+      ...options.queueOptions, stateDir: options.publicationStateDir,
+    }).catch(()=>null);
+    if (!recovery?.started) {
+      await ctx.reply("Восстановление не запущено. Нужна одна публикация за последние сутки с этой темой и сбоем до начала отправки вопросов.");
+      return;
+    }
+    void recovery.done.then(async result => {
+      if (result.ok) await bot.telegram.sendMessage(owner,"Проверенные вопросы доставлены в чат администраторов.");
+    }).catch(()=>{});
+    await ctx.reply("Готовлю новую подборку для чата администраторов. Анонс повторно не публикую.");
+  });
+
   return { waitForIdle: async () => { while (running.size) await Promise.allSettled([...running.values()]); } };
 }
 

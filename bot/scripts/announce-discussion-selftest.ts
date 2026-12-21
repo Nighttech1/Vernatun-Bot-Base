@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import type { Telegram } from "telegraf";
-import { formatMeetingDiscussion, parseMeetingDiscussion, startMeetingDiscussionAfterPublish } from "../src/modules/preflightPoster/meetingDiscussion.js";
+import { formatMeetingDiscussion, parseMeetingDiscussion, restoreAdminQuestions, startMeetingDiscussionAfterPublish } from "../src/modules/preflightPoster/meetingDiscussion.js";
 import { finalizeAnnounceFields } from "../src/modules/preflightPoster/generateAnnounce.js";
 
 const topic = "Выбор и его последствия";
@@ -84,8 +84,12 @@ async function nextJob() {
   }
   throw new Error("Discussion job not observed");
 }
+async function commitResult(file:string, payload:string) {
+  await fs.writeFile(file+".tmp",payload);
+  await fs.rename(file+".tmp",file);
+}
 async function respond(job: { id: string }, result = discussion) {
-  await fs.writeFile(path.join(root, "results", `${job.id}.json`), JSON.stringify({ version: 1, id: job.id, ok: true, discussion: result }));
+  await commitResult(path.join(root, "results", `${job.id}.json`), JSON.stringify({ version: 1, id: job.id, ok: true, discussion: result }));
   await fs.unlink(path.join(root, "queue", `${job.id}.json`));
 }
 try {
@@ -119,7 +123,7 @@ try {
   // A stale worker's legacy Russian-only result must fail without sending a single question.
   const legacyDispatch = await startMeetingDiscussionAfterPublish(telegram, 100, 4, topic, { ok: true, sent: 1 }, options);
   const legacyJob = await nextJob();
-  await fs.writeFile(path.join(root, "results", `${legacyJob.id}.json`), JSON.stringify({ version: 1, id: legacyJob.id, ok: true, discussion: { topic, questions: questions.map(pair => pair.ru) } }));
+  await commitResult(path.join(root, "results", `${legacyJob.id}.json`), JSON.stringify({ version: 1, id: legacyJob.id, ok: true, discussion: { topic, questions: questions.map(pair => pair.ru) } }));
   await fs.unlink(path.join(root, "queue", `${legacyJob.id}.json`));
   if (!legacyDispatch.started) throw new Error("Legacy test must start");
   assert.deepEqual(await legacyDispatch.done, { ok: false, deliveredParts: 0 });
@@ -130,7 +134,7 @@ try {
   const unreviewedStart = sent.length;
   const unreviewedDispatch = await startMeetingDiscussionAfterPublish(telegram, 100, 5, topic, { ok: true, sent: 1 }, options);
   const unreviewedJob = await nextJob();
-  await fs.writeFile(path.join(root, "results", `${unreviewedJob.id}.json`), JSON.stringify({ version: 1, id: unreviewedJob.id, ok: true,
+  await commitResult(path.join(root, "results", `${unreviewedJob.id}.json`), JSON.stringify({ version: 1, id: unreviewedJob.id, ok: true,
     discussion: { format: discussion.format, topic, questions } }));
   await fs.unlink(path.join(root, "queue", `${unreviewedJob.id}.json`));
   if (!unreviewedDispatch.started) throw new Error("Unreviewed test must start");
@@ -146,7 +150,7 @@ try {
   // A completed semantic rejection may restart preparation once but never Telegram delivery.
   async function overlap(job: {id:string}) {
     await fs.unlink(path.join(root, "queue", job.id + ".json"));
-    await fs.writeFile(path.join(root, "results", job.id + ".json"), JSON.stringify({
+    await commitResult(path.join(root, "results", job.id + ".json"), JSON.stringify({
       version:1, id:job.id, ok:false, error:"discussion_unavailable", stage:"review-after-repair-2", overlap:true,
     }));
   }
@@ -173,6 +177,30 @@ try {
     assert.deepEqual(await fs.readdir(path.join(root,"queue")),[]);
   }
   console.log("OK discussion overlap recovery: one fresh job, one reviewed delivery or no group send, duplicate callback blocked");
+  const isolated = {...options, stateDir:path.join(root,"restore")};
+  await fs.mkdir(isolated.stateDir);
+  const key = "b".repeat(64);
+  const file = path.join(isolated.stateDir,key+".json");
+  const failed = {publicationKey:key,version:1,topic,status:"failed",deliveredParts:0,
+    stage:"review-after-repair-2",errorCode:"discussion_unavailable",createdAt:Date.now()};
+  for(const extra of [{deliveredParts:1},{discussion},{status:"sent"},{status:"sending"},{status:"pending"},
+    {createdAt:Date.now()-86400001},{questionJobId:"prior"},{topic:"Другая тема"}]){
+    await fs.writeFile(file,JSON.stringify({...failed,...extra}));
+    assert.equal((await restoreAdminQuestions(telegram,100,topic,911,isolated)).started,false);
+  }
+  await fs.writeFile(file,JSON.stringify(failed));
+  const pending = await Promise.all([911,912].map(i=>restoreAdminQuestions(telegram,100,topic,i,isolated)));
+  assert.equal(pending.filter(r=>r.started).length,1);
+  const recovery = pending.find(r=>r.started);
+  if(!recovery?.started) throw Error("Missing recovery");
+  const fresh = await nextJob();
+  assert.equal(fresh.topic,topic);
+  assert.equal(fresh.freshAngles,true);
+  await respond(fresh);
+  assert.ok((await recovery.done).ok);
+  assert.equal((await restoreAdminQuestions(telegram,100,topic,913,isolated)).started,false);
+  assert.equal(JSON.parse(await fs.readFile(file,"utf8")).status,"sent");
+  console.log("OK recovery: pre-send failure only, same topic, recent publication, concurrent and replay protection");
 
   const states = await Promise.all((await fs.readdir(options.stateDir)).map(async name => JSON.parse(await fs.readFile(path.join(options.stateDir, name), "utf8"))));
   assert.ok(states.some(state => state.status === "sent"));

@@ -55,6 +55,17 @@ async function until(predicate: () => boolean) { for (let n = 0; n < 100; n++) {
 try {
   assert.ok(!JSON.stringify(cartelQuickInlineKeyboard()).includes(CB_MEETING_QUESTIONS));
   assert.ok(JSON.stringify(cartelQuickInlineKeyboard({ meetingQuestions: true })).includes("🗣 Сформировать вопросы"));
+  const restore = harness("recovery-access", {publicationStateDir:path.join(root,"missing-publications")});
+  const received:string[]=[];
+  const invoke = (ctx:Context) => restore.commands.get("restore_questions")!({
+    ...ctx,message:{text:"/restore_questions Тема"}, reply:async (value:string)=>received.push(value),
+  } as unknown as Context);
+  for (const bad of [{uid:7},{group:true},{bot:true},{chatId:123}]) await invoke(context(101,bad));
+  assert.equal(received.length,0);
+  await invoke(context(102));
+  assert.equal(received.length,1);
+  assert.match(received[0]!,/не запущено/);
+  assert.equal(restore.sent.length,0);
   let fetchCount = 0, genCount = 0, currentTopic = "Первая активная тема";
   let release: (() => void) | undefined;
   let block = new Promise<void>(resolve => { release = resolve; });
