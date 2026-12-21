@@ -4,7 +4,7 @@ import path from "node:path";
 import { Input, type Telegram } from "telegraf";
 import sharp from "sharp";
 
-type ImageBlock = { type: "image"; url: string; file?: string; sha256?: string; alt: string; rights: string; caption?:string; origin?:{source:string} };
+type ImageBlock = { type: "image"; url: string; file?: string; sha256?: string; alt: string; rights: string; caption?:string; origin?:{source?:string; synthetic?:boolean; generator?:string; digest?:string; kind?:string} };
 type ArticleBlock = { type: "p" | "h2" | "h3"; text: string } | ImageBlock;
 export type ArticleDraft = {
   id: string; revision: number; status: string; reviewedByEditor: boolean;
@@ -84,12 +84,19 @@ export async function renderArticle({article: a, dir}: Version) {
         url = "tg://photo?id=" + id;
       } else url = https(block.url);
       if (block.caption!==undefined) {
-        if (!block.origin?.source) throw Error("Missing image provenance");
+        const origin = block.origin;
+        if (origin?.synthetic === true) {
+          if (!file?.endsWith(".png") || origin.kind!=="illustration" || origin.generator!=="image_generation" ||
+              origin.digest!==block.sha256 || origin.source || !block.caption.trim() || block.rights!==block.caption)
+            throw Error("Invalid illustration provenance");
+        } else {
+          if (!origin?.source) throw Error("Missing image provenance");
+          photoSources.add(https(origin.source).split("#")[0]!);
+        }
         const label=block.caption.trim()||block.alt.trim();
         if (!label) throw Error("Missing image caption");
         const credit=`<figcaption>${esc(label)}</figcaption>`;
         lines.push(`<figure><img src="${url}"/>${credit}</figure>`);
-        photoSources.add(https(block.origin.source).split("#")[0]!);
       } else {
         lines.push(`<figure><img src="${url}"/><figcaption>${esc(block.alt)}<cite>${esc(block.rights)}</cite></figcaption></figure>`);
       }

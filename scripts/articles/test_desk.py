@@ -1,4 +1,4 @@
-import unittest,tempfile,datetime
+import unittest,tempfile,datetime,os,struct,subprocess,time,zlib
 from unittest.mock import patch
 import desk,produce
 from desk import topics, requested, sha, read, atomic, import_ready, Path
@@ -98,6 +98,8 @@ class MagazineTests(unittest.TestCase):
         self.flags.update(imageFit=[True,True],feedbackApplied=True,evidence=[evidence('Ереван'),evidence('Улица Абовяна')])
         self.flags['wordLevels']=['B2','B2','B1','B2','B1']
         self.steps=[]
+        env=patch.dict(os.environ,CODEX_HOME=str(self.root))
+        env.start(); self.addCleanup(env.stop)
         self.focus='Новое пояснение'
         for mock in [patch.object(produce,'reserve',return_value=[]),patch.object(produce,'run',self.ai),patch.object(produce,'live_focus',lambda _:self.focus),patch.object(produce,'web_photos',self.images)]:
             mock.start();self.addCleanup(mock.stop)
@@ -106,12 +108,32 @@ class MagazineTests(unittest.TestCase):
         n=len(used)
         used.add(n)
         return [(b'\xff\xd8\xff'+bytes([n])*10000,dict(title='Yerevan, Abovyan street',source='https://commons.wikimedia.org/wiki/File:'+str(n),collection='Wikimedia Commons',year='1991' if n==0 else '',license='CC0'))]
+    def native(self):
+        thread='11111111-2222-3333-4444-555555555555'
+        directory=self.root/'generated_images'/thread
+        directory.mkdir(exist_ok=True,parents=True)
+        path=directory/'exec-deadbeef.png'
+        def chunk(tag,raw):
+            return struct.pack('>I',len(raw))+tag+raw+struct.pack('>I',zlib.crc32(tag+raw))
+        header=struct.pack('>IIBBBBB',512,512,8,0,0,0,0)
+        raster=zlib.compress((bytes([0])+bytes(range(256))*2)*512,0)
+        path.write_bytes(bytes.fromhex('89504e470d0a1a0a')+chunk(b'IHDR',header)+chunk(b'IDAT',raster)+chunk(b'IEND',b''))
+        return dict(status='generated',built_in_tool=True,file_path=str(path),slot=1,anchor='Ереван',
+                    name='Двор в Ереване',alt='Открытая калитка ереванского двора',fit='Место действия первого абзаца'),thread
     def ai(self,task,data,images=()):
+        if task==produce.DRAW:
+            self.steps.append(task)
+            self.assertNotIn(self.focus,str(data))
+            self.assertEqual(data['slots'][0]['paragraph'].strip(),self.draft['blocks'][0]['text'].strip())
+            return self.native()
         self.assertEqual(data['topic']['focus'],self.focus)
         self.steps.append(task)
         if task==produce.VISUAL_PLAN:
             return dict(slots=[dict(after=1,subject='Воспоминания',queries=['memories']),dict(after=3,subject='Улица Абовяна',queries=['Abovyan street'])]),'planner'
-        if task==produce.EDITOR:
+        if task in (produce.VISUAL_EDITOR,produce.EDITOR):
+            if len(images)==1:
+                self.assertTrue(data['article']['blocks'][1]['origin']['synthetic'])
+                return dict(self.flags,imageFit=[True],evidence=[evidence('Ереван')],remarks=[]),'editor'
             self.assertEqual(len(images),2)
             return dict(self.flags,remarks=[]),'editor'
         if task==produce.POLISH:
@@ -180,13 +202,102 @@ class MagazineTests(unittest.TestCase):
         with self.assertRaises(produce.StageError): produce.generate(self.meta,requested(self.d),self.work)
         self.assertIn(produce.EDITOR,self.steps)
         self.assertFalse((self.work/'ready.json').exists())
-    def test_no_images_no_ai(self):
-        with patch.object(produce,'web_photos',return_value=[]),self.assertRaises(produce.StageError):
+    def test_empty_search_generates_and_imports(self):
+        self.draft['blocks'][1]['illustration']='Деталь старого двора'
+        with patch.object(produce,'web_photos',return_value=[]):
             produce.generate(self.meta,requested(self.d),self.work)
-        self.assertNotIn(produce.POLISH,self.steps)
-        self.assertIn(produce.VISUAL_PLAN,self.steps)
-        self.assertEqual(self.steps.count(produce.WRITER),1)
+        self.assertEqual(self.steps,[produce.WRITER,produce.DRAW,produce.EDITOR])
+        import_ready(self.d,self.root)
+        a=read(self.d/'article.json')
+        image=a['blocks'][1]
+        self.assertEqual(image['caption'],'Двор в Ереване')
+        self.assertEqual(image['rights'],image['caption'])
+        def with_caption(value):
+            return dict(image,caption=value,rights=value,origin=dict(image['origin'],name=value))
+        desk.valid_media(with_caption('Семейные фотографии на подоконнике'))
+        for label in ('Архивное фото села','Калитка, сгенерировано ИИ'):
+            with self.assertRaises(ValueError): desk.valid_media(with_caption(label))
+        self.assertNotIn('source',image['origin'])
+        self.assertEqual(sha((self.d/image['file']).read_bytes()),image['origin']['digest'])
+        self.assertEqual(len(a['sources']),2)
+        self.assertEqual(a['blocks'][0]['text'],self.draft['blocks'][0]['text'].strip())
+        self.assertEqual(len(produce.cached_gallery(self.work,1,read(self.work/'resume.json')['gallery'])),1)
+        for key,val in [('year','1991'),('license','CC0'),('digest','f'*64),('source','https://example.org')]:
+            with self.assertRaises(ValueError): desk.valid_media(dict(image,origin=dict(image['origin'],**{key:val})))
+
+    def test_generation_failure_preserves_draft(self):
+        with patch.object(produce,'web_photos',return_value=[]),patch.object(self,'native',return_value=({'status':'unsupported'},'gen')):
+            with self.assertRaisesRegex(produce.StageError,'illustrating'):
+                produce.generate(self.meta,requested(self.d),self.work)
         self.assertFalse((self.work/'ready.json').exists())
+        self.assertEqual(read(self.work/'resume.json')['draft']['title'],self.draft['title'])
+        with patch.object(produce,'web_photos',side_effect=AssertionError):
+            produce.generate(self.meta,requested(self.d),self.work)
+        self.assertEqual(self.steps.count(produce.WRITER),1)
+        self.assertTrue(read(self.work/'ready.json')['illustrationsChecked'])
+
+    def test_deadline_covers_review_and_parallel_downloads(self):
+        def web(q,used,nonculinary):
+            self.assertLessEqual(produce.remaining(100),35)
+            return self.images(q,used,nonculinary)
+        def run(task,data,images=()):
+            if task==produce.POLISH:
+                self.assertLessEqual(produce.remaining(100),60)
+                raise subprocess.TimeoutExpired('review',60)
+            self.assertIsNone(produce.deadline.get())
+            return self.ai(task,data,images)
+        with patch.object(produce,'web_photos',web),patch.object(produce,'run',run):
+            produce.generate(self.meta,requested(self.d),self.work)
+        self.assertEqual(self.steps.count(produce.DRAW),1)
+        self.assertTrue(read(self.work/'ready.json')['blocks'][1]['origin']['synthetic'])
+
+    def test_expired_budget_does_not_restart(self):
+        with patch.object(produce,'SEARCH_SECONDS',0),patch.object(produce,'web_photos',side_effect=AssertionError):
+            produce.generate(self.meta,requested(self.d),self.work)
+        self.assertEqual(self.steps,[produce.WRITER,produce.DRAW,produce.EDITOR])
+
+    def test_reject_unrelated_or_modified_native_image(self):
+        reply,thread=self.native()
+        path=Path(reply['file_path'])
+        now=time.time()
+        self.assertEqual(produce.generated_png(reply,thread,now),path.read_bytes())
+        for bad in [dict(built_in_tool=False),dict(file_path=str(self.root/'fake.png')),dict(status='unsupported')]:
+            with self.assertRaises(ValueError): produce.generated_png(dict(reply,**bad),thread,now)
+        with self.assertRaises(ValueError): produce.generated_png(reply,thread,now+60)
+        with self.assertRaises(ValueError): produce.generated_png(reply,'other-session',now)
+        copy=path.with_name('exec-aaaa.png')
+        copy.symlink_to(path)
+        with self.assertRaises(ValueError): produce.generated_png(dict(reply,file_path=str(copy)),thread,now)
+        path.write_bytes(b'x'*8000)
+        with self.assertRaises(ValueError): produce.generated_png(reply,thread,now)
+
+    def test_real_image_priority_and_review_veto(self):
+        def run(task,data,images=()):
+            if task==produce.EDITOR and len(images)>1:
+                return dict(self.flags,images=False,remarks=['Покажи калитку']),'veto'
+            if task==produce.DRAW: self.assertIn('Покажи калитку',data['corrections'])
+            return self.ai(task,data,images)
+        with patch.object(produce,'run',run):
+            produce.generate(self.meta,requested(self.d),self.work)
+        self.assertEqual(self.steps,[produce.WRITER,produce.POLISH,produce.DRAW,produce.EDITOR])
+
+    def test_locked_revision_can_draw(self):
+        produce.generate(self.meta,requested(self.d),self.work)
+        self.assertNotIn(produce.DRAW,self.steps)
+        import_ready(self.d,self.root)
+        old=read(self.d/'article.json')
+        vote=dict(id=self.d.name,revision=1,action='changes',comment='Замени иллюстрации',hash=sha((self.d/'article.json').read_bytes()))
+        atomic(self.d/'decision-1.json',vote)
+        work=self.root/(self.d.name+'-2');work.mkdir()
+        self.steps.clear()
+        with patch.object(produce,'web_photos',return_value=[]):
+            produce.generate(self.meta,requested(self.d),work)
+        self.assertEqual(self.steps,[produce.VISUAL_PLAN,produce.DRAW,produce.VISUAL_EDITOR])
+        import_ready(self.d,self.root)
+        a=read(self.d/'article.json')
+        self.assertEqual(a['revision'],2)
+        self.assertEqual(desk.text_payload(a),desk.text_payload(old))
+
     def test_language_or_editor_veto(self):
         for key in ('translations','vocabulary','images','focusUsed'):
             self.flags[key]=False
@@ -197,10 +308,32 @@ class MagazineTests(unittest.TestCase):
         self.draft['title']='Семейное застолье'
         with self.assertRaises(produce.StageError): produce.generate(self.meta,requested(self.d),self.work)
         self.assertNotIn(produce.POLISH,self.steps)
+    def test_generated_review_veto(self):
+        self.flags['images']=False
+        with patch.object(produce,'web_photos',return_value=[]),self.assertRaisesRegex(produce.StageError,'photos'):
+            produce.generate(self.meta,requested(self.d),self.work)
+        self.assertFalse((self.work/'ready.json').exists())
+        self.assertEqual(self.steps.count(produce.WRITER),1)
+        self.assertEqual(self.steps.count(produce.DRAW),2)
+
+    def test_search_timeout_is_shared(self):
+        def run(task,data,images=()):
+            if task==produce.POLISH:
+                clock[0]+=61
+            return self.ai(task,data,images)
+        clock=[100.]
+        with patch.object(produce.time,'monotonic',side_effect=lambda:clock[0]),patch.object(produce,'run',run):
+            produce.generate(self.meta,requested(self.d),self.work)
+        self.assertEqual(self.steps.count(produce.DRAW),1)
+        self.assertTrue(read(self.work/'ready.json')['blocks'][1]['origin']['synthetic'])
+
     def test_no_swap(self):
         self.draft['blocks'][1]['number']=2
-        with self.assertRaises(produce.StageError): produce.generate(self.meta,requested(self.d),self.work)
-        self.assertNotIn(produce.EDITOR,self.steps)
+        produce.generate(self.meta,requested(self.d),self.work)
+        images=[b for b in read(self.work/'ready.json')['blocks'] if b['type']=='image']
+        self.assertEqual(len(images),1)
+        self.assertTrue(images[0]['origin']['synthetic'])
+        self.assertEqual(self.steps[-2:],[produce.DRAW,produce.EDITOR])
     def test_year(self):
         self.assertEqual(produce.year_of('1991-09-21'),'1991')
         self.assertEqual(produce.year_of('circa 1890'),'')
@@ -247,7 +380,8 @@ class MagazineTests(unittest.TestCase):
         with patch.object(produce,'run',run):
             produce.generate(self.meta,requested(self.d),self.work)
         self.assertEqual(self.steps.count(produce.WRITER),1)
-        self.assertEqual(self.steps.count(produce.POLISH),2)
+        self.assertEqual(self.steps.count(produce.POLISH),1)
+        self.assertEqual(self.steps.count(produce.DRAW),1)
     def test_status_and_bounded_retries(self):
         atomic(self.work/'state.json',dict(stage='paused',at=459,cycle=1,reason='photos',remarks='private'))
         desk.sync_status(self.d,self.root)
@@ -283,12 +417,12 @@ class MagazineTests(unittest.TestCase):
                 self.assertEqual(data['fields'],['words'])
                 self.assertIn('третье слово',data['editorFeedback'][0])
                 return dict(words=self.words),'repair-1'
-            if task==produce.POLISH and self.steps.count(task)==1:
+            if task==produce.DRAW and task not in self.steps:
                 self.steps.append(task)
-                return dict(hold=True,queries=['friends','Yerevan']),'selection'
+                return dict(status='unsupported'),'generator'
             return self.ai(task,data,images)
         with patch.object(produce,'run',run):
-            with self.assertRaisesRegex(produce.StageError,'photos'): produce.generate(self.meta,requested(self.d),self.work)
+            with self.assertRaisesRegex(produce.StageError,'illustrating'): produce.generate(self.meta,requested(self.d),self.work)
             self.assertEqual(self.steps.count(produce.REPAIR),1)
             produce.generate(self.meta,requested(self.d),self.work)
         self.assertEqual(self.steps.count(produce.REPAIR),1)
@@ -394,6 +528,14 @@ class ReserveTests(unittest.TestCase):
         old=dict(illustrationsChecked=True)
         self.assertFalse(desk.checked_gallery(old))
         self.assertTrue(desk.checked_gallery(dict(old,photoPolicy=produce.ENGINE)))
+
+    def test_named_village_precedes_a_generic_view(self):
+        for local,original,caption in [('Дсех','Dsegh','Дсех'),('Дсехе','Դսեղ','Дсех'),
+                                       ('Ахпат','Haghpat','Ахпат'),('Агарцин','Haghartsin','Агарцин')]:
+            place=dict(kind='place',anchor=local,identity=original,title='Village '+original,name=caption)
+            desk.check_subject(place,'Село '+local)
+            with self.assertRaisesRegex(ValueError,'wrong_subject'):
+                desk.check_subject(dict(place,title='Village Garni',identity='Garni'),'Село '+local)
 
     def test_literary_portrait(self):
         paragraph='Ованес Туманян и его друг говорили о письме.'

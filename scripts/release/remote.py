@@ -177,6 +177,63 @@ if hasattr(produce,'web_photos'):
 ''').strip()
         report('EDITORIAL catalog sample',result if result in ('0','1','2') else 'unavailable')
     except Exception: report('EDITORIAL catalog sample unavailable')
+def verify_first_illustration():
+    # One migration check, after activation. Run as the normal unprivileged
+    # author in private temporary storage, outside all publication queues.
+    if not fresh(True) or any(command('systemctl','show',s,'-p','ActiveState','--value')!='inactive'
+                              for s in ('vernatun-article-author.service','vernatun-article-import.service')):
+        report('EDITORIAL drawing check deferred')
+        return
+    started=time.monotonic()
+    try:
+        result=command('systemd-run','--quiet','--wait','--collect','--pipe',
+          '-p','User=vernatun-announce','-p','SupplementaryGroups=vernatun-articles vernatun-editorial',
+          '-p',f'WorkingDirectory={EDITORIAL}','-p',f'EnvironmentFile={EDITORIAL}/env',
+          '-p','PrivateTmp=yes','-p','PrivateDevices=yes','-p','NoNewPrivileges=yes',
+          '-p','ProtectSystem=strict','-p','ProtectHome=yes','-p','UMask=0077',
+          '-p','ReadWritePaths=/var/lib/vernatun-announce/codex-home',
+          '-p','MemoryMax=768M','-p','RuntimeMaxSec=500',
+          '/usr/bin/python3','-Bu','-',timeout=520,input=r"""
+import tempfile,time
+from pathlib import Path
+import produce as p
+import desk
+paragraph='В старом дворе соседи оставляют синюю калитку приоткрытой. На пороге догорает вечерний свет.'
+draft=dict(title='Тихий двор',description=paragraph,blocks=[
+    dict(type='p',text=paragraph),dict(type='image',subject='Синяя калитка',
+    illustration='Нарисуй приоткрытую синюю калитку в каменной ограде, тёплый вечерний свет на пороге, без людей. В anchor укажи «синюю калитку» без кавычек.'),
+    dict(type='p',text='На ступенях уже слышны шаги.')])
+phase='draw'
+try:
+    with tempfile.TemporaryDirectory() as tmp:
+        start=time.monotonic()
+        gallery,picks,artist=p.illustrate(draft,Path(tmp),1,set(),[])
+        duration=int(time.monotonic()-start)
+        phase='caption'
+        item=gallery[0]
+        b=p.choose(draft,picks)['blocks'][1]
+        info=dict(item['origin'],name=b['name'].strip(),fit=b['fit'],anchor=b['anchor'])
+        desk.check_subject(info,paragraph)
+        image=dict(type='image',file='media/'+item['file'],sha256=item['sha256'],origin=info,
+                   caption=info['name'],rights=info['name'],alt=b['alt'])
+        desk.valid_media(image)
+        phase='review'
+        article=dict(draft,blocks=[draft['blocks'][0],image,draft['blocks'][2]])
+        verdict,reviewer=p.run(p.VISUAL_EDITOR,dict(article=p.review_copy(article),culinary=False,ownerFeedback=''),
+                              [Path(tmp)/item['file']])
+        approved=(artist!=reviewer and p.review_images(verdict,article) and verdict.get('remarks')==[]
+                  and all(verdict.get(k) is True for k in ('images','captions','layout')))
+        print('verified' if approved else 'needs_review',duration)
+except Exception as exc:
+    print(phase,type(exc).__name__)
+""")
+        if not re.fullmatch(r'(?:verified|needs_review) [0-9]{1,3}|(?:draw|caption|review) [A-Za-z]{1,36}',result):
+            result='no status'
+        report('EDITORIAL drawing check',result,'total seconds',int(time.monotonic()-started))
+    except Exception:
+        report('EDITORIAL isolated drawing check unavailable')
+
+
 def article_probe():
     # Only counters and pass/fail flags. Render locally with the installed
     # formatter, never import the bot entry point or invoke Telegram.
@@ -294,7 +351,7 @@ if desk.upcoming(m):
                 flags={'photos':'фото|кадр|галере|изображ|сним|иллюстр|photo|image','access':'не вижу|не прилож|недоступ|не откры|не получ|невозможно|отсутств','format':'формат|структур','research':'источник|ссылк|проверить|доказ|факт','words':'лекси|словар|слов|b1|b2','translation':'перевод|армянск'}
                 report('EDITORIAL revision feedback',*[k for k,v in flags.items() if re.search(v,why)])
                 st=status_file(job/'state.json')
-                if st and st.get('stage') in ('planning','writing','photos','polishing','checking','repair','retry','paused','ready','agenda'):
+                if st and st.get('stage') in ('planning','writing','photos','illustrating','polishing','checking','repair','retry','paused','ready','agenda'):
                     report('EDITORIAL live stage',st['stage'])
                 p=status_file(job/'progress.json')
                 cache=status_file(job/'resume.json')
@@ -337,7 +394,7 @@ with f.ThreadPoolExecutor(max_workers=2) as pool: list(pool.map(check,['commons'
                     v=json.loads(check.read_bytes())
                     comments=str(v.get('remarks',[])).casefold()
                     report('EDITORIAL reasons',*[tag for tag,rex in reasons.items() if re.search(rex,comments)])
-                report('EDITORIAL generated images',sum('ИИ' in json.loads(f.read_bytes()).get('rights','') for f in job.glob('photo-*.json') if not f.is_symlink()))
+                report('EDITORIAL generated images',sum(b.get('origin',{}).get('synthetic') is True for b in photos) if (entry/'article.json').is_file() else 0)
                 report('EDITORIAL photo fits',sum(x is True for x in (last.get('imageFit') or [])[:4]))
                 report('EDITORIAL word levels',sum(x in ('B1','B2') for x in (last.get('wordLevels') or [])[:5]))
                 report('EDITORIAL checks',*[k for k in ['feedbackApplied','focusUsed','noFoodDrift','meeting','images','questions','copy','armenian','facts','layout','translations','captions','vocabulary'] if last.get(k) is True])
@@ -935,6 +992,10 @@ class Delivery:
                         self.save()
                         candidate.rename(directory)
                     self.switch(rev)
+                    if (not self.mini and BOT==Path('/opt/vernatun-bot/bot') and
+                            self.s['history'][-2]=='8f27c9ed21eddda946f5e838f0f5e163054cd0be'):
+                        try: verify_first_illustration()
+                        except Exception: report('EDITORIAL drawing check unavailable')
                 self.pointers()
                 self.rotate()
                 self.show()

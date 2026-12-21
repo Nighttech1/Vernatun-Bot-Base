@@ -268,38 +268,66 @@ def name_key(word):
     roman=''.join(ROMAN.get(c,c) for c in word).replace('.','')
     return roman.replace('ian','yan').replace('ye','e').replace('kh','h')
 
+def place_keys(key):
+    # Armenian ղ is rendered as gh, г or х. Russian may drop initial հ.
+    keys={key,key.replace('gh','g'),key.replace('gh','h')}
+    return keys|{v[1:] for v in keys if v.startswith('h') and len(v)>4}
+
+def illustrated(info,digest):
+    return (info.get('synthetic') is True and info.get('generator')=='image_generation'
+            and info.get('kind')=='illustration' and info.get('digest')==digest
+            and bool(re.fullmatch('[a-f0-9]{64}',digest))
+            and not any(info.get(k) for k in ('source','license','identity','year','collection','artist')))
+
 def check_subject(info,paragraph):
     anchor=info.get('anchor','')
     identity=info.get('identity','')
-    require(excerpt(anchor,paragraph) and anchor in paragraph and details(anchor),'paragraph_anchor')
+    require(excerpt(anchor,paragraph) and anchor in paragraph,'paragraph_anchor')
+    if info.get('synthetic') is True:
+        # Captions describe the actual scene. They need not quote the paragraph.
+        require(len(anchor.strip())>=4 or details(anchor),'paragraph_anchor')
+        return
+    require(details(anchor),'paragraph_anchor')
     require(excerpt(identity,info.get('title','')) and details(identity),'catalog_subject')
     # A name should survive Russian case endings in the caption. Translation
     # of the original catalog title is checked separately by the visual editor.
     keys=[w.casefold() for w in details(anchor)]
     caption=[w.casefold() for w in details(info['name'])]
-    require(any(x==y or (len(x)>=5 and len(y)>=5 and x[:5]==y[:5])
-                for x in keys for y in caption),'caption_subject')
     names=[name_key(w) for w in details(anchor) if w[0].isupper()]
+    if not names:
+        require(any(x==y or (len(x)>=5 and len(y)>=5 and x[:5]==y[:5])
+                    for x in keys for y in caption),'caption_subject')
     if info['kind']=='portrait':
         require(names,'portrait_name')
         names=names[-1:]  # a shared given name alone cannot attest a surname
     if names:
         documented=[name_key(w) for w in details(identity)]
+        caption_keys={name_key(w) for w in caption}
+        if info['kind']=='place':
+            caption_keys={form for key in caption_keys for form in place_keys(key)}
+            documented={form for key in documented for form in place_keys(key)}
+            names=[form for key in names for form in place_keys(key)]
         def matches(n,d):
             return n==d or (len(d)>=4 and n.startswith(d) and n[len(d):] in ('a','u','om','e','i','y','ya','ov','am','ah'))
-        require(any(matches(n,d) and any(matches(n,name_key(w)) for w in caption)
-                    for n in names for d in documented),'wrong_subject')
+        require(any(any(matches(n,d) for d in documented) and
+                    any(matches(n,c) or matches(c,n) for c in caption_keys)
+                    for n in names),'wrong_subject')
     if info['kind']=='scene':
         require(len(set(keys))>=2 or any(w[0].isupper() for w in details(anchor)),'generic_scene')
 
 def valid_media(b):
     info=b['origin']
-    url=urlsplit(info['source'])
-    require(url.scheme=='https' and url.netloc in ('commons.wikimedia.org','www.artic.edu','www.metmuseum.org','www.loc.gov','openverse.org') and not url.username)
-    require(info['license'] in ('Public domain','CC0') and not info.get('synthetic'))
+    if info.get('synthetic') is True:
+        require(illustrated(info,b.get('sha256','')) and b.get('file','').endswith('.png'),'illustration_origin')
+        require(b.get('rights')==b['caption'],'illustration_credit')
+        require(not re.search(r'(?iu)\b(?:ИИ|нейросет\w*|сгенерир\w*|генераци\w*|AI|архивн\w*\s+(?:фото|фотография|снимок)|фото\s+из\s+архива)\b',b['caption']),'illustration_caption')
+    else:
+        url=urlsplit(info['source'])
+        require(url.scheme=='https' and url.netloc in ('commons.wikimedia.org','www.artic.edu','www.metmuseum.org','www.loc.gov','openverse.org') and not url.username)
+        require(info['license'] in ('Public domain','CC0') and not info.get('synthetic'))
     cap=b['caption']
     require(isinstance(cap,str) and 3<=len(cap)<=220 and not re.search(r'[\n\r<>]|https?://|иллюстрация вернатуна|фото вернатуна|с помощью ии',cap,re.I),'caption')
-    require(info['kind'] in ('place','portrait','object','art','scene') and info['name'].strip(),'caption')
+    require((info.get('synthetic') is True or info['kind'] in ('place','portrait','object','art','scene')) and info['name'].strip(),'caption')
     require(cap==make_caption(info),'caption')
     require(12<=len(info.get('fit','').strip())<=650,'image_fit')
     if info['kind']=='portrait':
@@ -353,13 +381,13 @@ def validate(a,meta,rev):
             if a.get('format')==FORMAT:
                 valid_media(b)
                 check_subject(b['origin'],blocks[i-1]['text'])
-                require(a.get('imageOnly') is True or all(s['url'].split('#')[0]!=b['origin']['source'].split('#')[0] for s in a['sources']),'image_source')
+                require(a.get('imageOnly') is True or all(s['url'].split('#')[0]!=b['origin'].get('source','').split('#')[0] for s in a['sources']),'image_source')
             photos.append(b)
         else: require(b['type'] in ('p','h2') and 2<=len(b['text'].strip())<=1000)
     require(1<=len(photos)<=4 and len({b['file'] for b in photos})==len(photos))
     require(1100<=sum(len(b.get('text','')) for b in blocks)<=14500)
     return photos
-PHOTO_POLICY='illustrations-v5'
+PHOTO_POLICY='illustrations-v6'
 
 def checked_gallery(a):
     return a.get('illustrationsChecked') is True and a.get('photoPolicy')==PHOTO_POLICY
@@ -417,8 +445,8 @@ def ensure_group(d,root=ROOT):
 
 # Only the importer can read the private workspace and write to the bot spool.
 # The public status never contains model messages, owner comments or draft text.
-STAGES={'planning','writing','photos','polishing','checking','repair','retry','paused','ready','agenda'}
-CAUSES={'sources','photos','language','review','agenda','service','timeout','format'}
+STAGES={'illustrating','planning','writing','photos','polishing','checking','repair','retry','paused','ready','agenda'}
+CAUSES={'illustrating','sources','photos','language','review','agenda','service','timeout','format'}
 def sync_status(d,jobs=JOBS):
     job=requested(d)
     if not job: return
