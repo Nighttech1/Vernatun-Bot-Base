@@ -165,6 +165,7 @@ def inspect_editorial():
         report('EDITORIAL job', 'readable' if subprocess.run(['sudo','-n','-u','vernatun-announce','-g','vernatun-articles','test','-r',str(meta)]).returncode==0 else 'check permissions',
             'brief present' if json.loads(meta.read_bytes()).get('focus') else 'title only',
             'draft ready' if (entry/'article.json').exists() else 'pending', 'preview sent' if (entry/'preview-1.json').exists() else 'no preview')
+        revision=1
         if (entry/'article.json').is_file() and not (entry/'article.json').is_symlink():
             article=json.loads((entry/'article.json').read_bytes())
             blocks=article.get('blocks',[])
@@ -175,9 +176,28 @@ def inspect_editorial():
                 parts.extend([b.get('text',''),b.get('alt',''),b.get('rights','')])
             count=len(re.findall(r'[^\W_]+',' '.join(parts)))
             revision=article['revision']
+            food=re.compile(r'(?iu)\b(?:ед[ауыеой]|пищ\w*|блюд\w*|кухн\w*|застоль\w*|угоща\w*|долм\w*|толм\w*|лаваш\w*|шашлык\w*|рецепт\w*|кофе\w*|пирог\w*|выпечк\w*|хлеб\w*|суп[ауы]?|сыр[ауы]?|ресторан\w*|кафе|обед\w*|ужин\w*|готовить|чай|чая|чаем|чашк\w*|хоровац\w*|абрикос\w*|гранат\w*)\b')
+            report('EDITORIAL revision',revision,'food markers',sum(len(food.findall(x)) for x in parts),'body blocks',sum(bool(food.search(b.get('text',''))) for b in blocks[:-8]),'preview', (entry/f'preview-{revision}.json').is_file())
             report('EDITORIAL reading',count,'words', (count+179)//180,'min','published' if (entry/f'telegram-{revision}.json').is_file() else 'not published', 'decided' if (entry/f'decision-{revision}.json').is_file() else 'undecided')
             report('EDITORIAL review',article.get('reviewedByEditor') is True,'questions',sum(1 for b in blocks[-7:] if b.get('text','').endswith('?')))
-        job=Path('/var/lib/vernatun-article-jobs')/(entry.name+'-1')
+        jobs=Path('/var/lib/vernatun-article-jobs')
+        job=jobs/(entry.name+'-'+str(revision))
+        if (jobs/(entry.name+'-'+str(revision+1))).is_dir(): job=jobs/(entry.name+'-'+str(revision+1))
+        if (EDITORIAL/'desk.py').is_file():
+            try:
+                result=command('sudo','-n','-u','vernatun-announce','-g','vernatun-articles','python3','-B','-',str(meta),cwd=EDITORIAL,timeout=42,input='''
+import sys,desk
+m=desk.read(desk.Path(sys.argv[1]))
+if desk.upcoming(m):
+    if hasattr(desk,'live_focus'):
+        note=desk.live_focus(m)
+        print('current' if note and note==m.get('focus') else 'refreshed' if note else 'empty')
+    else:
+        csv=desk.subprocess.check_output(['curl','-4fsSL','--max-time','18','--max-filesize','6000000','https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/export?format=csv&gid=0&range=A2:G1999'])
+        print('reachable' if 'Примечание к вопросам' in csv.decode('utf-8-sig') else 'schema')
+''')
+                if result in ['current','refreshed','empty','reachable','schema']: report('EDITORIAL author sheet',result)
+            except Exception: report('EDITORIAL author sheet unavailable')
         if job.is_dir() and not job.is_symlink():
             progress=job/'progress.json'
             if progress.is_file() and not progress.is_symlink():
@@ -224,6 +244,11 @@ try {
       console.log(note?'FOCUS_PRESENT':'FOCUS_EMPTY');
       const {loadNextPublishedAnnounce}=await import('./dist/modules/broadcaster/lastMeetingAnnounce.js');
       const a=await loadNextPublishedAnnounce();
+      if(a && note){
+        const t=new Date(a.meetingStart+10800000).toISOString().slice(0,16).replace(/[^0-9]/g,'');
+        const stored=JSON.parse(fs.readFileSync('/var/lib/vernatun-articles/V-'+t.slice(0,6)+'-ART-'+t.slice(6)+'/meta.json','utf8'));
+        console.log(stored.focus===note?'EDITORIAL NOTE_MATCH':'EDITORIAL NOTE_CHANGED');
+      }
       if(a) console.log('ANNOUNCEMENT_FOUND',a.topicTitle===active.event.topic?'MATCH':'OTHER',new Date(a.meetingStart+10800000).toISOString().slice(0,16));
     }
   }else{
@@ -245,6 +270,7 @@ process.exit(0);
     for line in result.splitlines():
         if re.fullmatch(r'PACKET (?:meeting-discussions|manual-meeting-questions) [a-z_]{1,25} [a-z0-9-]{1,25} [a-z_]{1,35} (?:reviewed|unverified) [0-9] [0-9]{1,6}',line): report(line)
     for item in result.splitlines():
+        if item in ('EDITORIAL NOTE_MATCH','EDITORIAL NOTE_CHANGED'): report(item)
         if re.fullmatch(r'ANNOUNCEMENT_FOUND (MATCH|OTHER) [0-9T:-]+',item): report(item)
     report('GUIDANCE','voice_ready' if 'VOICE_READY' in result else 'voice_unavailable',next((k for k in ('FOCUS_PRESENT','FOCUS_EMPTY','FOCUS_HEADER') if k in result),'sheet_unavailable'))
     report('admin destination verified','ADMIN_POST_OK' in result)
