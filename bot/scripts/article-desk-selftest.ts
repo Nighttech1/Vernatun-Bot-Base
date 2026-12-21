@@ -135,9 +135,15 @@ try{
   assert.match(rich.html,/чтение до 1 мин/);
   assert.match(rich.html,/Начало[\s\S]*<img src="tg:\/\/photo\?id=pic1"[\s\S]*Финал/);
   assert.ok(rich.html.includes("&lt;на армянском&gt;"));
-  assert.match(rich.html,/Источники[\s\S]*commons.wikimedia.org[\s\S]*5 слов к встрече[\s\S]*7 вопросов[\s\S]*7. Ո՞վ է 7։<\/p>\s*<p>Вопрос 7\?<\/p>$/);
+  assert.match(rich.html,/Источники[\s\S]*vernatunspeakclub\.com[\s\S]*5 слов к встрече[\s\S]*7 вопросов[\s\S]*7. Ո՞վ է 7։<\/p>\s*<p>Вопрос 7\?<\/p>$/);
   assert.ok(rich.html.includes("<figcaption>Встреча друзей</figcaption>"));
-  assert.doesNotMatch(rich.html,/Двое смеются|Wikimedia Commons/);
+  assert.doesNotMatch(rich.html,/Двое смеются|Wikimedia Commons|commons\.wikimedia\.org|Иллюстрация/);
+  const mixed=structuredClone(article) as ArticleDraft;
+  mixed.sources.push({title:"Фото",url:"https://commons.wikimedia.org/wiki/File:Example.jpg"},
+                     {title:"Кадр",url:"https://example.org/frame.PNG?dl=1"});
+  assert.equal((await renderArticle({...probe,article:mixed})).html,rich.html.slice(rich.html.indexOf("<p><b>ВЕРНАТУН")));
+  mixed.sources.shift();
+  assert.doesNotMatch((await renderArticle({...probe,article:mixed})).html,/Источники|href=/);
   const named=structuredClone(article) as ArticleDraft;
   const picture=named.blocks[1]!;
   assert.ok(picture.type==="image");
@@ -174,6 +180,7 @@ try{
   await write("site-3.json",{hash:"wrong",url});await desk.poll();assert.equal(sent.length,4);
   assert.equal(starts,0);
   await write("site-3.json",{id,revision:3,hash:decision.hash,url});await desk.poll();
+  assert.doesNotMatch(JSON.parse(sent[4].rich_message).html,/commons\.wikimedia\.org|Иллюстрация/);
   assert.equal(sent[4].chat_id,"@mosarmclub");assert.equal(sent[4].reply_markup,undefined);
   assert.equal((await read("telegram-3.json")).url,"https://t.me/mosarmclub/5");
   await init().poll();assert.equal(sent.length,5);

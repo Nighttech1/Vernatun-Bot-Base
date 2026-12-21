@@ -3,6 +3,9 @@ from unittest.mock import patch
 import desk,produce
 from desk import topics, requested, sha, read, atomic, import_ready, Path
 
+def evidence(quote):
+    return dict(quote=quote,visible='На снимке виден '+quote,sameSubject=True,peopleVerified=True,interchangeable=False)
+
 def sample():
     header=['ID']+['']*5+['Тема статьи']
     row=['V-202612-ART-1406','','','','Образование','','Бесплатные курсы армянского языка','','Как выбрать курс','','https://www.example.org/a https://www.example.org/b','','','В очереди']+['']*7+['Факты\nВопрос?']
@@ -87,12 +90,12 @@ class MagazineTests(unittest.TestCase):
         self.questions=[dict(hy=f'Ի՞նչ է նշանակում {i}։',ru=f'Что означает {i}?') for i in range(7)]
         self.draft=dict(title='Люди, которых мы помним',description='Что остаётся в памяти после встречи.',slug='memory',
             sources=[dict(url='https://example.org/a'),dict(url='https://example.org/b')],words=self.words,questions=self.questions,
-            blocks=[dict(type='p',text='Однажды во дворе. '*17),dict(type='image',queries=['Yerevan','Armenia'],number=1,kind='place',name='Ереван',alt='Ереван',fit='Место действия первой сцены в городе'),
-                    dict(type='h2',text='Новый взгляд'),dict(type='p',text='Среди своих в городе. '*14),dict(type='p',text='Друзья по школе. '*18),
-                    dict(type='image',queries=['friends','street'],number=2,kind='scene',name='Встреча школьных друзей',alt='Друзья смеются',fit='Соседний абзац о друзьях по школе'),
+            blocks=[dict(type='p',text='Ереван. '+'Однажды во дворе. '*17),dict(type='image',queries=['Yerevan','Armenia'],number=1,kind='place',anchor='Ереван',identity='Yerevan',name='Ереван',alt='Ереван',fit='Место действия первой сцены в городе'),
+                    dict(type='h2',text='Новый взгляд'),dict(type='p',text='Ереван. '+'Среди своих в городе. '*14),dict(type='p',text='Улица Абовяна. '+'Друзья по школе. '*18),
+                    dict(type='image',queries=['friends','street'],number=2,kind='scene',anchor='Улица Абовяна',identity='Abovyan',name='Улица Абовяна',alt='Улица Абовяна в Ереване',fit='Соседний абзац о друзьях по школе'),
                     dict(type='h2',text='Память'),dict(type='p',text='Общее воспоминание. '*16)])
         self.flags=dict.fromkeys(produce.CHECKS,True)
-        self.flags.update(imageFit=[True,True],feedbackApplied=True)
+        self.flags.update(imageFit=[True,True],feedbackApplied=True,evidence=[evidence('Ереван'),evidence('Улица Абовяна')])
         self.flags['wordLevels']=['B2','B2','B1','B2','B1']
         self.steps=[]
         self.focus='Новое пояснение'
@@ -102,12 +105,12 @@ class MagazineTests(unittest.TestCase):
         self.assertTrue(no_food)
         n=len(used)
         used.add(n)
-        return [(b'\xff\xd8\xff'+bytes([n])*10000,dict(title='Yerevan' if n==0 else 'Street scene',source='https://commons.wikimedia.org/wiki/File:'+str(n),collection='Wikimedia Commons',year='1991' if n==0 else '',license='CC0'))]
+        return [(b'\xff\xd8\xff'+bytes([n])*10000,dict(title='Yerevan, Abovyan street',source='https://commons.wikimedia.org/wiki/File:'+str(n),collection='Wikimedia Commons',year='1991' if n==0 else '',license='CC0'))]
     def ai(self,task,data,images=()):
         self.assertEqual(data['topic']['focus'],self.focus)
         self.steps.append(task)
         if task==produce.VISUAL_PLAN:
-            return dict(slots=[dict(after=1,subject='Воспоминания',queries=['memories']),dict(after=2,subject='Разговор',queries=['conversation'])]),'planner'
+            return dict(slots=[dict(after=1,subject='Воспоминания',queries=['memories']),dict(after=3,subject='Улица Абовяна',queries=['Abovyan street'])]),'planner'
         if task==produce.EDITOR:
             self.assertEqual(len(images),2)
             return dict(self.flags,remarks=[]),'editor'
@@ -126,7 +129,7 @@ class MagazineTests(unittest.TestCase):
             self.assertEqual(a['briefVersion'],desk.focus_signature(self.meta,self.focus))
             self.assertNotIn(self.focus,str(a))
             self.assertEqual(a['blocks'][1]['caption'],'Ереван, 1991')
-            self.assertEqual(a['blocks'][5]['caption'],'Встреча школьных друзей')
+            self.assertEqual(a['blocks'][5]['caption'],'Улица Абовяна')
             self.assertEqual(a['blocks'][-21]['text'],desk.VOCAB)
             self.assertEqual(a['blocks'][-20]['text'],'վստահություն [встахутюн] — доверие')
             self.assertEqual(a['blocks'][-2]['text'],'7. Ի՞նչ է նշանակում 6։')
@@ -298,9 +301,9 @@ class MagazineTests(unittest.TestCase):
             gallery=[]
             selection=[]
             for i in range(n):
-                blocks.extend([dict(type='p',text='Друзья в городе. '*20),dict(type='image',queries=['friends'])])
-                selection.append(dict(slot=i+1,number=i+1,kind='scene',name='Общий разговор',alt='Разговор во дворе',fit='Люди встретились во дворе из рассказа'))
-                gallery.append(dict(file=f'{i}.jpg',sha256=str(i),origin=dict(source='https://commons.wikimedia.org/wiki/File:'+str(i),license='CC0',title='Friends',collection='Wikimedia Commons')))
+                blocks.extend([dict(type='p',text='Площадь Республики. '*20),dict(type='image',queries=['friends'])])
+                selection.append(dict(slot=i+1,number=i+1,kind='scene',name='Площадь Республики',anchor='Площадь Республики',identity='Republic Square',alt='Разговор во дворе',fit='Люди встретились во дворе из рассказа'))
+                gallery.append(dict(file=f'{i}.jpg',sha256=str(i),origin=dict(source='https://commons.wikimedia.org/wiki/File:'+str(i),license='CC0',title='Republic Square',collection='Wikimedia Commons')))
             blocks.extend([dict(type='p',text='Среди своих. '*25)]*4)
             draft=dict(self.draft,blocks=blocks)
             chosen=produce.choose(draft,selection)
@@ -308,7 +311,7 @@ class MagazineTests(unittest.TestCase):
             self.assertEqual(sum(bool(b.get('caption')) for b in article['blocks']),n)
             one=produce.choose(draft,[selection[-1]])
             self.assertEqual([b['number'] for b in one['blocks'] if b['type']=='image'],[n])
-            self.assertFalse(produce.review_images(dict(feedbackApplied=True,imageFit=[True]*(n-1)+[False]),n))
+            self.assertFalse(produce.review_images(dict(feedbackApplied=True,imageFit=[True]*(n-1)+[False],evidence=[evidence('Площадь Республики')]*n),article))
         with self.assertRaises(ValueError): produce.choose(self.draft,[])
     def test_portrait_and_scene(self):
         meta=dict(title='Portrait of Aram Khachaturian',kind='portrait',source='https://commons.wikimedia.org/wiki/File:Portrait',license='CC0',name='Арам Хачатурян',fit='Композитор из соседнего абзаца')
@@ -320,6 +323,8 @@ class MagazineTests(unittest.TestCase):
         meta.update(kind='scene',name='')
         with self.assertRaises(ValueError): desk.make_caption(meta)
     def test_image_feedback(self):
+        self.assertTrue(desk.image_only('Текст прекрасный, замени фотографии и убери ссылки на отдельные картинки'))
+        self.assertFalse(desk.image_only('Замени фото и убери ссылки на источники'))
         self.assertTrue(desk.image_only('Текст огонь, поменяй иллюстрации'))
         self.assertTrue(desk.image_only('Убери портрет, добавь фотографию встречи'))
         self.assertTrue(desk.image_only(desk.IMAGE_ONLY+'Встреча друзей'))
@@ -338,9 +343,9 @@ class MagazineTests(unittest.TestCase):
                 return dict(slots=[dict(after=2,subject='Встреча друзей',queries=['friends talking'])]),'plan'
             if task==produce.POLISH:
                 self.assertEqual(len(images),1)
-                return dict(photos=[dict(slot=1,number=1,kind='scene',name='Беседа во дворе',fit='Абзац о встрече старых друзей во дворе',alt='Люди разговаривают')]),'photos'
+                return dict(photos=[dict(slot=1,number=1,kind='place',anchor='Ереван',identity='Yerevan',name='Ереван, двор школы',fit='Абзац о встрече старых друзей во дворе',alt='Люди разговаривают')]),'photos'
             self.assertEqual(task,produce.VISUAL_EDITOR)
-            return dict(images=True,captions=True,layout=True,feedbackApplied=True,imageFit=[True],remarks=[]),'review'
+            return dict(images=True,captions=True,layout=True,feedbackApplied=True,imageFit=[True],evidence=[evidence('Ереван')],remarks=[]),'review'
         raw=bytes.fromhex('ffd8ff')+b'z'*11000
         repeated=old['blocks'][1]
         media=[(raw,dict(repeated['origin'])),(raw,dict(repeated['origin'],source='https://commons.wikimedia.org/wiki/File:New'))]
@@ -355,7 +360,7 @@ class MagazineTests(unittest.TestCase):
         self.assertEqual(steps,[produce.VISUAL_PLAN,produce.POLISH,produce.VISUAL_EDITOR])
         self.assertEqual(desk.text_payload(old),desk.text_payload(result))
         self.assertFalse(desk.media_keys(old)&desk.media_keys(result))
-        self.assertEqual([b['caption'] for b in result['blocks'] if b['type']=='image'],['Беседа во дворе, 1991'])
+        self.assertEqual([b['caption'] for b in result['blocks'] if b['type']=='image'],['Ереван, двор школы, 1991'])
 
 class ReserveTests(unittest.TestCase):
     def test_topic_and_license(self):
@@ -363,8 +368,62 @@ class ReserveTests(unittest.TestCase):
             self.assertEqual(produce.reserve(dict(title='Технологии'),[]),[])
             fetch.assert_not_called()
             self.assertEqual(produce.reserve(dict(title='Пока мы вместе'),[]),[])
-            photos=produce.reserve(dict(visualCues='friends conversation reunion'),[])
-            self.assertEqual(len(photos),4)
-            self.assertTrue(all(i['license'] in ('CC0','Public domain') for _,i in photos))
-            self.assertEqual(len(produce.reserve(dict(title='Город'),[])),0)
-            self.assertTrue(all(c.args[0].startswith('https://upload.wikimedia.org/') for c in fetch.call_args_list))
+            self.assertEqual(produce.reserve(dict(visualCues='friends conversation reunion',options=[1]),[]),[])
+            self.assertEqual(produce.reserve(dict(paragraph='Друзья обнялись после долгой разлуки.'),[]),[])
+            fetch.assert_not_called()
+            self.assertEqual(produce.reserve(dict(paragraph='Ованеса Туманяна'),[]),[])  # incorrect archive digest
+            fetch.assert_called_once_with('https://upload.wikimedia.org/wikipedia/commons/d/d9/Hovhannes_Tumanyan_portrait.jpg')
+
+    def test_no_stock_by_mood(self):
+        with patch.object(produce,'commons') as search,patch.object(produce,'download') as fetch:
+            self.assertEqual(produce.web_photos(['friends','Armenia','conversation','встреча друзей'],set(),True),[])
+            search.assert_not_called()
+            fetch.assert_not_called()
+
+    def test_catalog_filters_before_downloading(self):
+        def row(title):
+            return dict(title=title,source='https://commons.wikimedia.org/wiki/File:'+title,
+                        url='https://upload.wikimedia.org/'+title)
+        with patch.object(produce,'commons',return_value=[row('Friends_talk'),row('Hovhannes_Tumanyan')]), \
+             patch.object(produce,'download',return_value=b'\xff\xd8\xff'+b'0'*6000) as download:
+            result=produce.web_photos(['Hovhannes Tumanyan'],set(),True,limit=1)
+            self.assertEqual(result[0][1]['title'],'Hovhannes_Tumanyan')
+            download.assert_called_once_with('https://upload.wikimedia.org/Hovhannes_Tumanyan')
+
+    def test_old_gallery_is_not_a_ready_result(self):
+        old=dict(illustrationsChecked=True)
+        self.assertFalse(desk.checked_gallery(old))
+        self.assertTrue(desk.checked_gallery(dict(old,photoPolicy=produce.ENGINE)))
+
+    def test_literary_portrait(self):
+        paragraph='Ованес Туманян и его друг говорили о письме.'
+        info=dict(anchor='Туманян',name='Ованес Туманян',identity='Hovhannes Tumanyan',
+                  title='File:Hovhannes_Tumanyan_portrait.jpg',kind='portrait')
+        desk.check_subject(info,paragraph)
+        desk.check_subject(dict(info,anchor='Туманяна',title='Հովհաննես Թումանյան',identity='Թումանյան'),'Письмо Туманяна.')
+        for bad in [dict(anchor='друг'),dict(anchor='Комитас'),dict(identity='portrait'),
+                    dict(title='Young people in conversation, Los Angeles'),dict(name='Друзья'),
+                    dict(kind='scene',identity='Los Angeles',title='Young people in conversation, Los Angeles'),
+                    dict(kind='portrait',identity='John Smith',title='John Smith')]:
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                desk.check_subject(dict(info,**bad),paragraph)
+        with self.assertRaises(ValueError):
+            desk.check_subject(info,'Друзья вспоминали детство.')
+
+    def test_visual_editor_needs_independent_evidence(self):
+        article=dict(blocks=[dict(type='p',text='Туманян обсуждал письмо.'),dict(type='image',
+                     origin=dict(anchor='Туманян',fit='convincing explanation',identity='Tumanyan',title='Tumanyan'))])
+        self.assertEqual(produce.review_copy(article)['blocks'][1]['origin'],dict(title='Tumanyan'))
+        review=dict(imageFit=[True],feedbackApplied=True)
+        self.assertFalse(produce.review_images(review,article))
+        ok=evidence('Туманян')
+        self.assertTrue(produce.review_images(dict(review,evidence=[ok]),article))
+        for bad in [dict(peopleVerified=False),dict(interchangeable=True),dict(visible=''),dict(sameSubject=False),
+                    dict(quote='письмо'),dict(quote='Ованес Туманян')]:
+            self.assertFalse(produce.review_images(dict(review,evidence=[dict(ok,**bad)]),article))
+
+    def test_sources_exclude_photo_pages(self):
+        for url in ['https://commons.wikimedia.org/wiki/File%3APortrait.jpg','https://example.org/photo.PNG?dl=1',
+                    'https://openverse.org/image/1234/','https://commons.wikimedia.org/w/index.php?title=File%3AName']:
+            with self.assertRaisesRegex(ValueError,'image_source'):
+                desk.sources([dict(url=url),dict(url='https://example.org/essay')])
