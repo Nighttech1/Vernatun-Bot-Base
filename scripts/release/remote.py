@@ -260,10 +260,12 @@ if desk.upcoming(m):
                 flags={'photos':'фото|кадр|галере|изображ|сним|иллюстр|photo|image','access':'не вижу|не прилож|недоступ|не откры|не получ|невозможно|отсутств','format':'формат|структур','research':'источник|ссылк|проверить|доказ|факт','words':'лекси|словар|слов|b1|b2','translation':'перевод|армянск'}
                 report('EDITORIAL revision feedback',*[k for k,v in flags.items() if re.search(v,why)])
                 st=status_file(job/'state.json')
-                if st and st.get('stage') in ('writing','photos','polishing','checking','repair','retry','paused','ready','agenda'):
+                if st and st.get('stage') in ('planning','writing','photos','polishing','checking','repair','retry','paused','ready','agenda'):
                     report('EDITORIAL live stage',st['stage'])
                 p=status_file(job/'progress.json')
                 cache=status_file(job/'resume.json')
+                planned=[b for b in cache.get('draft',{}).get('blocks',[]) if b.get('type')=='image']
+                report('EDITORIAL photo plan','copy locked',cache.get('locked') is True,'slots',len(planned),'suggestions',sum(len(b.get('options',[])) for b in planned),'replanned',bool(cache.get('planner')))
                 report('EDITORIAL recovered material',bool(cache.get('draft')),'gallery',len(cache.get('gallery',[])),'selected',bool(cache.get('selected')),'pending fields',len(cache.get('fields',[])))
                 report('EDITORIAL reviewed vocabulary',status_file(job/'state.json').get('stage')=='ready' and article.get('languageChecked') is True if (entry/'article.json').is_file() else False)
                 if p and st.get('stage') in ['retry','paused']: report('EDITORIAL retry seconds',max(0,int(p.get('retry',0)-now)))

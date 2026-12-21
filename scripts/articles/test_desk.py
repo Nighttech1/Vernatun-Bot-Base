@@ -106,6 +106,8 @@ class MagazineTests(unittest.TestCase):
     def ai(self,task,data,images=()):
         self.assertEqual(data['topic']['focus'],self.focus)
         self.steps.append(task)
+        if task==produce.VISUAL_PLAN:
+            return dict(slots=[dict(after=1,subject='Воспоминания',queries=['memories']),dict(after=2,subject='Разговор',queries=['conversation'])]),'planner'
         if task==produce.EDITOR:
             self.assertEqual(len(images),2)
             return dict(self.flags,remarks=[]),'editor'
@@ -179,6 +181,8 @@ class MagazineTests(unittest.TestCase):
         with patch.object(produce,'web_photos',return_value=[]),self.assertRaises(produce.StageError):
             produce.generate(self.meta,requested(self.d),self.work)
         self.assertNotIn(produce.POLISH,self.steps)
+        self.assertIn(produce.VISUAL_PLAN,self.steps)
+        self.assertEqual(self.steps.count(produce.WRITER),1)
         self.assertFalse((self.work/'ready.json').exists())
     def test_language_or_editor_veto(self):
         for key in ('translations','vocabulary','images','focusUsed'):
