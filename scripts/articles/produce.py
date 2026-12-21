@@ -134,10 +134,73 @@ def meeting_copy(draft):
     discussion(blocks)
     return dict(draft,blocks=blocks,sources=sources(draft['sources']))
 
+BASE_CHECKS=['facts','images','layout','copy']
+MEETING_CHECKS=BASE_CHECKS+['meeting','armenian','questions','focusUsed','noFoodDrift']
+
+FINAL_REVIEW="""Ты независимый выпускающий редактор и арт-директор. Ранее автор написал статью, но она возвращена с замечаниями. Исправь материал по замечаниям, сверь со свежими примечаниями topic.focus (если пусты, с topic.title), затем прими решение о готовности своей окончательной редакции. Не пропускай спорные факты и неверные подписи.
+Посмотри приложенные иллюстрации в порядке от 1 до N. Выбери две разные иллюстрации, которые лучше всего подходят. Не доверяй старым подписям. Дай точные и естественные короткие подписи по видимому. Это иллюстрации к размышлению, не документальные снимки. Не приписывай персонажам имена, мысли, родство или биографию. При culinary=false исключи еду, напитки, застолье и кафе из всех частей текста и иллюстраций.
+Убери детали, которых нет в источниках. Оставь один конкретный значимый пример из армянского контекста. Проверь его поиском и открытием первоисточника, выбери 2–3 проверенные прямые HTTPS-ссылки. Остальное — живое авторское наблюдение и вопросы читателю. Никаких придуманных цитат и обобщений о народе. Закрытые заметки не цитируй, не передавай поисковику, не раскрывай сюрпризы. Пиши 350–550 слов вместе с семью вопросами, минимум 1200 знаков. Учитывай пожелания владельца.
+После исправлений оцени свою финальную версию: соответствие теме (meeting), примечанию (focusUsed), отсутствие ухода в кулинарную тему (noFoodDrift), армянскую специфику и точность (armenian), достоверность (facts), язык (copy), семь разных открытых вопросов (questions), компоновку (layout), качество и уместность двух выбранных изображений без артефактов (images). Если изображения не видны или нет двух подходящих, images=false. Если остались замечания, верни false в соответствующих полях и причину в remarks. Только при готовности по всем критериям поставь true и пустой список замечаний.
+Верни JSON {"meeting":true,"focusUsed":true,"noFoodDrift":true,"armenian":true,"facts":true,"copy":true,"questions":true,"layout":true,"images":true,"remarks":[],"article":{"title":"заголовок","description":"лид от 40 знаков","sources":[{"url":"https://..."}],"blocks":[{"type":"p","text":"..."},{"type":"image","number":1,"alt":"..."},{"type":"h2","text":"..."},{"type":"p","text":"..."}],"questions":["...?"]}}. В blocks 9–16 блоков основного текста. Ровно две иллюстрации после абзацев, в начале и середине. Первый и последний блок p. Ни HTML, ни Markdown. Семь вопросов только в questions, без номеров, по одному знаку вопроса в конце."""
+
+def final_review(meta,job,work):
+    rev,_,comment=job
+    checkpoint=read(work/'edit.json')
+    note=live_focus(meta)
+    meta=dict(meta,focus=note)
+    context=focus_signature(meta,note)
+    if checkpoint.get('context')!=context: raise StageError('brief_changed')
+    gallery=[]
+    threads=set()
+    for i in range(checkpoint['next']-1,-1,-1):
+        copy=read(work/f'copy-{i}.json')
+        if copy.get('context')!=context: continue
+        threads.add(copy['thread'])
+        for k in (0,1):
+            photo=read(work/f'photo-{i}-{k}.json')
+            if not photo or any(photo['sha256']==item['sha256'] for item in gallery): continue
+            require(re.fullmatch(f'v{rev}-[0-9a-f]{{64}}[.](png|jpg)',photo['file']))
+            path=work/photo['file']
+            require(not path.is_symlink() and path.is_file() and sha(path.read_bytes())==photo['sha256'])
+            gallery.append(photo)
+        if len(gallery)>=4: break
+    if len(gallery)<2: raise StageError('missing_art')
+    data=dict(topic=meta,culinary=culinary_topic(meta),ownerFeedback=comment,previous=checkpoint['article'],
+              editorFeedback=checkpoint['remarks'],imageCount=len(gallery))
+    result,thread=run(FINAL_REVIEW,data,[work/item['file'] for item in gallery])
+    require(thread not in threads)
+    draft=result.pop('article',None)
+    atomic(work/'review-final.json',result)
+    if result.get('remarks')!=[] or not all(result.get(k) is True for k in MEETING_CHECKS):
+        raise StageError('final_review_hold')
+    require(draft and 8<=len(draft['blocks'])<=24 and len(draft['questions'])==7)
+    blocks=[]
+    for b in draft['blocks']:
+        if b['type']=='image':
+            n=b['number']
+            require(type(n) is int and 1<=n<=len(gallery))
+            image=gallery[n-1]
+            name='media/'+image['file']
+            blocks.append(dict(type='image',file=name,url=name,rights=image['rights'],sha256=image['sha256'],alt=b['alt'].strip()))
+        else:
+            require(b['type'] in ('p','h2'))
+            blocks.append(dict(type=b['type'],text=b['text'].strip()))
+    require(len([b for b in blocks if b['type']=='image'])==2 and blocks[-1]['type']=='p')
+    blocks.append(dict(type='h2',text=HEADING))
+    for i,q in enumerate(draft['questions'],1):
+        blocks.append(dict(type='p',text=str(i)+'. '+re.sub(r'^\s*\d+[.)]\s*','',q.strip())))
+    article=dict(id=meta['id'],revision=rev,tag=meta['tag'],slug='vernatun-'+meta['id'].lower(),
+        title=draft['title'].strip(),description=draft['description'].strip(),sources=sources(draft['sources']),
+        blocks=blocks,briefVersion=context,focusApplied=bool(note),topicChecked=True,status='review',reviewedByEditor=True)
+    require(not food_drift(article,meta))
+    validate(article,meta,rev)
+    atomic(work/'ready.json',article)
+
+
 def generate(meta,job,work):
     rev,previous,comment=job
     meeting=meta.get('kind')=='meeting'
-    flags=['facts','images','layout','copy']+(['meeting','armenian','questions','focusUsed','noFoodDrift'] if meeting else [])
+    flags=MEETING_CHECKS if meeting else BASE_CHECKS
     brief=dict(topic=meta,previous=previous,ownerFeedback=comment)
     checkpoint=read(work/'edit.json')
     first=checkpoint.get('next',0)
@@ -274,16 +337,17 @@ def produce():
         if not job: continue
         work=JOBS/(d.name+'-'+str(job[0]))
         state=read(work/'progress.json')
-        if state.get('reason')=='editor_hold' and not state.get('refined'):
-            # One immediate retry with the new photo and fact-check stage for a stalled draft.
-            state=dict(state,attempts=min(2,state.get('attempts',0)),retry=0)
-        if (work/'ready.json').exists() or state.get('retry',0)>time.time() or state.get('attempts',0)>=3: continue
+        pending_edit=state.get('reason')=='editor_hold' and state.get('attempts',0)>=3
+        if (work/'ready.json').exists() or (not pending_edit and (state.get('retry',0)>time.time() or state.get('attempts',0)>=3)): continue
         tasks.append((job[0]==1,state.get('attempts',0),meta['tag'] not in ['Образование','Афиша'],d.name,job,meta,work))
     if not tasks: return
     _,count,_,key,job,meta,work=min(tasks)
     work.mkdir(exist_ok=True,mode=0o750)
     try:
-        generate(meta,job,work)
+        if count>=3:
+            # One independent, bounded correction pass. A rejection remains on hold.
+            final_review(meta,job,work)
+        else: generate(meta,job,work)
         print('PASSED',key)
     except Exception as e:
         reason=str(e) if isinstance(e,StageError) else type(e).__name__

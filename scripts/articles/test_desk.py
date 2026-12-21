@@ -189,3 +189,27 @@ class FocusTests(unittest.TestCase):
             self.assertEqual(clean['blocks'][1]['file'],'checked.png')
             reply['title']='Большой семейный ужин'
             self.assertEqual(produce.refine(article,self.meta,'',[])[0],article)
+
+    def test_independent_correction(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(produce,'live_focus',return_value=self.meta['focus']):
+            work=Path(tmp)
+            context=desk.focus_signature(self.meta,self.meta['focus'])
+            atomic(work/'edit.json',dict(context=context,next=1,article={},remarks=['Исправить подпись']))
+            atomic(work/'copy-0.json',dict(context=context,thread='writer'))
+            draft,_=fake('',{})
+            draft.update(questions=[f'Как поступил бы участник {i}?' for i in range(7)],sources=[dict(url='https://example.org/a'),dict(url='https://example.org/b')])
+            draft['blocks']=[b.copy() for b in draft['blocks']]
+            for i in range(2):
+                img=b'\xff\xd8\xff'+bytes([i])*9000
+                name='v2-'+sha(img)+'.jpg'
+                atomic(work/name,img)
+                atomic(work/f'photo-0-{i}.json',dict(file=name,sha256=sha(img),rights='CC0'))
+                draft['blocks'][1+i*4]['number']=i+1
+            result=dict.fromkeys(produce.MEETING_CHECKS,True)
+            job=(2,{},'')
+            with patch.object(produce,'run',return_value=(dict(result,article=draft,images=False,remarks=[]),'editor')):
+                with self.assertRaises(produce.StageError): produce.final_review(self.meta,job,work)
+            self.assertFalse((work/'ready.json').exists())
+            with patch.object(produce,'run',return_value=(dict(result,article=draft,remarks=[]),'editor')):
+                produce.final_review(self.meta,job,work)
+            self.assertTrue(read(work/'ready.json')['topicChecked'])
