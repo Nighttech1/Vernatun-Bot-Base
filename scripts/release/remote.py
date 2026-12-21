@@ -123,7 +123,7 @@ EXTRA={
 
 def verify_discussions():
     # Never return questions, source files, IDs, private messages or Telegram API responses.
-    result=command('sudo','-n','-u','vernatun-bot','node','--input-type=module',cwd=BOT,timeout=60,input="""
+    result=command('sudo','-n','-u','vernatun-bot','node','--input-type=module',cwd=BOT,timeout=155,input="""
 import dotenv from 'dotenv';
 dotenv.config({path:'../.env'});
 const {env}=await import('./dist/env.js');
@@ -146,6 +146,24 @@ for(const dir of ['meeting-discussions','manual-meeting-questions']){
     }
   } catch {}
 }
+try {
+  const {transcribeScheduleVoice}=await import('./dist/modules/schedule/voice.js');
+  if(typeof transcribeScheduleVoice==='function' && (env.polzaApiKey||env.openaiApiKey)) console.log('VOICE_READY');
+} catch {}
+try {
+  const {readQuestionFocus}=await import('./dist/modules/preflightPoster/registerMeetingQuestions.js');
+  if(readQuestionFocus){
+    const {fetchClubMeeting}=await import('./dist/modules/preflightPoster/registerMeetingQuestions.js');
+    const active=await fetchClubMeeting(env.announceSheetWebAppUrl);
+    if(active.ok){
+      const note=await readQuestionFocus(active.event.topic,active.event.date,active.event.time);
+      console.log(note?'FOCUS_PRESENT':'FOCUS_EMPTY');
+    }
+  }else{
+    const raw=await fetch('https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/export?format=csv&gid=0&range=A2:G999',{signal:AbortSignal.timeout(12000)});
+    if(raw.ok && (await raw.text()).includes('Примечание к вопросам')) console.log('FOCUS_HEADER');
+  }
+} catch {}
 const agent=createTelegramProxyAgent(env.telegramProxyUrl);
 const api=new Telegram(env.botToken,agent ? {agent} : {});
 try {
@@ -159,6 +177,7 @@ process.exit(0);
 """)
     for line in result.splitlines():
         if re.fullmatch(r'PACKET (?:meeting-discussions|manual-meeting-questions) [a-z_]{1,25} [a-z0-9-]{1,25} [a-z_]{1,35} (?:reviewed|unverified) [0-9] [0-9]{1,6}',line): report(line)
+    report('GUIDANCE','voice_ready' if 'VOICE_READY' in result else 'voice_unavailable',next((k for k in ('FOCUS_PRESENT','FOCUS_EMPTY','FOCUS_HEADER') if k in result),'sheet_unavailable'))
     report('admin destination verified','ADMIN_POST_OK' in result)
     # Only reparse a previous failed candidate in place, without a model call.
     try:
