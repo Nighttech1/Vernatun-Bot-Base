@@ -115,7 +115,7 @@ try{
  await assert.rejects(wrongEndpoint.done,/discussion_unavailable/);
  assert.equal(wrongEndpoint.calls.length,3,'Selecting endpoint A must not fall back to replacing endpoint B');
  const capped=await stageCase([guide,audit(guide.questions,conflict),revised,audit(revised.questions,secondConflict),twiceRevised,audit(twiceRevised.questions,conflict)]);
- await assert.rejects(capped.done,/discussion_unavailable/);
+ await assert.rejects(capped.done,{message:'discussion_unavailable',overlap:true,discussionStage:'review-after-repair-2'});
  assert.equal(capped.calls.length,6,'Remaining conflicts after two repairs must not start a third repair');
  const cancelSecond=await stageCase([guide,audit(guide.questions,conflict),revised,audit(revised.questions,secondConflict),twiceRevised],{beforeReturn:(i,c)=>{if(i===4)c.abort();}});
  await assert.rejects(cancelSecond.done,/discussion_unavailable/);

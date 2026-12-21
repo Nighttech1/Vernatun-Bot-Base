@@ -11,8 +11,8 @@ export const QUESTIONS_ADMIN_CHAT_ID = -1004460503407;
 export const DISCUSSION_WORKER_BUDGET_MS = 900_000;
 export const DISCUSSION_WAIT_MS = 960_000;
 export type DiscussionStage = "candidate" | "review" | "repair-1" | "review-after-repair-1" | "repair-2" | "review-after-repair-2" | "unknown";
-export type MeetingDiscussionOptions = SubscriptionPhotoOptions & { privateHostDraft?: boolean; onQueued?: (jobId: string) => Promise<void> };
-export type MeetingDiscussionFailure = { ok: false; error: string; jobId?: string; stage?: DiscussionStage; errorCode?: string; draft?: DiscussionDraft };
+export type MeetingDiscussionOptions = SubscriptionPhotoOptions & { privateHostDraft?: boolean; freshAngles?: boolean; onQueued?: (jobId: string) => Promise<void> };
+export type MeetingDiscussionFailure = { ok: false; error: string; jobId?: string; stage?: DiscussionStage; errorCode?: string; overlap?: boolean; draft?: DiscussionDraft };
 export type AnswerReview = { version: 1; status: "passed"; reviewerThreadId: string; checkedPairs: 190; questionSha256: string; repairRounds: 0 | 1 | 2 };
 export type MeetingDiscussion = { format: typeof DISCUSSION_FORMAT; topic: string; questions: { ru: string; hy: string }[]; answerReview: AnswerReview };
 export type DiscussionDeliveryResult = { ok: true; deliveredParts: number } | { ok: false; deliveredParts: number };
@@ -84,7 +84,7 @@ export async function generateMeetingDiscussion(
       return fail("Очередь вопросов заполнена.", "queue_full");
     }
     if (options.signal?.aborted) return fail("Подготовка вопросов отменена.", "cancelled");
-    const job = { version: 1, id, kind: "meeting-discussion", format: DISCUSSION_FORMAT, createdAt: Date.now(), topic, caption, ...(options.privateHostDraft ? { privateHostDraft: true } : {}) };
+    const job = { version: 1, id, kind: "meeting-discussion", format: DISCUSSION_FORMAT, createdAt: Date.now(), topic, caption, ...(options.freshAngles ? { freshAngles: true } : {}), ...(options.privateHostDraft ? { privateHostDraft: true } : {}) };
     const temporary = path.join(queue, `.${id}.tmp`);
     await fs.writeFile(temporary, JSON.stringify(job), { flag: "wx", mode: 0o660 });
     await fs.rename(temporary, path.join(queue, `${id}.json`));
@@ -107,6 +107,7 @@ export async function generateMeetingDiscussion(
           const stage: DiscussionStage = typeof result.stage === "string" && /^(?:candidate|review|repair-[12]|review-after-repair-[12])$/.test(result.stage) ? result.stage : "unknown";
           const errorCode = result.error === "discussion_timeout" ? "discussion_timeout" : "discussion_unavailable";
           const failure = fail(errorCode === "discussion_timeout" ? "Подготовка вопросов заняла слишком много времени." : "Исполнитель не смог подготовить вопросы.", errorCode, stage);
+          if (result.error === "discussion_unavailable" && stage === "review-after-repair-2" && result.overlap === true) failure.overlap = true;
           if (options.privateHostDraft && stage !== "candidate" && stage !== "unknown") {
             failure.draft = parseDraft(result.privateHostDraft, topic) ?? undefined;
           }
@@ -181,10 +182,21 @@ export async function startMeetingDiscussionAfterPublish(
     let deliveredParts = 0;
     try {
       // Use only the approved topic. Never read a newer meeting or pass along private notes.
-      const generated = await generateMeetingDiscussion(topic, `Тема: ${topic}`, options);
+      const deadline = Date.now() + (options.timeoutMs ?? DISCUSSION_WAIT_MS);
+      let generated = await generateMeetingDiscussion(topic, `Тема: ${topic}`, options);
+      // Only one fresh set, inside the original wait budget and BEFORE any Telegram send.
+      if (!generated.ok && generated.overlap && !options.signal?.aborted && deadline > Date.now()) {
+        state.firstFailure = "answer_overlap";
+        state.attempt = 2;
+        await save();
+        const remaining = deadline - Date.now();
+        if (remaining > 0) generated = await generateMeetingDiscussion(topic, `Тема: ${topic}`, {
+          ...options, freshAngles: true, timeoutMs: remaining,
+        });
+      }
       if (!generated.ok) {
         state.stage = generated.stage ?? "unknown";
-        state.errorCode = generated.errorCode ?? "generation_unavailable";
+        state.errorCode = generated.overlap ? "answer_overlap" : generated.errorCode ?? "generation_unavailable";
         throw new Error(generated.error);
       }
       state.status = "sending"; state.questionJobId = generated.jobId; state.discussion = generated.discussion;
@@ -207,7 +219,7 @@ export async function startMeetingDiscussionAfterPublish(
           ? "⚠️ Анонс опубликован, но в чат администраторов дошла только часть вопросов. Повторно анонс не отправляйте."
           : !!state.discussion
             ? "⚠️ Анонс опубликован. Вопросы готовы, но доставка не подтверждена. Проверь чат админов перед повтором."
-            : "⚠️ Анонс опубликован. " + (state.stage === "candidate" ? "Не удалось собрать все 20 пар вопросов." : "Не удалось получить проверенные вопросы.") +
+            : "⚠️ Анонс опубликован. " + (state.errorCode === "answer_overlap" ? "Проверка нашла вопросы с похожими ответами. В чат админов ничего не отправлено." : state.stage === "candidate" ? "Не удалось собрать все 20 пар вопросов." : "Не удалось получить проверенные вопросы.") +
               " Повторно анонс не отправляй. Для личной копии отправь мне команду\n/meeting_questions " + topic.slice(0, 160)).catch(() => {});
       return { ok: false, deliveredParts };
     }

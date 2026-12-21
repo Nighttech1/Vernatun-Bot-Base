@@ -143,6 +143,37 @@ try {
   if (!partialDispatch.started) throw new Error("Partial test must start");
   assert.deepEqual(await partialDispatch.done, { ok: false, deliveredParts: 1 });
   assert.deepEqual(await startMeetingDiscussionAfterPublish(partial, 100, 3, topic, { ok: true, sent: 1 }, options), { started: false, reason: "duplicate" });
+  // A completed semantic rejection may restart preparation once but never Telegram delivery.
+  async function overlap(job: {id:string}) {
+    await fs.unlink(path.join(root, "queue", job.id + ".json"));
+    await fs.writeFile(path.join(root, "results", job.id + ".json"), JSON.stringify({
+      version:1, id:job.id, ok:false, error:"discussion_unavailable", stage:"review-after-repair-2", overlap:true,
+    }));
+  }
+  for (const succeeds of [true,false]) {
+    const mid = succeeds ? 81 : 82;
+    const before = sent.length;
+    const run = await startMeetingDiscussionAfterPublish(telegram, 100, mid, topic, {ok:true,sent:2}, options);
+    if (!run.started) throw Error("No initial job");
+    const first = await nextJob();
+    await overlap(first);
+    const retry = await nextJob();
+    assert.notEqual(first.id, retry.id);
+    assert.equal(retry.topic, topic);
+    assert.equal(retry.freshAngles, true);
+    assert.equal(sent.length,before);
+    assert.deepEqual(await startMeetingDiscussionAfterPublish(telegram,100,mid,topic,{ok:true,sent:2},options),{started:false,reason:"duplicate"});
+    if (succeeds) await respond(retry); else await overlap(retry);
+    const result = await run.done;
+    assert.equal(result.ok,succeeds);
+    const delivery = sent.slice(before);
+    assert.equal(delivery.length,succeeds ? chunks.length : 1);
+    assert.ok(delivery.every(m=>m.id===(succeeds ? -1004460503407 : 100)));
+    if (!succeeds) assert.match(delivery[0]!.text,/похожими ответами/u);
+    assert.deepEqual(await fs.readdir(path.join(root,"queue")),[]);
+  }
+  console.log("OK discussion overlap recovery: one fresh job, one reviewed delivery or no group send, duplicate callback blocked");
+
   const states = await Promise.all((await fs.readdir(options.stateDir)).map(async name => JSON.parse(await fs.readFile(path.join(options.stateDir, name), "utf8"))));
   assert.ok(states.some(state => state.status === "sent"));
   assert.ok(states.some(state => state.status === "failed" && state.deliveredParts === 1 && state.discussion.questions.length === 20));
