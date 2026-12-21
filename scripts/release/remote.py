@@ -191,14 +191,21 @@ m=desk.read(desk.Path(sys.argv[1]))
 if desk.upcoming(m):
     if hasattr(desk,'live_focus'):
         note=desk.live_focus(m)
-        print('current' if note and note==m.get('focus') else 'refreshed' if note else 'empty')
+        article=desk.read(desk.Path(sys.argv[1]).parent/'article.json')
+        if article.get('topicChecked') and article.get('briefVersion')==desk.focus_signature(m,note):
+            print('verified-brief' if note else 'verified-title')
+        else: print('current' if note and note==m.get('focus') else 'refreshed' if note else 'empty')
     else:
         csv=desk.subprocess.check_output(['curl','-4fsSL','--max-time','18','--max-filesize','6000000','https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/export?format=csv&gid=0&range=A2:G1999'])
         print('reachable' if 'Примечание к вопросам' in csv.decode('utf-8-sig') else 'schema')
 ''')
-                if result in ['current','refreshed','empty','reachable','schema']: report('EDITORIAL author sheet',result)
+                if result in ['current','refreshed','empty','reachable','schema','verified-brief','verified-title']: report('EDITORIAL author sheet',result)
             except Exception: report('EDITORIAL author sheet unavailable')
         if job.is_dir() and not job.is_symlink():
+            checks=sorted(job.glob('review-*.json'),key=lambda p:p.stat().st_mtime)
+            if checks and not checks[-1].is_symlink():
+                last=json.loads(checks[-1].read_bytes())
+                report('EDITORIAL checks',*[k for k in ['focusUsed','noFoodDrift','meeting','images','questions'] if last.get(k) is True])
             progress=job/'progress.json'
             if progress.is_file() and not progress.is_symlink():
                 reason=json.loads(progress.read_bytes()).get('reason','')

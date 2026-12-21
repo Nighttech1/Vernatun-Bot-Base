@@ -82,8 +82,9 @@ class MeetingArticleTests(unittest.TestCase):
             atomic(d/'telegram-1.json',dict(sent=True))
             self.assertIsNone(requested(d))
 
-    def test_meeting(self):
-        meta=dict(id='V-209912-ART-222000',kind='meeting',title='Пока мы вместе',focus='среди своих',tag=desk.TAGS[0],
+    @patch.object(produce,'live_focus',return_value='среди своих')
+    def test_meeting(self,focus):
+        meta=dict(id='V-209912-ART-222000',kind='meeting',title='Пока мы вместе',focus='старое пояснение',tag=desk.TAGS[0],
                   start=int(datetime.datetime(2099,12,22,17,tzinfo=datetime.timezone.utc).timestamp()*1000),publishedAt='2026-12-21T11:00:00Z')
         self.assertTrue(desk.upcoming(meta))
         draft,_=fake('',{})
@@ -93,7 +94,7 @@ class MeetingArticleTests(unittest.TestCase):
         calls=[]
         def ai(task,data,images=()):
             self.assertEqual(data['topic']['focus'],'среди своих')
-            if images: return dict(facts=True,layout=True,images=True,copy=True,meeting=True,armenian=True,questions=True,remarks=[]),'second'
+            if images: return dict(facts=True,layout=True,images=True,copy=True,meeting=True,armenian=True,questions=True,focusUsed=True,noFoodDrift=True,remarks=[]),'second'
             calls.append(task)
             if len(calls)==1:
                 return dict(draft,blocks=draft['blocks']+[dict(type='p',text='мы '*280)]*2),'oversized'
@@ -110,6 +111,15 @@ class MeetingArticleTests(unittest.TestCase):
             import_ready(d,root)
             a=read(d/'article.json')
             self.assertEqual(len(calls),2)
+            self.assertEqual(focus.call_count,2)
+            self.assertTrue(a['topicChecked'])
+            self.assertEqual(a['briefVersion'],desk.focus_signature(meta,'среди своих'))
+            self.assertIsNone(requested(d))
+            legacy=dict(a); legacy.pop('topicChecked')
+            atomic(d/'article.json',legacy)
+            self.assertEqual(requested(d)[0],2)
+            atomic(d/'decision-1.json',dict(action='approve'))
+            self.assertIsNone(requested(d))
             self.assertFalse((work/'copy-0.json').exists())
             self.assertLessEqual(desk.word_count(a),720)
             self.assertEqual(a['blocks'][-8]['text'],desk.HEADING)
@@ -117,3 +127,50 @@ class MeetingArticleTests(unittest.TestCase):
             self.assertNotIn('focus',a)
             a['blocks'].pop()
             with self.assertRaises(ValueError): desk.validate(a,meta,1)
+
+class FocusTests(unittest.TestCase):
+    meta=dict(kind='meeting',title='Пока мы вместе',id='V-202612-ART-222000',tag=desk.TAGS[0],
+              start=int(datetime.datetime(2026,12,22,17,tzinfo=datetime.timezone.utc).timestamp()*1000),
+              focus='Дружба и близость. В конце армянский тост за этим столом.')
+    header='Дата,Время,Место,Тема,Примечание,Статус,Примечание к вопросам\n'
+    row='22.12.26,20:00,Москва,ПОКА мы  вместе,Оплата,1,'
+    def test_exact_row(self):
+        csv=self.header+self.row.replace('20:00','19:00')+'Чужой текст\n'+self.row
+        self.assertEqual(desk.focus_from_csv(csv+'"Среди своих, друзья\nЛичные истории"',self.meta),'Среди своих, друзья\nЛичные истории')
+        self.assertEqual(desk.focus_from_csv(csv,self.meta),'')
+        for bad in (csv+'раз\n'+self.row+'два',csv.replace('22.12.26','23.12.26'),csv.replace('Примечание к вопросам','Описание'),csv[:-1]):
+            with self.assertRaises(ValueError): desk.focus_from_csv(bad,self.meta)
+    def test_scope(self):
+        self.assertFalse(desk.culinary_topic(self.meta))
+        self.assertFalse(desk.culinary_topic(dict(self.meta,focus='Дружба без еды и застолья')))
+        self.assertFalse(desk.culinary_topic(dict(self.meta,focus='За чашкой кофе обсудим дружбу')))
+        self.assertTrue(desk.culinary_topic(dict(self.meta,title='Армянская кухня')))
+        self.assertTrue(desk.culinary_topic(dict(self.meta,focus='Обсудим традиционные блюда Армении')))
+        for key,word in [('text','Откуда появился лаваш?'),('alt','Застолье'),('query','Armenian dinner'),('visual','A cafe with coffee'),('text','Хоровац')]:
+            a=dict(title='Наши истории',description='В кругу друзей',blocks=[{key:word}])
+            self.assertTrue(desk.food_drift(a,self.meta))
+            self.assertFalse(desk.food_drift(a,dict(self.meta,title='Кухня Армении')))
+        self.assertFalse(desk.food_drift(dict(title='Дом',description='Я еду домой',blocks=[dict(text='Среди своих')]),self.meta))
+    def test_no_silent_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(produce,'live_focus',side_effect=ValueError),patch.object(produce,'run') as writer:
+            with self.assertRaisesRegex(produce.StageError,'agenda_unavailable'):
+                produce.generate(self.meta,(1,{},''),Path(tmp))
+            writer.assert_not_called()
+    def test_no_food_in_rewrite_and_editor_veto(self):
+        first,_=fake('',{})
+        first.update(questions=[f'Как поступил бы участник {i}?' for i in range(7)],sources=[dict(url='https://example.org/a'),dict(url='https://example.org/b')])
+        with tempfile.TemporaryDirectory() as tmp,patch.object(produce,'live_focus',side_effect=['Люди','Дружба']),patch.object(produce,'image',lambda b,s:(b'\xff\xd8\xff'+bytes([len(s)])*10000,'CC0')):
+            steps=[]
+            def ai(task,data,images=()):
+                steps.append(data['topic']['focus'])
+                self.assertFalse(data['culinary'])
+                if images:
+                    return dict(facts=True,layout=True,images=True,copy=True,meeting=True,armenian=True,questions=True,focusUsed=False,noFoodDrift=True,remarks=[]),'editor'
+                if len(steps)==1: return dict(first,title='Армянское застолье'),'bad'
+                self.assertNotIn('previous',data)
+                return first,'fresh'
+            with patch.object(produce,'run',ai), self.assertRaises(produce.StageError):
+                produce.generate(self.meta,(2,dict(first,title='Застолье'),''),Path(tmp))
+            self.assertEqual(steps,['Люди','Дружба','Дружба'])
+            self.assertFalse((Path(tmp)/'copy-0.json').exists())
+            self.assertFalse((Path(tmp)/'ready.json').exists())

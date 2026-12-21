@@ -1,5 +1,5 @@
 """Shared article contract. Only the bot service owns article/decision storage."""
-import stat, csv, hashlib, io, json, os, re, subprocess, tempfile, time
+import stat, unicodedata, csv, hashlib, io, json, os, re, subprocess, tempfile, time
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -76,9 +76,10 @@ def requested(d):
     rev=a['revision']
     vote=read(d/f'decision-{rev}.json')
     if (not vote and MEETING_ID.fullmatch(d.name) and a.get('status')=='review'
-        and not any((d/f'{key}-{rev}.json').exists() for key in ('site','telegram','telegram-sending'))
-        and word_count(a)>MAX_WORDS):
-        return rev+1,a,shorten(word_count(a))
+        and not any((d/f'{key}-{rev}.json').exists() for key in ('site','telegram','telegram-sending'))):
+        if word_count(a)>MAX_WORDS: return rev+1,a,shorten(word_count(a))
+        if a.get('topicChecked') is not True and upcoming(read(d/'meta.json')):
+            return rev+1,a,'Напиши заново по текущему пояснению встречи. Раскрой смысл темы через людей и их истории. Не повторяй старый сюжет.'
     if vote.get('action')=='changes' and vote.get('id')==d.name and vote.get('revision')==rev and vote.get('hash')==sha((d/'article.json').read_bytes()) and vote.get('comment','').strip():
         return rev+1,a,vote['comment'][:4000]
     return None
@@ -87,6 +88,66 @@ def upcoming(meta):
     if not match or meta.get('kind')!='meeting' or not meta.get('title','').strip(): return False
     start=datetime.strptime(match[1]+match[2],'%Y%m%d%H%M').replace(tzinfo=ZoneInfo('Europe/Moscow')).timestamp()
     return meta.get('start')==int(start*1000) and time.time()<start and bool(meta.get('publishedAt'))
+
+# The author reads the same row again on every revision. E is the payment/venue footer.
+AGENDA='https://docs.google.com/spreadsheets/d/1kOJ1CjMK5rNldM1IGNLdiVXqHTMeCuG35yP6_w6Y5Ls/'
+def focus_from_csv(data,meta):
+    rows=csv.reader(io.StringIO(data, newline=''),strict=True)
+    header=next(rows,[])
+    require(len(header)>=7 and [header[i] for i in (0,1,3,6)]==['Дата','Время','Тема','Примечание к вопросам'],'agenda_schema')
+    start=datetime.fromtimestamp(meta['start']/1000,ZoneInfo('Europe/Moscow'))
+    normalize=lambda s: ' '.join(unicodedata.normalize('NFC',s).casefold().split())
+    hits=[]
+    for row in rows:
+        if len(row)<4 or normalize(row[3])!=normalize(meta['title']): continue
+        for form in ('%d.%m.%y','%d.%m.%Y','%Y-%m-%d'):
+            try:
+                date=datetime.strptime(row[0].strip(),form).date()
+                break
+            except ValueError: pass
+        else: continue
+        clock=re.fullmatch(r'(\d{1,2})[:-](\d\d)(?::00)?',row[1].strip())
+        if date!=start.date() or not clock or tuple(map(int,clock.groups()))!=(start.hour,start.minute): continue
+        require(len(row)>=7,'agenda_missing_column')
+        hits.append(row[6].strip())
+    require(len(hits)==1 and len(hits[0])<=4000,'agenda_ambiguous')
+    return hits[0]
+
+def focus_signature(meta,note):
+    return sha(json.dumps(['meeting-focus-v1',meta['id'],meta['title'],note],ensure_ascii=False).encode())
+
+def live_focus(meta):
+    for endpoint in ('export?format=csv&gid=0&range=A2:G1999','gviz/tq?tqx=out:csv&gid=0&range=A2:G1999&headers=1'):
+        try:
+            raw=subprocess.check_output(['curl','-4fsSL','--proto','=https','--proto-redir','=https','--max-time','18',
+                '--max-filesize','6000000','-H','Cache-Control: no-cache',AGENDA+endpoint],stderr=subprocess.DEVNULL)
+            data=raw.decode('utf-8-sig')
+        except (UnicodeError,subprocess.SubprocessError): continue
+        if not data.lstrip().startswith('<'):
+            try: return focus_from_csv(data,meta)
+            except csv.Error as e: raise ValueError('agenda_invalid') from e
+    raise ValueError('agenda_unavailable')
+
+# Only a culinary topic can relax the default. A toast, a table or a passing reference
+# to a drink in the host notes does not turn a social topic into a food feature.
+CUISINE=r'(?:ед[аые]|едой|еду(?=\s+(?:национальную|на\s+стол))|пищ[ауые]|блюд\w*|кухн\w*|застоль\w*|кулинар\w*|гастроном\w*|угощени\w*|рецепт(?:ы|ов|а|ом|у|е)?|долм[аыуеой]+|толм[аыуеой]+|лаваш\w*|шашлык\w*|хоровац\w*|хлеб\w*|выпечк\w*|кофе\w*|чай|чая|чаем|напитк\w*|вино|винодел\w*|обед[ауые]?|ужин[ауые]?|завтрак\w*|сладост\w*|десерт\w*|пирог\w*|ресторан\w*|кафе|food|cuisine|recipe[s]?|խոհանոց\w*|ուտելիք\w*)'
+CULINARY=re.compile(r'\b'+CUISINE+r'\b',re.I)
+FOOD_SCENE=re.compile(r'\b(?:'+CUISINE+r'|угоща\w*|трапез\w*|накрыт\w* стол\w*|чайник\w*|сыр[ауы]?|тарелк\w*|бокал\w*|чашк\w*|кофейн\w*|выпить|кастрюл\w*|лепёшк\w*|суп[ауы]?|բաղադրատոմս\w*|սնունդ\w*|հաց\w*|foodie|dishes|dish|feast|dining|dinner|meal[s]?|picnic|kitchen|restaurant|breakfast|lunch|bread|lavash|dolma|khorovats|cooking|coffee|café|cafe|tea|wine|bakery|banquet|tableware|սուրճ\w*|լավաշ\w*|սեղան\w*)\b',re.I)
+def culinary_topic(meta):
+    title=meta['title']
+    focus=meta.get('focus','')
+    if re.search(r'\b(?:без|кроме|не|никакой|исключить|убрать)\s+(?:(?:о|об|про|темы|упоминания|упоминаний|армянской)\s+){0,2}'+CUISINE+r'\b',title+' '+focus,re.I):
+        return False
+    return bool(CULINARY.search(title) or re.search(
+        r'(?:^(?!(?:за|после|на|перед|во время|с)\s)|\b(?:обсудим|обсуждаем|поговорим о|поговорим про|посвящена|тема|фокус|в центре)\s*[:—-]?\s+)(?:[а-яё]+\s+){0,3}'+CUISINE+r'\b',focus,re.I))
+
+def food_drift(a,meta):
+    if culinary_topic(meta): return False
+    parts=[a['title'],a['description']]
+    for block in a['blocks']:
+        parts.extend(block.get(k,'') for k in ('text','alt','query','visual'))
+    return any(FOOD_SCENE.search(part) for part in parts)
+
 
 def sources(raw):
     require(isinstance(raw,list) and 2<=len(raw)<=3)
@@ -120,6 +181,7 @@ def validate(a,meta,rev):
     require(8<=len(a['title'])<=180 and 25<=len(a['description'])<=420)
     if MEETING_ID.fullmatch(meta['id']):
         require(meta['kind']=='meeting' and sources(a['sources'])==a['sources'])
+        require(a.get('topicChecked') is True and re.fullmatch('[0-9a-f]{64}',a.get('briefVersion','')),'topic_review')
         discussion(a['blocks'])
         require(word_count(a)<=MAX_WORDS,'reading_time')
     else: require([s['url'] for s in a['sources']]==[s['url'] for s in meta['sources']])

@@ -59,7 +59,7 @@ try{
   await fs.mkdir(path.join(dir,"media"),{recursive:true});
   const jpeg=await sharp({create:{width:120,height:90,channels:3,background:"red"}}).jpeg().toBuffer();
   await fs.writeFile(path.join(dir,"media","image.jpg"),jpeg);
-  const article={id,title:"Поздравления <на армянском>",revision:1,tag:"Язык",status:"review",slug:"armenian-greetings",description:"Декабрь",reviewedByEditor:false,blocks:[
+  const article={id,topicChecked:false,title:"Поздравления <на армянском>",revision:1,tag:"Язык",status:"review",slug:"armenian-greetings",description:"Декабрь",reviewedByEditor:false,blocks:[
     {type:"p",text:"Начало"},{type:"image",url:"media/image.jpg",file:"media/image.jpg",sha256:digest(jpeg),alt:"Тост",rights:"Редакция"},{type:"p",text:"Финал"},{type:"h2",text:"7 вопросов для обсуждения"},
     ...Array.from({length:7},(_,i)=>({type:"p",text:(i+1)+". Вопрос "+(i+1)+"?"}))],
     sources:[{title:"Клуб",url:"https://vernatunspeakclub.com/"}]};
@@ -83,6 +83,8 @@ try{
   await write("article.json",article);
   await desk.poll();assert.equal(sent.length,0);
   article.reviewedByEditor=true;await write("article.json",article);
+  await desk.poll();assert.equal(sent.length,0);
+  article.topicChecked=true;await write("article.json",article);
   await desk.poll();await desk.poll();assert.equal(sent.length,1);
   assert.equal(sent[0].chat_id,owner);
   assert.ok(!sent[0].protect_content, "The owner can forward an automatic preview");

@@ -1,5 +1,5 @@
 """One writer per timer invocation. Never writes approval records or contacts Telegram."""
-from desk import (ROOT,JOBS,TAGS,atomic,read,dirs,requested,require,validate,sha,today,upcoming,sources,discussion,HEADING,word_count,MAX_WORDS,shorten)
+from desk import (ROOT,JOBS,TAGS,atomic,read,dirs,requested,require,validate,sha,today,upcoming,sources,discussion,HEADING,word_count,MAX_WORDS,shorten,live_focus,culinary_topic,food_drift,focus_signature)
 import json,os,subprocess,tempfile,time,re,urllib.parse
 from pathlib import Path
 HOME=Path(os.environ.get('CODEX_HOME','/var/lib/vernatun-announce/codex-home'))
@@ -44,7 +44,8 @@ def image(block,skip):
     try: return commons(block['query'],skip)
     except Exception: pass
     start=time.time()
-    info,thread=run('Use the built-in image generation tool to create ONE original horizontal editorial illustration, documentary magazine lighting, '
+    restriction='No food, drinks, restaurants, kitchens or dining scenes. ' if block.get('nonCulinary') else ''
+    info,thread=run(restriction+'Use the built-in image generation tool to create ONE original horizontal editorial illustration, documentary magazine lighting, '
       'natural storytelling, no text, no collage, no logos, no empty center. Do not copy a protected image. '
       'Return {"file_path":"absolute path to the generated original PNG from the tool"}. Never fabricate a file.',block['visual'],art=True)
     require(re.fullmatch('[a-f0-9-]{36}',thread))
@@ -59,6 +60,9 @@ def image(block,skip):
 WRITER="""Напиши по-русски живую журнальную статью для участников армянского разговорного клуба «Вернатун» перед встречей.
 Тема встречи задана в topic.title. Сохрани её смысл в заголовке и каждом разделе. Направление в topic.focus важнее буквальной догадки по названию.
 Это закрытые заметки ведущего. Не цитируй их, не раскрывай личные сведения, внутренние договорённости и сюрпризы вечера. Не передавай заметки поисковику.
+Сначала выдели главную мысль topic.focus и конкретные ситуации из него. Именно они должны определять первый эпизод, поворот мысли, выбор источников, обе иллюстрации и семь вопросов. Если пояснения нет, ориентируйся на точную тему. Не используй как сюжет организационные подробности или финальные активности.
+Армянский контекст не своди к гастрономии и гостеприимству. Если culinary=false, полностью исключи еду, напитки, кафе, кухню, угощение и застолье из текста, метафор, вопросов, подписей, поисковых запросов и сцен. При culinary=true кулинарная линия допустима только если это действительно предмет встречи.
+Ищи подходящую именно к этой теме связь с армянской речью, отношениями людей, музыкой, кино, литературой, историей города или жизнью диаспоры. Не подставляй один и тот же сюжет для разных тем.
 Начни с конкретного эпизода или наблюдения, через которое легко войти в разговор. Раскрой тему на конкретном армянском материале:
 языковой оборот с точным переводом, сцена из жизни диаспоры, культурная практика или произведение. Избегай обобщений обо всех армянах.
 Найди через поиск 2–3 разных надёжных прямых HTTPS-источника, включая первичный. Проверь факты, значения и контекст, не копируй текст.
@@ -74,7 +78,9 @@ EDITOR="""Ты независимый начальник отдела стате
 Посмотри обе приложенные картинки в порядке блоков и сопоставь с абзацами. Оцени цельность мобильной статьи Telegram, уместность иллюстраций внутри, читабельность, отсутствие артефактов, дублей и выдуманных документальных свидетельств. Проверь исполнение замечаний. 
 Сверь с темой и закрытым пояснением встречи. Проверь, что армянский контекст конкретен, существенен и точен, нет стереотипов, утечек заметок или спойлеров.
 Проверь, что финальные семь вопросов связаны со статьёй, подходят участникам и ведут к разным ответам. Не отправляй заметки в поиск.
-Верни {"meeting":true,"armenian":true,"questions":true,"facts":true,"images":true,"layout":true,"copy":true,"remarks":[]} только если всё годится к показу владельцу. Иначе false у соответствующего поля и краткие конкретные замечания в массиве."""
+Отдельно оцени focusUsed. Сопоставь тезис, вступление, обе сцены и вопросы с конкретным направлением topic.focus, даже если прежняя версия была удачной. Когда пояснение пусто, сверяй с темой. Если можно заменить тему другой без переделки сюжета, отклони материал.
+Оцени noFoodDrift. Исключи подмену темы кухней, застольем, едой, кофе или гостеприимством, включая метафоры, вопросы, источники и обе реальные иллюстрации. При culinary=false отклоняй кулинарные сюжеты. Упоминание тоста или людей за столом в заметке само по себе не даёт разрешения. При culinary=true допускай это лишь как прямой предмет обсуждения.
+Верни {"focusUsed":true,"noFoodDrift":true,"meeting":true,"armenian":true,"questions":true,"facts":true,"images":true,"layout":true,"copy":true,"remarks":[]} только если всё годится к показу владельцу. Иначе false у соответствующего поля и краткие конкретные замечания в массиве."""
 def meeting_copy(draft):
     questions=draft['questions']
     require(isinstance(questions,list) and len(questions)==7)
@@ -96,14 +102,31 @@ def meeting_copy(draft):
 def generate(meta,job,work):
     rev,previous,comment=job
     meeting=meta.get('kind')=='meeting'
-    flags=['facts','images','layout','copy']+(['meeting','armenian','questions'] if meeting else [])
+    flags=['facts','images','layout','copy']+(['meeting','armenian','questions','focusUsed','noFoodDrift'] if meeting else [])
     brief=dict(topic=meta,previous=previous,ownerFeedback=comment)
     checkpoint=read(work/'edit.json')
     first=checkpoint.get('next',0)
     if first: brief.update(editorFeedback=checkpoint['remarks'],previous=checkpoint['article'])
+    context=checkpoint.get('context')
     for attempt in range(first, first+2):
         print('WRITING',meta['id'],rev,attempt,flush=True)
+        if meeting:
+            try: note=live_focus(meta)
+            except (OSError,ValueError) as e: raise StageError('agenda_unavailable') from e
+            meta=dict(meta,focus=note)
+            signature=focus_signature(meta,note)
+            if signature!=context:
+                # A stale draft or visual brief must not steer a new angle.
+                brief=dict(topic=meta,ownerFeedback=comment)
+                if previous.get('briefVersion')==signature and not food_drift(previous,meta):
+                    brief.update(previous=previous)
+            context=signature
+            brief.update(topic=meta,culinary=culinary_topic(meta))
         cache=work/f'copy-{attempt}.json'
+        if cache.exists() and meeting and read(cache).get('context')!=context:
+            # Never overwrite cached pictures created under a different brief.
+            atomic(work/'edit.json',dict(next=attempt+1,article={},remarks=[],context=context))
+            continue
         if not cache.exists():
             draft,thread=run(WRITER,brief)
             if draft.get('hold'): raise StageError('research_hold')
@@ -112,20 +135,24 @@ def generate(meta,job,work):
                 except (KeyError,ValueError,AttributeError,TypeError,IndexError):
                     brief['editorFeedback']=['Проверь длину текста, 2 иллюстрации, ссылки и 7 разных вопросов. В основном тексте без знаков вопроса.']
                     continue
-            saved=dict(draft=draft,thread=thread)
+            saved=dict(draft=draft,thread=thread,context=context)
         else:
             saved=read(cache)
             draft=saved['draft']
         if meeting:
+            if food_drift(draft,meta):
+                brief.update(editorFeedback=['Смени сюжет полностью. Выбери конкретную ситуацию из примечания без еды, кафе, напитков и застолья. Проверь также обе иллюстрации и вопросы.'],previous={})
+                atomic(work/'edit.json',dict(next=attempt+1,article={},remarks=brief['editorFeedback'],context=context))
+                continue
             count=word_count(dict(draft,tag=meta['tag']))
             if count>MAX_WORDS:
                 brief.update(editorFeedback=[shorten(count)],previous=draft)
-                atomic(work/'edit.json',dict(next=attempt+1,article=draft,remarks=brief['editorFeedback']))
+                atomic(work/'edit.json',dict(next=attempt+1,context=context,article=draft,remarks=brief['editorFeedback']))
                 continue
         if not cache.exists(): atomic(cache,saved)
         slug=re.sub('[^a-z0-9]+','-',draft['slug'].lower()).strip('-')[:75].rstrip('-') or 'vernatun'
         a=dict(id=meta['id'],title=draft['title'],description=draft['description'],tag=meta['tag'],revision=rev,
-               sources=draft['sources'] if meeting else meta['sources'],slug=previous.get('slug') or slug+'-'+meta['id'].lower(),blocks=[])
+               sources=draft['sources'] if meeting else meta['sources'],slug=(previous.get('slug') if not meeting or previous.get('briefVersion')==context else None) or slug+'-'+meta['id'].lower(),blocks=[])
         images=[]; used=set()
         require(sum(b.get('type')=='image' for b in draft['blocks'])==2)
         for b in draft['blocks']:
@@ -135,7 +162,7 @@ def generate(meta,job,work):
             print('PHOTO',meta['id'],len(images)+1,flush=True)
             key=work/f'photo-{attempt}-{len(images)}.json'
             if not key.exists():
-                raw,rights,*generated=image(b,used)
+                raw,rights,*generated=image(dict(b,nonCulinary=meeting and not brief['culinary']),used)
                 digest=sha(raw)
                 fname=f'v{rev}-{digest}.'+('png' if raw.startswith(b'\x89PNG') else 'jpg')
                 atomic(work/fname,raw)
@@ -152,20 +179,22 @@ def generate(meta,job,work):
             a['blocks'].append(dict(type='image',url=src,file=src,alt=b['alt'],sha256=entry['sha256'],rights=entry['rights']))
         if meeting and word_count(a)>MAX_WORDS:
             brief.update(editorFeedback=[shorten(word_count(a))],previous=a)
-            atomic(work/'edit.json',dict(next=attempt+1,article=a,remarks=brief['editorFeedback']))
+            atomic(work/'edit.json',dict(next=attempt+1,context=context,article=a,remarks=brief['editorFeedback']))
             continue
         print('EDITING',meta['id'],flush=True)
-        verdict,reviewer=run(EDITOR,dict(topic=meta,article=a,ownerFeedback=comment),images)
+        verdict,reviewer=run(EDITOR,dict(topic=meta,article=a,ownerFeedback=comment,culinary=brief.get('culinary',False)),images)
         require(reviewer!=saved['thread'])
         atomic(work/f'review-{attempt}.json',verdict)
         print('REVIEW_FLAGS',meta['id'],','.join(k for k in flags if verdict.get(k) is not True) or 'checked',flush=True)
         if all(verdict.get(k) is True for k in flags) and verdict.get('remarks')==[]:
+            if meeting:
+                a.update(briefVersion=context,focusApplied=bool(meta['focus']),topicChecked=True)
             a.update(status='review',reviewedByEditor=True)
             validate(a,meta,rev)
             atomic(work/'ready.json',a)
             return
         brief.update(editorFeedback=verdict.get('remarks'),previous=a)
-        atomic(work/'edit.json',dict(next=attempt+1,article=a,remarks=verdict.get('remarks')))
+        atomic(work/'edit.json',dict(next=attempt+1,context=context,article=a,remarks=verdict.get('remarks')))
     raise StageError('editor_hold')
 
 def release_staging(d):
@@ -211,7 +240,9 @@ def produce():
         print('PASSED',key)
     except Exception as e:
         reason=str(e) if isinstance(e,StageError) else type(e).__name__
-        atomic(work/'progress.json',dict(attempts=count+1,retry=time.time()+300*(count+1),reason=reason))
+        # A transient spreadsheet failure is not an editorial rejection.
+        attempts=count if reason=='agenda_unavailable' else count+1
+        atomic(work/'progress.json',dict(attempts=attempts,retry=time.time()+300*(count+1),reason=reason))
         print('HOLD',key,reason)
 if __name__=='__main__':
     os.umask(0o027)

@@ -16,6 +16,10 @@ type Options = {next?:Next; lookup?:typeof fetchClubMeeting; focus?:typeof readQ
 type RecordFile = Record<string, unknown>;
 function named(v:Version, kind:string) { return path.join(v.dir, kind+"-"+v.article.revision+".json"); }
 function isReview(v:Version) { return articleWords(v.article)<=MAX_WORDS && v.article.status === "review" && v.article.reviewedByEditor === true; }
+// Legacy, already approved articles retain their receipts. Pending drafts need the new topic check.
+function readyForReview(v:Version) {
+  return isReview(v) && "topicChecked" in v.article && v.article.topicChecked===true;
+}
 function ref(v:Version) { return v.article.id+":"+v.hash.slice(0,24); }
 function stamp(v:Version) { return {id:v.article.id, revision:v.article.revision, hash:v.hash, at:new Date().toISOString()}; }
 
@@ -114,7 +118,7 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
   const current = async (v:Version) => (await load(v.article.id)).hash===v.hash;
   const busy = new Set<string>();
   async function preview(v:Version, explicit=false) {
-    if (!owner || !isReview(v) || busy.has(v.hash) || await read(named(v,"decision"))) return;
+    if (!owner || !readyForReview(v) || busy.has(v.hash) || await read(named(v,"decision"))) return;
     const receipt = named(v,"preview");
     if (!explicit && await read(receipt)) return;
     if (busy.has(v.hash)) return;
@@ -188,7 +192,7 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       for (const dir of dirs.sort((a,b)=>b.name.localeCompare(a.name))) {
         if (meeting?.id!==dir.name || !dir.isDirectory() || !articleId.test(dir.name)) continue;
         const v=await load(dir.name).catch(()=>null);
-        if (!v || !isReview(v) || await read(named(v,"decision"))) continue;
+        if (!v || !readyForReview(v) || await read(named(v,"decision"))) continue;
         buttons.push([{text:v.article.title.slice(0,58)+" · v"+v.article.revision,callback_data:"art:view:"+ref(v)}]);
         if (buttons.length>=50) break;
       }
@@ -200,7 +204,7 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
   bot.action("art:menu",list);
   const stale="Версия устарела или решение уже принято. Актуальный список доступен по /articles.";
   async function decide(v:Version, comment?:string) {
-    if (!isReview(v) || !await current(v)) return false;
+    if (!readyForReview(v) || !await current(v)) return false;
     return once(named(v,"decision"),{...stamp(v),...(comment ? {action:"changes",comment} : {action:"approve"})});
   }
   bot.action(/^art:(ok|rev|view):(V-\d{6}-ART-\d{1,12}):([0-9a-f]{24})$/,async ctx=>{
@@ -211,7 +215,7 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
     const [,action,id,hash]=ctx.match;
     try {
       const v=await load(id);
-      if (!isReview(v) || !v.hash.startsWith(hash) || await read(named(v,"decision"))) {await ctx.reply(stale);return;}
+      if (!readyForReview(v) || !v.hash.startsWith(hash) || await read(named(v,"decision"))) {await ctx.reply(stale);return;}
       if (action==="view") { await preview(v,true); return; }
       const receipt=await read(named(v,"preview"));
       if (receipt?.hash!==v.hash) {await ctx.reply(stale);return;}
