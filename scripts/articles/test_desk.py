@@ -94,6 +94,7 @@ class MeetingArticleTests(unittest.TestCase):
         calls=[]
         def ai(task,data,images=()):
             self.assertEqual(data['topic']['focus'],'среди своих')
+            if task==produce.POLISH: return data['article'],'polish'
             if images: return dict(facts=True,layout=True,images=True,copy=True,meeting=True,armenian=True,questions=True,focusUsed=True,noFoodDrift=True,remarks=[]),'second'
             calls.append(task)
             if len(calls)==1:
@@ -162,6 +163,7 @@ class FocusTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp,patch.object(produce,'live_focus',side_effect=['Люди','Дружба']),patch.object(produce,'image',lambda b,s:(b'\xff\xd8\xff'+bytes([len(s)])*10000,'CC0')):
             steps=[]
             def ai(task,data,images=()):
+                if task==produce.POLISH: return data['article'],'polish'
                 steps.append(data['topic']['focus'])
                 self.assertFalse(data['culinary'])
                 if images:
@@ -174,3 +176,16 @@ class FocusTests(unittest.TestCase):
             self.assertEqual(steps,['Люди','Дружба','Дружба'])
             self.assertFalse((Path(tmp)/'copy-0.json').exists())
             self.assertFalse((Path(tmp)/'ready.json').exists())
+    def test_post_image_edit_cannot_swap_media(self):
+        a,_=fake('',{})
+        a.update(questions=[f'Как поступил бы участник {i}?' for i in range(7)],sources=[dict(url='https://example.org/a'),dict(url='https://example.org/b')])
+        article=dict(produce.meeting_copy(a),tag=desk.TAGS[0])
+        for b in article['blocks']:
+            if b['type']=='image': b.update(file='checked.png',rights='CC0')
+        reply=dict(article,blocks=[dict(b,file='wrong.png',alt='Новая подпись') if b['type']=='image' else b for b in article['blocks']])
+        with patch.object(produce,'run',return_value=(reply,'proofreader')):
+            clean,_,_=produce.refine(article,self.meta,'',[])
+            self.assertEqual(clean['blocks'][1]['alt'],'Новая подпись')
+            self.assertEqual(clean['blocks'][1]['file'],'checked.png')
+            reply['title']='Большой семейный ужин'
+            self.assertEqual(produce.refine(article,self.meta,'',[])[0],article)

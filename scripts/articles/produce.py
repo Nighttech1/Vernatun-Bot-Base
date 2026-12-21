@@ -41,10 +41,13 @@ def commons(q,skip):
             return image,'Фото Wikimedia Commons · '+license+' · '+info['descriptionurl']
     raise StageError('no_licensed_photo')
 def image(block,skip):
-    try: return commons(block['query'],skip)
-    except Exception: pass
+    if not block.get('directed'):
+        try: return commons(block['query'],skip)
+        except Exception: pass
     start=time.time()
     restriction='No food, drinks, restaurants, kitchens or dining scenes. ' if block.get('nonCulinary') else ''
+    if block.get('directed'):
+        restriction+='Create a clearly illustrated editorial print, not a staged documentary photograph. Simple composition with one clear action. Avoid crowds, detailed hands, inscriptions, posters, signs, books with lettering and flags. '
     info,thread=run(restriction+'Use the built-in image generation tool to create ONE original horizontal editorial illustration, documentary magazine lighting, '
       'natural storytelling, no text, no collage, no logos, no empty center. Do not copy a protected image. '
       'Return {"file_path":"absolute path to the generated original PNG from the tool"}. Never fabricate a file.',block['visual'],art=True)
@@ -73,7 +76,7 @@ WRITER="""Напиши по-русски живую журнальную ста�
 "blocks":[{"type":"p","text":"..."},{"type":"image","query":"specific Wikimedia Commons search in English","visual":"конкретная сцена без надписей","alt":"подпись"},{"type":"h2","text":"..."},{"type":"p","text":"..."}],"questions":["...?", "...?"]}.
 Вся статья рассчитана максимум на 4 минуты чтения при 180 словах в минуту. Уложись в 600–650 слов с учётом заголовка, лида, подзаголовков, подписей, источников и семи вопросов. Абсолютный предел 720 слов. Убирай повторы вместо обрыва текста.
 Основной текст 1800–3000 знаков, 10–20 блоков. Только p,h2,image. Ровно две разные иллюстрации между абзацами после p, после вступления и в середине.
-Начни и закончи p. Без Markdown, HTML, URL в тексте, рекламы, канцелярита, вымышленных личных историй и цитат."""
+Придумай две разные, простые для изображения сцены. Одна с одним или двумя людьми, другая с выразительным предметом или пространством. Без сложных жестов, рук крупным планом, толпы, надписей и экранов. Не придумывай детали про героев источников. Опирайся на один проверяемый армянский пример, не делай выводов о целом народе. Начни и закончи p. Без Markdown, HTML, URL в тексте, рекламы, канцелярита, вымышленных личных историй и цитат."""
 EDITOR="""Ты независимый начальник отдела статей. Проверь факты и даты по ссылкам и поиском, ясность, пользу для диаспоры, качество русского и армянского. 
 Посмотри обе приложенные картинки в порядке блоков и сопоставь с абзацами. Оцени цельность мобильной статьи Telegram, уместность иллюстраций внутри, читабельность, отсутствие артефактов, дублей и выдуманных документальных свидетельств. Проверь исполнение замечаний. 
 Сверь с темой и закрытым пояснением встречи. Проверь, что армянский контекст конкретен, существенен и точен, нет стереотипов, утечек заметок или спойлеров.
@@ -81,6 +84,38 @@ EDITOR="""Ты независимый начальник отдела стате
 Отдельно оцени focusUsed. Сопоставь тезис, вступление, обе сцены и вопросы с конкретным направлением topic.focus, даже если прежняя версия была удачной. Когда пояснение пусто, сверяй с темой. Если можно заменить тему другой без переделки сюжета, отклони материал.
 Оцени noFoodDrift. Исключи подмену темы кухней, застольем, едой, кофе или гостеприимством, включая метафоры, вопросы, источники и обе реальные иллюстрации. При culinary=false отклоняй кулинарные сюжеты. Упоминание тоста или людей за столом в заметке само по себе не даёт разрешения. При culinary=true допускай это лишь как прямой предмет обсуждения.
 Верни {"focusUsed":true,"noFoodDrift":true,"meeting":true,"armenian":true,"questions":true,"facts":true,"images":true,"layout":true,"copy":true,"remarks":[]} только если всё годится к показу владельцу. Иначе false у соответствующего поля и краткие конкретные замечания в массиве."""
+POLISH="""Ты выпускающий редактор. Подготовь полную исправленную версию материала на русском по заметке topic.focus. Верни только
+{"title":"...","description":"...","sources":[{"url":"https://..."}],"blocks":[{"type":"p","text":"..."},{"type":"image","alt":"..."},{"type":"h2","text":"..."}]}.
+Сохрани порядок, количество и типы блоков, включая заголовок «7 вопросов для обсуждения» и ровно семь отдельных коротких нумерованных вопросов с одним ? в конце. Вопросы ведут от личных историй к разговору друг с другом.
+Посмотри обе готовые иллюстрации в их порядке. Напиши к ним новые короткие естественные подписи строго по видимому. Не приписывай изображённым людям родство, этничность, реплики, чувства, биографию и конкретное место, которых невозможно проверить. Не выдавай иллюстрацию за хронику. Если сцена не годится, верни {"hold":true,"remarks":["что исправить"]}.
+Открой источники, тщательно проверь каждое конкретное утверждение и языковой пример, исправь ссылки на прямые и доступные. Оставь 2–3 проверенных источника, включая первичный. Удали неподтверждённые обобщения, недостоверные детали, придуманные истории и цитаты. Сохрани армянский контекст, заданную тему и направление. Дай естественный перевод армянских фраз. Вопросы и основной текст должны звучать как живая русская речь. Учитывай замечания автора встречи.
+В пределах 450–600 слов вместе с заголовком, подписями и вопросами. Не меняй название секции вопросов. При culinary=false исключи кулинарные ассоциации и метафоры из всей статьи. Не выдавай внутренние заметки и сюрпризы, не передавай их поисковику."""
+
+def refine(article,meta,comment,images):
+    reply,thread=run(POLISH,dict(article=article,topic=meta,ownerFeedback=comment,culinary=culinary_topic(meta)),images)
+    if reply.get('hold'): return None,thread,reply.get('remarks') or ['Исправь композицию обеих иллюстраций.']
+    try:
+        require(len(reply['blocks'])==len(article['blocks']))
+        blocks=[]
+        for new,old in zip(reply['blocks'],article['blocks']):
+            require(new['type']==old['type'])
+            if old['type']=='image':
+                alt=new['alt'].strip()
+                require(2<=len(alt)<=250)
+                blocks.append(dict(old,alt=alt))
+            else: blocks.append(dict(type=old['type'],text=new['text'].strip()))
+        result=dict(article,title=reply['title'].strip(),description=reply['description'].strip(),blocks=blocks,sources=sources(reply['sources']))
+        discussion(blocks)
+        require(not food_drift(result,meta) and word_count(result)<=MAX_WORDS)
+        require(8<=len(result['title'])<=180 and 25<=len(result['description'])<=420)
+        require(1100<=sum(len(b.get('text','')) for b in blocks)<=6000)
+        require(all(2<=len(b['text'])<=1000 for b in blocks if b['type']!='image'))
+        return result,thread,[]
+    except (ValueError,KeyError,AttributeError,TypeError):
+        # Keep the original for independent review if the proposed edits violate the contract.
+        return article,thread,[]
+
+
 def meeting_copy(draft):
     questions=draft['questions']
     require(isinstance(questions,list) and len(questions)==7)
@@ -162,7 +197,7 @@ def generate(meta,job,work):
             print('PHOTO',meta['id'],len(images)+1,flush=True)
             key=work/f'photo-{attempt}-{len(images)}.json'
             if not key.exists():
-                raw,rights,*generated=image(dict(b,nonCulinary=meeting and not brief['culinary']),used)
+                raw,rights,*generated=image(dict(b,directed=meeting and attempt>0,nonCulinary=meeting and not brief['culinary']),used)
                 digest=sha(raw)
                 fname=f'v{rev}-{digest}.'+('png' if raw.startswith(b'\x89PNG') else 'jpg')
                 atomic(work/fname,raw)
@@ -181,9 +216,18 @@ def generate(meta,job,work):
             brief.update(editorFeedback=[shorten(word_count(a))],previous=a)
             atomic(work/'edit.json',dict(next=attempt+1,context=context,article=a,remarks=brief['editorFeedback']))
             continue
+        polish_thread=None
+        if meeting:
+            polished,polish_thread,remarks=refine(a,meta,comment,images)
+            require(polish_thread!=saved['thread'])
+            if polished is None:
+                brief.update(editorFeedback=remarks,previous=a)
+                atomic(work/'edit.json',dict(next=attempt+1,context=context,article=a,remarks=remarks))
+                continue
+            a=polished
         print('EDITING',meta['id'],flush=True)
         verdict,reviewer=run(EDITOR,dict(topic=meta,article=a,ownerFeedback=comment,culinary=brief.get('culinary',False)),images)
-        require(reviewer!=saved['thread'])
+        require(reviewer!=saved['thread'] and reviewer!=polish_thread)
         atomic(work/f'review-{attempt}.json',verdict)
         print('REVIEW_FLAGS',meta['id'],','.join(k for k in flags if verdict.get(k) is not True) or 'checked',flush=True)
         if all(verdict.get(k) is True for k in flags) and verdict.get('remarks')==[]:
@@ -230,6 +274,9 @@ def produce():
         if not job: continue
         work=JOBS/(d.name+'-'+str(job[0]))
         state=read(work/'progress.json')
+        if state.get('reason')=='editor_hold' and not state.get('refined'):
+            # One immediate retry with the new photo and fact-check stage for a stalled draft.
+            state=dict(state,attempts=min(2,state.get('attempts',0)),retry=0)
         if (work/'ready.json').exists() or state.get('retry',0)>time.time() or state.get('attempts',0)>=3: continue
         tasks.append((job[0]==1,state.get('attempts',0),meta['tag'] not in ['Образование','Афиша'],d.name,job,meta,work))
     if not tasks: return
@@ -242,7 +289,7 @@ def produce():
         reason=str(e) if isinstance(e,StageError) else type(e).__name__
         # A transient spreadsheet failure is not an editorial rejection.
         attempts=count if reason=='agenda_unavailable' else count+1
-        atomic(work/'progress.json',dict(attempts=attempts,retry=time.time()+300*(count+1),reason=reason))
+        atomic(work/'progress.json',dict(refined=True,attempts=attempts,retry=time.time()+300*(count+1),reason=reason))
         print('HOLD',key,reason)
 if __name__=='__main__':
     os.umask(0o027)
