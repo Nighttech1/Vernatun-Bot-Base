@@ -12,6 +12,22 @@ export type ArticleDraft = {
   blocks: ArticleBlock[]; sources: {title: string; url: string}[];
 };
 export type Version = { article: ArticleDraft; dir: string; hash: string };
+export const WORDS_PER_MINUTE = 180;
+export const MAX_WORDS = WORDS_PER_MINUTE * 4;
+
+// Keep in sync with desk.word_count, including the public question block and image credits.
+export function articleWords(a:ArticleDraft) {
+  const parts=["Вернатун",a.tag,a.title,"Источники"];
+  const first=a.blocks[0];
+  if (first?.type!=="p" || first.text!==a.description) parts.push(a.description);
+  for (const source of a.sources) parts.push(source.title);
+  for (const b of a.blocks) {
+    if (b.type==="image") parts.push(b.alt,b.rights);
+    else parts.push(b.text);
+  }
+  return parts.join(" ").match(/[\p{L}\p{N}]+/gu)?.length ?? 0;
+}
+
 export const articleId = /^V-\d{6}-ART-\d{1,12}$/;
 export const digest = (raw: Buffer) => createHash("sha256").update(raw).digest("hex");
 const esc = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
@@ -37,6 +53,8 @@ export async function loadVersion(root: string, id: string): Promise<Version> {
 }
 
 export async function renderArticle({article: a, dir}: Version) {
+  const count=articleWords(a);
+  if (count>MAX_WORDS) throw Error("Article exceeds four minutes");
   const lines = [`<p><b>ВЕРНАТУН · ${esc(a.tag)}</b></p>`, `<h1>${esc(a.title)}</h1>`];
   if (a.description && a.blocks[0]?.type === "p" && a.blocks[0].text !== a.description)
     lines.push(`<p><i>${esc(a.description)}</i></p>`);
@@ -82,14 +100,14 @@ export async function renderArticle({article: a, dir}: Version) {
   }
   const html = lines.join("\n");
   if (html.length > 32768) throw Error("Article exceeds Telegram limits");
-  return { html, media, attachments };
+  return { html, media, attachments, minutes:Math.ceil(count/WORDS_PER_MINUTE) };
 }
 
 // Telegraf 4 does not yet type sendRichMessage. Its raw callApi still handles multipart,
 // proxy and cancellation. In multipart mode rich_message must be serialized explicitly.
 export async function sendArticle(telegram: Telegram, recipient: string | number, content: Awaited<ReturnType<typeof renderArticle>>, preview?: {revision:number; key:string}) {
   const {html, media, attachments} = content;
-  const prefix = preview ? `<p><b>Статья подготовлена на согласование · версия ${preview.revision}</b></p>\n` : "";
+  const prefix = preview ? `<p><b>Статья подготовлена на согласование · версия ${preview.revision} · чтение до ${content.minutes} мин</b></p>\n` : "";
   if (prefix.length + html.length > 32768) throw Error("Preview exceeds Telegram limits");
   const rich = { html: prefix + html, ...(media.length ? { media } : {}) };
   const payload = {

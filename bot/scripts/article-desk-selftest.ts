@@ -6,7 +6,7 @@ import sharp from "sharp";
 import type {Telegraf} from "telegraf";
 import type {EnvShape} from "../src/env.js";
 import {registerArticleDesk, onVocabularyReady, vocabularySource} from "../src/content/articleDesk.js";
-import {digest, loadVersion, renderArticle} from "../src/content/articleRich.js";
+import {articleWords, MAX_WORDS, digest, loadVersion, renderArticle, type ArticleDraft} from "../src/content/articleRich.js";
 import {cartelQuickInlineKeyboard} from "../src/help/familyMenu.js";
 
 assert.ok(JSON.stringify(cartelQuickInlineKeyboard({meetingQuestions:true})).includes('"Статьи"'));
@@ -63,6 +63,23 @@ try{
     {type:"p",text:"Начало"},{type:"image",url:"media/image.jpg",file:"media/image.jpg",sha256:digest(jpeg),alt:"Тост",rights:"Редакция"},{type:"p",text:"Финал"},{type:"h2",text:"7 вопросов для обсуждения"},
     ...Array.from({length:7},(_,i)=>({type:"p",text:(i+1)+". Вопрос "+(i+1)+"?"}))],
     sources:[{title:"Клуб",url:"https://vernatunspeakclub.com/"}]};
+  const boundary=structuredClone(article) as ArticleDraft;
+  const first=boundary.blocks[0]!;
+  assert.ok(first.type==="p");
+  first.text+=" տուն".repeat(720-articleWords(boundary));
+  assert.equal(MAX_WORDS,720);
+  assert.equal(articleWords(boundary),720);
+  const probe={article:boundary,dir,hash:"test"};
+  assert.equal((await renderArticle(probe)).minutes,4);
+  const finalQuestion=boundary.blocks.at(-1)!;
+  assert.ok(finalQuestion.type==="p");
+  finalQuestion.text+=" слово";
+  assert.equal(articleWords(boundary),721);
+  await assert.rejects(renderArticle(probe),/exceeds four minutes/);
+  boundary.reviewedByEditor=true;
+  await write("article.json",boundary);
+  await desk.poll();
+  assert.equal(sent.length,0);
   await write("article.json",article);
   await desk.poll();assert.equal(sent.length,0);
   article.reviewedByEditor=true;await write("article.json",article);
@@ -70,6 +87,7 @@ try{
   assert.equal(sent[0].chat_id,owner);
   assert.ok(!sent[0].protect_content, "The owner can forward an automatic preview");
   const rich=JSON.parse(sent[0].rich_message);
+  assert.match(rich.html,/чтение до 1 мин/);
   assert.match(rich.html,/Начало[\s\S]*<img src="tg:\/\/photo\?id=pic1"[\s\S]*Финал/);
   assert.ok(rich.html.includes("&lt;на армянском&gt;"));
   assert.ok(rich.html.indexOf("Источники")<rich.html.indexOf("7 вопросов") && rich.html.endsWith("7. Вопрос 7?</p>"));

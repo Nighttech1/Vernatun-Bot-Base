@@ -6,7 +6,7 @@ import { resolveBotCreatorTelegramUserId } from "../admin/cartelAuth.js";
 import type { EnvShape } from "../env.js";
 import type { AiEnvKeys } from "../llm/keys.js";
 import { transcribeScheduleVoice } from "../modules/schedule/voice.js";
-import { articleId, loadVersion, renderArticle, sendArticle, type Version } from "./articleRich.js";
+import { articleWords, MAX_WORDS, articleId, loadVersion, renderArticle, sendArticle, type Version } from "./articleRich.js";
 
 import {loadNextPublishedAnnounce} from "../modules/broadcaster/lastMeetingAnnounce.js";
 import {fetchClubMeeting,readQuestionFocus} from "../modules/preflightPoster/registerMeetingQuestions.js";
@@ -15,7 +15,7 @@ import {evaluateSheetAnnouncementTime} from "../modules/preflightPoster/fetchAnn
 type Options = {next?:Next; lookup?:typeof fetchClubMeeting; focus?:typeof readQuestionFocus; root?:string; channel?:string; transcribe?:typeof transcribeScheduleVoice};
 type RecordFile = Record<string, unknown>;
 function named(v:Version, kind:string) { return path.join(v.dir, kind+"-"+v.article.revision+".json"); }
-function isReview(v:Version) { return v.article.status === "review" && v.article.reviewedByEditor === true; }
+function isReview(v:Version) { return articleWords(v.article)<=MAX_WORDS && v.article.status === "review" && v.article.reviewedByEditor === true; }
 function ref(v:Version) { return v.article.id+":"+v.hash.slice(0,24); }
 function stamp(v:Version) { return {id:v.article.id, revision:v.article.revision, hash:v.hash, at:new Date().toISOString()}; }
 

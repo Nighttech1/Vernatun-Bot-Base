@@ -101,8 +101,8 @@ def wait_ready(idle=False):
     raise RuntimeError('worker not ready or still processing jobs')
 
 # New files join the inventory only if their exact live baseline matches.
-OLD_BOT='012cd74bdc954775ce50cf6673fce3a30075d61b'
-BASELINE='5d6c0c66b6c960a68fe69e452e8d3349c776b59f'
+OLD_BOT='a8f4737725bdc8e5d1e2136741357acc13c6d607'
+BASELINE='eeda7479a2de3d50a36947e302dd695a6d0304f4'
 EXTRA={
     "src/organizer/creatorConversation.ts": "cbf7f6bb14aa84927885afbd9834e59ea41e0c1028a1bdfc80d7861153a0af4c",
     "dist/organizer/creatorConversation.js": "d6991c2b5f74e37a73059eed26711d8eab8c9ac8c63f4e85af5e19fa72b57b96",
@@ -140,6 +140,13 @@ EXTRA.update({
     "dist/modules/vocabRenderer/registerVocabRenderer.d.ts": "59010e72f894682570a9707d597a51ea623e8de588c818cd6ff8a4c3d5ea6011",
     "dist/modules/vocabRenderer/registerVocabRenderer.d.ts.map": "b57498c484ec8a536198a5807bb5743c5625b8b3cd4830de19f74df6e48eeb46"
 })
+EXTRA.update({
+    "src/content/articleAnnouncements.ts": "077717ea8f76af65dad45459f2b821c62e0d6f2f27bb7e84cbfcf670a752d41e",
+    "dist/content/articleAnnouncements.js": "e5d398a5cf2e257f52d1ad5827be7313ef73dedee6a28b22ca2d1c69b0ffdba0",
+    "dist/content/articleAnnouncements.js.map": "87f41c6ebc3df776c8cdc1a7c2f352e0ec34bc87c8830895bf8874a33e9ef192",
+    "dist/content/articleAnnouncements.d.ts": "3e0f71df603c98353f8977a0ff8bb4b0ebdf5b6165e448feca2837fc652ce4c5",
+    "dist/content/articleAnnouncements.d.ts.map": "5517426ea18873e3a7a27e5b8def7090c0f0a60d1b44db948e84da83f070b588"
+})
 EDITORIAL=Path('/opt/vernatun-editorial/current')
 TIMERS=['vernatun-article-import.timer','vernatun-article-author.timer']
 def inspect_editorial():
@@ -147,10 +154,6 @@ def inspect_editorial():
     root=Path('/var/lib/vernatun-articles')
     require(root.is_dir() and root.resolve()==root and root.stat().st_mode&stat.S_ISGID,'article spool')
     report('EDITORIAL timers ready')
-    for m in ['index','content/articleAnnouncements']:
-        for key in ['src/'+m+'.ts']+['dist/'+m+'.'+e for e in ['js','js.map','d.ts','d.ts.map']]:
-            report('BASEPIN',key,digest(BOT/key) if (BOT/key).is_file() else '-')
-
     for service in ['vernatun-article-import','vernatun-article-author']:
         state=command('systemctl','show',service,'-p','Result','-p','ActiveState','--value').splitlines()
         report('EDITORIAL service',service,*[v for v in state if re.fullmatch('[a-z-]{1,24}',v)])
@@ -165,7 +168,8 @@ def inspect_editorial():
         if (entry/'article.json').is_file() and not (entry/'article.json').is_symlink():
             article=json.loads((entry/'article.json').read_bytes())
             blocks=article.get('blocks',[])
-            parts=['Вернатун',article['tag'],article['title'],article['description'],'Источники']
+            parts=['Вернатун',article['tag'],article['title'],'Источники']
+            if not blocks or blocks[0].get('text')!=article['description']: parts.append(article['description'])
             parts.extend(s['title'] for s in article['sources'])
             for b in blocks:
                 parts.extend([b.get('text',''),b.get('alt',''),b.get('rights','')])

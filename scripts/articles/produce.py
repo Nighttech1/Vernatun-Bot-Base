@@ -1,5 +1,5 @@
 """One writer per timer invocation. Never writes approval records or contacts Telegram."""
-from desk import (ROOT,JOBS,TAGS,atomic,read,dirs,requested,require,validate,sha,today,upcoming,sources,discussion,HEADING)
+from desk import (ROOT,JOBS,TAGS,atomic,read,dirs,requested,require,validate,sha,today,upcoming,sources,discussion,HEADING,word_count,MAX_WORDS,shorten)
 import json,os,subprocess,tempfile,time,re,urllib.parse
 from pathlib import Path
 HOME=Path(os.environ.get('CODEX_HOME','/var/lib/vernatun-announce/codex-home'))
@@ -67,7 +67,8 @@ WRITER="""Напиши по-русски живую журнальную ста�
 У каждого один смысл и один знак вопроса в конце. Без нумерации, без викторины, без пересказа заметок. Не вставляй вопросы и источники в blocks.
 Верни {"title":"до 150 знаков","description":"лид 60–240 знаков","slug":"латиница через дефис","sources":[{"url":"https://..."}],
 "blocks":[{"type":"p","text":"..."},{"type":"image","query":"specific Wikimedia Commons search in English","visual":"конкретная сцена без надписей","alt":"подпись"},{"type":"h2","text":"..."},{"type":"p","text":"..."}],"questions":["...?", "...?"]}.
-Основной текст 1800–3500 знаков, 10–20 блоков. Только p,h2,image. Ровно две разные иллюстрации между абзацами после p, после вступления и в середине.
+Вся статья рассчитана максимум на 4 минуты чтения при 180 словах в минуту. Уложись в 600–650 слов с учётом заголовка, лида, подзаголовков, подписей, источников и семи вопросов. Абсолютный предел 720 слов. Убирай повторы вместо обрыва текста.
+Основной текст 1800–3000 знаков, 10–20 блоков. Только p,h2,image. Ровно две разные иллюстрации между абзацами после p, после вступления и в середине.
 Начни и закончи p. Без Markdown, HTML, URL в тексте, рекламы, канцелярита, вымышленных личных историй и цитат."""
 EDITOR="""Ты независимый начальник отдела статей. Проверь факты и даты по ссылкам и поиском, ясность, пользу для диаспоры, качество русского и армянского. 
 Посмотри обе приложенные картинки в порядке блоков и сопоставь с абзацами. Оцени цельность мобильной статьи Telegram, уместность иллюстраций внутри, читабельность, отсутствие артефактов, дублей и выдуманных документальных свидетельств. Проверь исполнение замечаний. 
@@ -111,9 +112,17 @@ def generate(meta,job,work):
                 except (KeyError,ValueError,AttributeError,TypeError,IndexError):
                     brief['editorFeedback']=['Проверь длину текста, 2 иллюстрации, ссылки и 7 разных вопросов. В основном тексте без знаков вопроса.']
                     continue
-            atomic(cache,dict(draft=draft,thread=thread))
-        saved=read(cache)
-        draft=saved['draft']
+            saved=dict(draft=draft,thread=thread)
+        else:
+            saved=read(cache)
+            draft=saved['draft']
+        if meeting:
+            count=word_count(dict(draft,tag=meta['tag']))
+            if count>MAX_WORDS:
+                brief.update(editorFeedback=[shorten(count)],previous=draft)
+                atomic(work/'edit.json',dict(next=attempt+1,article=draft,remarks=brief['editorFeedback']))
+                continue
+        if not cache.exists(): atomic(cache,saved)
         slug=re.sub('[^a-z0-9]+','-',draft['slug'].lower()).strip('-')[:75].rstrip('-') or 'vernatun'
         a=dict(id=meta['id'],title=draft['title'],description=draft['description'],tag=meta['tag'],revision=rev,
                sources=draft['sources'] if meeting else meta['sources'],slug=previous.get('slug') or slug+'-'+meta['id'].lower(),blocks=[])
@@ -141,6 +150,10 @@ def generate(meta,job,work):
             images.append(location); used.add(entry['sha256'])
             src='media/'+entry['file']
             a['blocks'].append(dict(type='image',url=src,file=src,alt=b['alt'],sha256=entry['sha256'],rights=entry['rights']))
+        if meeting and word_count(a)>MAX_WORDS:
+            brief.update(editorFeedback=[shorten(word_count(a))],previous=a)
+            atomic(work/'edit.json',dict(next=attempt+1,article=a,remarks=brief['editorFeedback']))
+            continue
         print('EDITING',meta['id'],flush=True)
         verdict,reviewer=run(EDITOR,dict(topic=meta,article=a,ownerFeedback=comment),images)
         require(reviewer!=saved['thread'])

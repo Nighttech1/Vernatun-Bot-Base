@@ -62,6 +62,26 @@ class MeetingArticleTests(unittest.TestCase):
         self.assertFalse(desk.upcoming(next(topics(sample(),datetime.date(2026,12,14)))))
         self.assertFalse(desk.upcoming(dict(id='V-202012-ART-222000',kind='meeting',title='Test',publishedAt='past',start=1608656400000)))
 
+    def test_reading_budget(self):
+        a=dict(title='Пока мы вместе',tag='Жизнь диаспоры',description='Вступление',sources=[dict(title='example.org')],
+               blocks=[dict(type='p',text='Вступление'),dict(type='image',alt='Наш дом',rights='Вернатун'),
+                       dict(type='h2',text=desk.HEADING),dict(type='p',text='7. Кто здесь свой?')])
+        self.assertEqual(desk.word_count(a),21)
+        a['blocks'].insert(1,dict(type='p',text='տուն '*699))
+        self.assertEqual(desk.word_count(a),desk.MAX_WORDS)
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)/'V-209912-ART-222000'
+            d.mkdir()
+            a.update(status='review',revision=1)
+            atomic(d/'article.json',a)
+            self.assertIsNone(requested(d))
+            a['blocks'][-1]['text']+=' слово'
+            atomic(d/'article.json',a)
+            self.assertEqual(desk.word_count(a),721)
+            self.assertEqual(requested(d)[0],2)
+            atomic(d/'telegram-1.json',dict(sent=True))
+            self.assertIsNone(requested(d))
+
     def test_meeting(self):
         meta=dict(id='V-209912-ART-222000',kind='meeting',title='Пока мы вместе',focus='среди своих',tag=desk.TAGS[0],
                   start=int(datetime.datetime(2099,12,22,17,tzinfo=datetime.timezone.utc).timestamp()*1000),publishedAt='2026-12-21T11:00:00Z')
@@ -70,9 +90,14 @@ class MeetingArticleTests(unittest.TestCase):
         draft.update(questions=[f'Как поступил бы участник {i}?' for i in range(7)],sources=[dict(url='https://example.org/a'),dict(url='https://example.org/b')])
         for qs in [draft['questions'][:-1],draft['questions']*2,draft['questions'][:1]*7,['А что? Зачем?']*7]:
             with self.assertRaises(ValueError): produce.meeting_copy(dict(draft,questions=qs))
+        calls=[]
         def ai(task,data,images=()):
             self.assertEqual(data['topic']['focus'],'среди своих')
             if images: return dict(facts=True,layout=True,images=True,copy=True,meeting=True,armenian=True,questions=True,remarks=[]),'second'
+            calls.append(task)
+            if len(calls)==1:
+                return dict(draft,blocks=draft['blocks']+[dict(type='p',text='мы '*280)]*2),'oversized'
+            self.assertIn('Сократи',data['editorFeedback'][0])
             return draft,'first'
         with tempfile.TemporaryDirectory() as tmp,patch.object(produce,'run',ai),patch.object(produce,'image',lambda b,s:(b'\xff\xd8\xff'+bytes([len(s)])*10000,'CC0')):
             root=Path(tmp)
@@ -84,6 +109,9 @@ class MeetingArticleTests(unittest.TestCase):
             produce.generate(meta,requested(d),work)
             import_ready(d,root)
             a=read(d/'article.json')
+            self.assertEqual(len(calls),2)
+            self.assertFalse((work/'copy-0.json').exists())
+            self.assertLessEqual(desk.word_count(a),720)
             self.assertEqual(a['blocks'][-8]['text'],desk.HEADING)
             self.assertTrue(a['blocks'][-1]['text'].startswith('7. '))
             self.assertNotIn('focus',a)

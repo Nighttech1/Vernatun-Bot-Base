@@ -54,11 +54,31 @@ def topics(data,now):
             yield dict(id=row[0],tag=row[4],title=row[6],description=row[8],reason=row[21].partition('\n')[0],
                 question=row[21].splitlines()[-1],sources=sources,status='planned',date=day.isoformat())
         except (ValueError,IndexError): continue
+WORDS_PER_MINUTE = 180
+MAX_WORDS = 4 * WORDS_PER_MINUTE
+
+def word_count(article):
+    # Match articleRich.ts. Count displayed text, including Armenian, credits and the seven questions.
+    parts=['Вернатун',article['tag'],article['title'],'Источники']
+    blocks=article['blocks']
+    if not blocks or blocks[0].get('text')!=article['description']: parts.append(article['description'])
+    parts.extend(s['title'] for s in article['sources'])
+    for b in blocks:
+        parts.extend([b.get('alt',''),b.get('rights','')] if b['type']=='image' else [b['text']])
+    return len(re.findall(r'[^\W_]+',' '.join(parts)))
+
+def shorten(count):
+    return f'Сейчас {count} слов. Сократи материал до 600–650 слов целиком, сохрани смысл, армянский контекст и семь вопросов.'
+
 def requested(d):
     a=read(d/'article.json')
     if not a: return 1,{},''
     rev=a['revision']
     vote=read(d/f'decision-{rev}.json')
+    if (not vote and MEETING_ID.fullmatch(d.name) and a.get('status')=='review'
+        and not any((d/f'{key}-{rev}.json').exists() for key in ('site','telegram','telegram-sending'))
+        and word_count(a)>MAX_WORDS):
+        return rev+1,a,shorten(word_count(a))
     if vote.get('action')=='changes' and vote.get('id')==d.name and vote.get('revision')==rev and vote.get('hash')==sha((d/'article.json').read_bytes()) and vote.get('comment','').strip():
         return rev+1,a,vote['comment'][:4000]
     return None
@@ -101,6 +121,7 @@ def validate(a,meta,rev):
     if MEETING_ID.fullmatch(meta['id']):
         require(meta['kind']=='meeting' and sources(a['sources'])==a['sources'])
         discussion(a['blocks'])
+        require(word_count(a)<=MAX_WORDS,'reading_time')
     else: require([s['url'] for s in a['sources']]==[s['url'] for s in meta['sources']])
     blocks=a['blocks']
     require(8<=len(blocks)<=40 and blocks[0]['type']=='p' and blocks[-1]['type']=='p')

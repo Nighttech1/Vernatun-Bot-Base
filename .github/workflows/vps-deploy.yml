@@ -13,6 +13,7 @@ on:
       - scripts/release/remote.py
       - scripts/articles/desk.py
       - scripts/articles/produce.py
+      - bot/src/content/articleAnnouncements.ts
       - bot/src/content/articleDesk.ts
       - bot/src/content/articleRich.ts
       - bot/src/modules/vocabRenderer/registerVocabRenderer.ts
@@ -45,7 +46,7 @@ jobs:
           for suite in announce-answer-review announce-simple-questions manual-questions-timeout-regression discussion-armenian-review; do
             node "scripts/$suite-selftest.mjs"
           done
-          for suite in article-desk vocab-subscription-flow club-ideas creator-organizer manual-meeting-questions manual-questions-stage-regression discussion-question-prefix announce-discussion publication-admin-questions; do
+          for suite in article-announcement article-desk vocab-subscription-flow club-ideas creator-organizer manual-meeting-questions manual-questions-stage-regression discussion-question-prefix announce-discussion publication-admin-questions; do
             ./node_modules/.bin/tsx "scripts/$suite-selftest.ts"
           done
           npx --no-install playwright install chromium --only-shell
