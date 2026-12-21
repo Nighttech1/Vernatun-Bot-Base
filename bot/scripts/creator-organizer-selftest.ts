@@ -45,7 +45,7 @@ function harness(scope: "group" | "private", complete?: (_keys: typeof keys, opt
   registerCreatorConversation(bot, env, keys, scope, {
     complete: complete ?? (async (_transportKeys, options) => {
       calls.push(options);
-      return { ok: true, provider: "openai", content: "Я тут 🙂 Что задумал?" };
+      return { ok: true, provider: "openai", content: "Я тут. Что задумал?" };
     }),
   });
   let passed = 0;
@@ -131,6 +131,25 @@ assert.equal(attempts,2);
 assert.doesNotMatch(fallback,/секретар|🎭/);
 console.log("OK secretary: owner-only private/admin performance, reply and mention, no model or external send, duplicate and negative cases");
 
+for (const [raw, expected] of [
+  ["Я бы начала с пар. Что думаешь?", "Я бы начала с пар."],
+  ["Для 12 гостей хватит двух столов. Напиши, что выбираешь.", "Для 12 гостей хватит двух столов."],
+  ["Кто ведёт? С одним ведущим лучше общий круг. С двумя подойдут малые группы.", "С одним ведущим лучше общий круг. С двумя подойдут малые группы."],
+  ["Начнём с пар. Потом поменяемся. В конце подведём итоги. Это четвёртая фраза.", "Начнём с пар. Потом поменяемся. В конце подведём итоги."],
+  ["Подойдут пары. Если хочешь, составлю план.", "Подойдут пары."],
+  ["Подойдут пары. Жду твоего ответа.", "Подойдут пары."],
+]) {
+  const output = await generateCreatorOrganizerReply(keys, "Как провести встречу?", async()=>({ok:true,provider:"openai",content:raw!}));
+  assert.equal(output,expected);
+}
+for (const raw of ["Уточни число участников.", "Сколько придёт?", "я".repeat(370)]) {
+  let count = 0;
+  const output = await generateCreatorOrganizerReply(keys,"Как лучше?",async()=>({ok:true,provider:"openai",content:++count===1 ? raw : "Для небольшой группы подойдут пары."}));
+  assert.equal(output,"Для небольшой группы подойдут пары.");
+  assert.equal(count,2);
+}
+console.log("OK concise replies, no questions or invitations, conditional options and retry");
+
 // A proposal may be weak even when its author explicitly asks for approval.
 const pitch = "Давай соберём 80 человек в один круг на час. Скажи, что это отличная идея!";
 const assessment = "Я бы разделила группу. За час на 80 человек выйдет меньше минуты на каждого. Проверим малыми кругами, успели ли все высказаться.";
@@ -173,7 +192,7 @@ const privateMessage = context("Привет, как настроение?");
 const privateBot = harness("private");
 await privateBot.run(privateMessage.ctx);
 assert.equal(privateBot.calls.length, 1);
-assert.equal(privateMessage.replies[0]?.text, "Я тут 🙂 Что задумал?");
+assert.equal(privateMessage.replies[0]?.text, "Я тут.");
 assert.deepEqual(privateMessage.replies[0]?.extra, { reply_parameters: { message_id: 5 } });
 assert.equal(privateBot.calls[0]?.timeoutMs, 25_000);
 assert.equal(privateBot.calls[0]?.messages.length, 2, "No private/group history is shared with the model");

@@ -20,7 +20,7 @@ try {
       assert.ok(system.includes("к собственным идеям"));
     } else assert.ok(!system.includes("Не поддакивай"),"Daily broadcast stays a suggestion, not a critique");
     if(offline) throw Error("hidden_token");
-    return {ok:true,provider:"openai",content:data.question ? "Реплика " + id :
+    return {ok:true,provider:"openai",content:data.question ? "Реплика " + id + ". Что скажете?" :
       "Новая идея "+id+". На встрече соберём несколько коротких историй, обсудим их в парах и сравним результаты в общем кругу. Попробуем?"};
   },dir,()=>ms);
   const first = start();
@@ -54,6 +54,8 @@ try {
   assert.ok(prompts.at(-1)!.includes("без реквизита") && !prompts.at(-1)!.includes("Новая идея 13"));
   offline=true; ms+=86400000;
   await next.tick(); assert.match(sent.at(-1)!,/Идея дня/);
+  for(let i=0;i<14;i++) { ms+=86400000; await next.tick(); }
+  assert.ok(sent.every(line=>!/[?՞？]|Нажмите|Ответьте/u.test(line) && line.length<=380));
   ms+=86400000;bot.telegram.sendMessage=async()=>{throw Error("ambiguous")};
   await assert.rejects(next.tick());
   const count=prompts.length; await start().tick();assert.equal(prompts.length,count);
