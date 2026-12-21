@@ -230,6 +230,27 @@ if desk.upcoming(m):
                 if result in ['current','refreshed','empty','reachable','schema','verified-brief','verified-title']: report('EDITORIAL author sheet',result)
             except Exception: report('EDITORIAL author sheet unavailable')
         if job.is_dir() and not job.is_symlink():
+            try:
+                # Log stage timings and classifications only. No text or input data.
+                def status_file(p):
+                    if not p.is_file() or p.is_symlink() or p.stat().st_size>300000: return {}
+                    return json.loads(p.read_bytes())
+                request=entry/'article-request.json'
+                now=time.time()
+                if request.is_file(): report('EDITORIAL request age seconds',int(now-request.stat().st_mtime))
+                for code in ('copy','photo','review','edit','ready','collected','state','progress'):
+                    files=[p for p in job.glob(code+'*.json') if not p.is_symlink()]
+                    if not files: continue
+                    report('EDITORIAL stage',code,len(files),'age seconds',int(now-max(p.stat().st_mtime for p in files)))
+                why=str(status_file(job/'edit.json').get('remarks',[])).casefold()
+                flags={'photos':'фото|кадр|галере|изображ|сним|иллюстр|photo|image','access':'не вижу|не прилож|недоступ|не откры|не получ|невозможно|отсутств','format':'формат|структур','research':'источник|ссылк|проверить|доказ|факт','words':'лекси|словар|слов|b1|b2','translation':'перевод|армянск'}
+                report('EDITORIAL revision feedback',*[k for k,v in flags.items() if re.search(v,why)])
+                st=status_file(job/'state.json')
+                if st and st.get('stage') in ('writing','photos','polishing','checking','repair','retry','paused','ready','agenda'):
+                    report('EDITORIAL live stage',st['stage'])
+                p=status_file(job/'progress.json')
+                if p: report('EDITORIAL retry seconds',max(0,int(p.get('retry',0)-now)))
+            except Exception: report('EDITORIAL timings unavailable')
             checks=sorted(job.glob('review-*.json'),key=lambda p:p.stat().st_mtime)
             if checks and not checks[-1].is_symlink():
                 last=json.loads(checks[-1].read_bytes())
