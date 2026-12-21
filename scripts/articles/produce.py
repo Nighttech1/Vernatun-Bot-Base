@@ -2,6 +2,7 @@
 from desk import (ROOT,JOBS,TAGS,CAUSES,atomic,read,dirs,requested,require,validate,sha,today,upcoming,sources,lesson,FORMAT,valid_media,make_caption,word_count,MAX_WORDS,shorten,live_focus,culinary_topic,food_drift,focus_signature)
 import json,os,subprocess,tempfile,time,re,urllib.parse
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 BIN=os.environ.get('VERNATUN_CODEX_BIN','/opt/vernatun-announce/runtime/node_modules/.bin/codex')
 class StageError(Exception): pass
 def run(task,data,images=()):
@@ -80,7 +81,7 @@ def museum(q):
 
 def web_photos(queries,used,nonculinary,limit=2):
     found=[]
-    until=time.monotonic()+65
+    until=time.monotonic()+32
     for q in queries:
         require(isinstance(q,str) and 1<=len(q)<=100)
         for search in (openverse,commons,museum):
@@ -122,9 +123,9 @@ WRITER=STYLE+"""
 POLISH="""Ты фоторедактор «Вернатуна». Сопоставь приложенные изображения по порядку с gallery. Выбери два разных изображения из каталога, которые поддерживают две сцены draft. Допустима ассоциативная иллюстрация по теме, без утверждений, что на ней именно герои или место из текста. Исключи нейросетевые изображения, неуместные сюжеты, коллажи, логотипы и при culinary=false еду, напитки и кафе. Текст, источники, слова и вопросы проверяет другой редактор, не переписывай их.
 Ответ строго {"photos":[{"number":1,"alt":"...","kind":"scene","name":""},{"number":2,"alt":"...","kind":"place","name":"..."}]} в порядке вставки. У каждого фото number (номер от 1 в gallery), alt (для незрячих), kind и name. Если это просто люди, эмоция или проходная уличная сцена, kind=scene и name="" без видимой подписи. Подписывай только точно опознанное по карточке: place (конкретный собор или место), portrait (известный человек), object (опознаваемый объект), art (существующее произведение). В name только проверенное название на русском, для картины можно указать автора и название. Без года, ссылки, описания действия, слова иллюстрация и любых кредитов. Год съёмки или создания подставит система по каталогу. Не приписывай героям фото биографии, эмоции, отношения или национальность. Если нет двух уместных изображений, верни {"hold":true,"queries":["...","...","...","..."]} с четырьмя короткими новыми запросами к каталогам на английском без частной информации."""
 REPAIR=STYLE+"""
-Ты редактор точечной правки. Входные данные draft уже содержат статью. Исправь замечания editorFeedback и верни JSON только с ключами из fields. По каждому такому ключу верни целиком исправленное значение, все удачные элементы оставь дословно. При правке blocks сохрани два места иллюстраций с их queries. Если меняешь источники, проверь их в интернете. Уровни в слова не добавляй."""
+Ты редактор точечной правки. Входные данные draft уже содержат статью. Исправь замечания editorFeedback и верни JSON только с ключами из fields. По каждому такому ключу верни целиком исправленное значение, все удачные элементы оставь дословно. При правке blocks сохрани два места иллюстраций с их queries. Если меняешь источники, проверь их в интернете. При отсутствии надёжного подтверждения фрагмента убери его или замени примером из проверенного источника. Исправляй только текст и языковые разделы, подбор кадров независим. Недоступность фотографий не повод отклонять исправление. Уровни в слова не добавляй."""
 EDITOR="""Независимая приёмка статьи журнала «Вернатун». Проверь совпадение с topic.title и направлением topic.focus (пустое допустимо), отсутствие раскрытия заметок. Не передавай заметки поисковику.
-Проверь факты и даты по прямым источникам, уместность и точность армянского контекста. Оцени живой журнальный стиль, отсутствие выдуманных сцен и клише. Проверь основной текст и обе реально приложенные картинки. Исключи нерелевантную кухню, кафе, застолья и напитки при culinary=false. Проверь два разных оригинальных фото или произведения искусства, соответствие названия и года каталогу, отсутствие генерации и признаков подделки. У общих сцен пустая подпись обязательна, alt технический, rights не видны в Telegram.
+Проверь факты и даты по прямым источникам, уместность и точность армянского контекста. Оцени живой журнальный стиль, отсутствие выдуманных сцен и клише. Проверь основной текст и обе реально приложенные картинки. В remarks перечисли только ошибки, требующие исправления. Стилистические предпочтения не являются ошибкой. Фотография может быть атмосферной иллюстрацией, если текст и подпись не выдают её за документальное свидетельство. Оцени B1–B2 по употреблению в контексте, не требуй сертификат уровня. Исключи нерелевантную кухню, кафе, застолья и напитки при culinary=false. Проверь два разных оригинальных фото или произведения искусства, соответствие названия и года каталогу, отсутствие генерации и признаков подделки. У общих сцен пустая подпись обязательна, alt технический, rights не видны в Telegram.
 Особо тщательно сверь пять лексем, произношение кириллицей и перевод, а также каждую из семи пар вопросов. Нужны естественный современный восточноармянский, корректная пунктуация и точный смысловой перевод на русский. Никаких повторов по смыслу. 
 Отдельно оцени каждое из пяти слов по значению в этой теме и пользе в разговоре. Допустим только средний уровень B1 или B2 у каждого слова. Отклоняй базовые слова, их искусственно усложнённые формы, книжные редкости и специальную терминологию. В wordLevels запиши пять оценок от A1 до C2 строго по порядку слов. При отклонении укажи в remarks конкретное слово и предложи замену по теме.
 Верни {"wordLevels":["B1","B2","B1","B2","B1"],"facts":true,"images":true,"captions":true,"layout":true,"copy":true,"meeting":true,"armenian":true,"focusUsed":true,"noFoodDrift":true,"questions":true,"translations":true,"vocabulary":true,"remarks":[]} только если выпуск готов. Иначе укажи false у соответствующего поля и конкретные исправления в remarks."""
@@ -158,19 +159,52 @@ def cached_gallery(work,rev,records):
         gallery.append(item)
     return gallery
 
+# Existing Commons originals with CC0 declarations. These are only candidates
+# for a matching subject when the live catalog cannot supply relevant photos.
+COMMONS_RESERVE=(
+    ('9/9b/Friends_%28Unsplash%29.jpg','Friends, silhouettes at sunset, Asilah, Morocco','Mohamed Nohassi','2017'),
+    ('c/c5/Small_talk.jpg','Small talk, friends waiting and talking','Suzan Saleh','2023'),
+    ('4/47/Street_bench_in_Yerevan.JPG','Street bench in Yerevan, Armenia','Aschroet','2014'),
+    ('0/00/Republic_Square_2011_Yerevan_Armenia.jpg','Republic Square, Yerevan, Armenia','Antonreinig','2011'),
+)
+def reserve(meta,existing):
+    topic=meta['title']+' '+meta.get('focus','')
+    social=bool(re.search(r'вместе|друж|друг|близк|знаком|общени|отношени|разговор|своих',topic,re.I))
+    if not social and not re.search('ереван|город|улиц|архитектур',topic,re.I): return []
+    items=COMMONS_RESERVE if social else COMMONS_RESERVE[2:]
+    by_source={x['origin']['source'] for x in existing}
+    def fetch(item):
+        name,title,author,year=item
+        source='https://commons.wikimedia.org/wiki/File:'+name.split('/')[-1]
+        if source in by_source: return None
+        try:
+            data=download('https://upload.wikimedia.org/wikipedia/commons/'+name)
+        except (ValueError,OSError,subprocess.SubprocessError): return None
+        if not 5000<len(data)<8500000 or not data.startswith(b'\xff\xd8\xff'): return None
+        return data,dict(source=source,title=title,artist=author,year=year,collection='Wikimedia Commons',license='CC0')
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        return [x for x in pool.map(fetch,items) if x]
+
 def collect_images(draft,meta,work,rev,attempt,existing=(),alternatives=()):
     gallery=list(existing)
     used={k for i in gallery for k in (i['sha256'],i['origin']['source'])}
-    slots=[b['queries'] for b in draft['blocks'] if b['type']=='image']
+    slots=[b.get('queries') or ['Yerevan','Armenia'] for b in draft['blocks'] if b['type']=='image']
     for queries in slots:
         require(isinstance(queries,list) and 1<=len(queries)<=3)
     if alternatives:
         slots=[alternatives[:3],alternatives[3:6] or slots[1]]
-    for queries in slots:
+    # Both slots use bounded downloads. De-duplicate again after the joins,
+    # including when the same record appeared in both catalogs concurrently.
+    backup=reserve(meta,gallery) if alternatives and not any('artist' in r['origin'] and r['origin']['collection']=='Wikimedia Commons' for r in gallery) else []
+    batches=[backup]
+    if len(backup)<2:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            batches+=list(pool.map(lambda q:web_photos(q,used,not culinary_topic(meta)),slots))
+    for batch in batches:
         if len(gallery)>=6: break
-        for raw,info in web_photos(queries,used,not culinary_topic(meta)):
+        for raw,info in batch:
             digest=sha(raw)
-            if any(r['sha256']==digest for r in gallery): continue
+            if any(r['sha256']==digest or r['origin']['source']==info['source'] for r in gallery): continue
             name=f'v{rev}-{digest}.'+('png' if raw.startswith(b'\x89PNG') else 'jpg')
             if not (work/name).exists(): atomic(work/name,raw)
             require(not (work/name).is_symlink() and sha((work/name).read_bytes())==digest)
@@ -300,13 +334,23 @@ def generate(meta,job,work,cycle=0,round_no=1):
             writer=cache['writer']
             draft=cache['draft']
             gallery=cache['gallery']
-            if cache.get('initial'):
+            fields=cache.get('fields') or cache.get('initial')
+            if fields:
                 stage('repair')
-                cause='language'
-                patch,repair=run(REPAIR,dict(common,draft=draft,fields=cache['initial'],editorFeedback=feedback))
-                fixed=changes(draft,patch,cache['initial'])
+                cause='language' if set(fields)<=set(('words','questions')) else 'review'
+                corrections=cache.get('corrections')
+                if not corrections and cache.get('fields'):
+                    # Upgrade an unfinished repair whose photo retry overwrote edit.json.
+                    reviews=sorted(work.glob('review-*.json'),key=lambda f:f.stat().st_mtime)
+                    if reviews and reviews[-1].stat().st_mtime>=max((f.stat().st_mtime for f in work.glob('copy-*.json')),default=0):
+                        corrections=read(reviews[-1]).get('remarks')
+                patch,repair=run(REPAIR,dict(common,draft=draft,fields=fields,
+                    editorFeedback=corrections or feedback,localValidation=cache.get('hint','')))
+                if patch.get('hold'): raise ValueError('patch_hold')
+                require(all(field in patch for field in fields))
+                fixed=changes(draft,patch,fields)
                 validate_draft(meeting_copy(fixed),meta)
-                cache.update(draft=fixed,initial=[],repair=repair)
+                cache.update(draft=fixed,fields=[],initial=[],corrections=[],hint='',repair=repair)
                 save()
                 draft=fixed
             if len(gallery)<2 or cache.get('more'):
@@ -316,7 +360,7 @@ def generate(meta,job,work,cycle=0,round_no=1):
                 cache.update(gallery=gallery,more=False)
                 save()
                 if len(gallery)<2:
-                    cache['queries']=[q for b in draft['blocks'] if b['type']=='image' for q in b['queries'][-1:]]+['Yerevan','Armenia']
+                    cache['queries']=[q for b in draft['blocks'] if b['type']=='image' for q in b.get('queries',[])[-1:]]+['Yerevan','Armenia']
                     save()
                     remarks=['Нужны дополнительные фотографии.']
                     raise ValueError('no_licensed_photo')
@@ -341,22 +385,10 @@ def generate(meta,job,work,cycle=0,round_no=1):
                 assemble(meta,rev,chosen,gallery,context)
                 cache.update(selected=selected,polish=polish)
                 save()
-            fields=cache.get('fields',[])
-            if fields:
-                stage('repair')
-                cause='language' if set(fields)<=set(('words','questions')) else 'review'
-                patch,repair=run(REPAIR,dict(common,draft=draft,fields=fields,editorFeedback=feedback))
-                if patch.get('hold'): raise ValueError('patch_hold')
-                require(all(field in patch for field in fields))
-                fixed=changes(draft,patch,fields)
-                validate_draft(meeting_copy(fixed),meta)
-                assemble(meta,rev,choose(fixed,cache['selected']),gallery,context)
-                cache.update(draft=fixed,fields=[],repair=repair)
-                save()
-                draft=fixed
             article=assemble(meta,rev,choose(draft,cache['selected']),gallery,context)
             validate_draft(article,meta)
             stage('checking')
+            cause='review'
             photos=[work/Path(b['file']).name for b in article['blocks'] if b['type']=='image']
             verdict,reviewer=run(EDITOR,dict(common,article=article),photos)
             require(reviewer not in (cache['polish'],writer,cache.get('repair')))
@@ -387,7 +419,7 @@ def generate(meta,job,work,cycle=0,round_no=1):
             if not bad or bad & {'facts','meeting','focusUsed','layout','copy','noFoodDrift'}:
                 fields+=['title','description','blocks','sources']
                 if 'facts' in bad: cause='sources'
-            cache['fields']=fields
+            cache.update(fields=fields,corrections=remarks)
             save()
         except (KeyError,TypeError,ValueError,IndexError,AttributeError) as exc:
             if not remarks:
@@ -395,6 +427,9 @@ def generate(meta,job,work,cycle=0,round_no=1):
                 remarks=feedback if (cache.get('initial') or cache.get('fields')) and feedback else ['Сверь структуру, пять слов B1–B2, семь переводов и соответствие теме.']
                 if reason.startswith('Сейчас '): remarks=[reason]
                 if reason=='beginner_word': remarks=['Убери базовые слова A1–A2. Подбери пять слов B1–B2 по теме.']
+                if cache.get('fields') or cache.get('initial'):
+                    cache['hint']=reason if reason in ('beginner_word','duplicate_word','word','hy','ru','repeat','lesson_size','food') or reason.startswith('Сейчас ') else 'Сохрани структуру и верни все запрошенные ключи.'
+                    save()
                 if reason=='food': remarks=['Убери гастрономические ассоциации, включая запросы к изображениям.']
         state=dict(engine=ENGINE,next=attempt+1,context=context,remarks=remarks,cause=cause)
         atomic(work/'edit.json',state)
@@ -416,7 +451,7 @@ def release_staging(d):
     atomic(work/'collected.json',dict(revision=a['revision']))
     (work/'ready.json').unlink()
 
-ENGINE='resume-v1'
+ENGINE='resume-v2'
 MAX_PASSES=3
 
 def schedule(d,work,revision):

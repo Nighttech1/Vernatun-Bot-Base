@@ -172,7 +172,7 @@ def verify_catalogs():
         result=command('sudo','-n','-u','vernatun-announce','-g','vernatun-articles','python3','-B','-',cwd=EDITORIAL,timeout=110,input='''
 import produce
 if hasattr(produce,'web_photos'):
-    items=produce.web_photos(['Yerevan','Armenia'],set(),True)
+    items=produce.reserve(dict(title='Дружба'),[])[:2] if hasattr(produce,'reserve') else produce.web_photos(['Yerevan','Armenia'],set(),True)
     print(len(items))
 ''').strip()
         report('EDITORIAL catalog sample',result if result in ('0','1','2') else 'unavailable')
@@ -249,7 +249,9 @@ if desk.upcoming(m):
                 if st and st.get('stage') in ('writing','photos','polishing','checking','repair','retry','paused','ready','agenda'):
                     report('EDITORIAL live stage',st['stage'])
                 p=status_file(job/'progress.json')
-                report('EDITORIAL recovered material',bool(status_file(job/'resume.json').get('draft')))
+                cache=status_file(job/'resume.json')
+                report('EDITORIAL recovered material',bool(cache.get('draft')),'gallery',len(cache.get('gallery',[])),'selected',bool(cache.get('selected')),'pending fields',len(cache.get('fields',[])))
+                report('EDITORIAL reviewed vocabulary',status_file(job/'state.json').get('stage')=='ready' and article.get('languageChecked') is True if (entry/'article.json').is_file() else False)
                 if p and st.get('stage') in ['retry','paused']: report('EDITORIAL retry seconds',max(0,int(p.get('retry',0)-now)))
             except Exception: report('EDITORIAL timings unavailable')
             checks=sorted(job.glob('review-*.json'),key=lambda p:p.stat().st_mtime)
@@ -262,6 +264,7 @@ if desk.upcoming(m):
                     comments=str(v.get('remarks',[])).casefold()
                     report('EDITORIAL reasons',*[tag for tag,rex in reasons.items() if re.search(rex,comments)])
                 report('EDITORIAL generated images',sum('ИИ' in json.loads(f.read_bytes()).get('rights','') for f in job.glob('photo-*.json') if not f.is_symlink()))
+                report('EDITORIAL word levels',sum(x in ('B1','B2') for x in (last.get('wordLevels') or [])[:5]))
                 report('EDITORIAL checks',*[k for k in ['focusUsed','noFoodDrift','meeting','images','questions','copy','armenian','facts','layout','translations','captions','vocabulary'] if last.get(k) is True])
             progress=job/'progress.json'
             if progress.is_file() and not progress.is_symlink() and (not (job/'state.json').exists() or progress.stat().st_mtime >= (job/'state.json').stat().st_mtime-1):

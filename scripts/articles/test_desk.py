@@ -95,7 +95,7 @@ class MagazineTests(unittest.TestCase):
         self.flags['wordLevels']=['B2','B2','B1','B2','B1']
         self.steps=[]
         self.focus='Новое пояснение'
-        for mock in [patch.object(produce,'run',self.ai),patch.object(produce,'live_focus',lambda _:self.focus),patch.object(produce,'web_photos',self.images)]:
+        for mock in [patch.object(produce,'reserve',return_value=[]),patch.object(produce,'run',self.ai),patch.object(produce,'live_focus',lambda _:self.focus),patch.object(produce,'web_photos',self.images)]:
             mock.start();self.addCleanup(mock.stop)
     def images(self,q,used,no_food):
         self.assertTrue(no_food)
@@ -261,3 +261,35 @@ class MagazineTests(unittest.TestCase):
             with self.assertRaisesRegex(produce.StageError,'agenda_changed'):
                 produce.generate(self.meta,requested(self.d),self.work)
         self.assertFalse((self.work/'ready.json').exists())
+    def test_combined_photo_language_rejection(self):
+        def run(task,data,images=()):
+            if task==produce.EDITOR and produce.REPAIR not in self.steps:
+                self.steps.append(task)
+                return dict(self.flags,vocabulary=False,images=False,remarks=['Исправь третье слово и замени фото']),'review-1'
+            if task==produce.REPAIR:
+                self.steps.append(task)
+                self.assertEqual(data['fields'],['words'])
+                self.assertIn('третье слово',data['editorFeedback'][0])
+                return dict(words=self.words),'repair-1'
+            if task==produce.POLISH and self.steps.count(task)==1:
+                self.steps.append(task)
+                return dict(hold=True,queries=['friends','Yerevan']),'selection'
+            return self.ai(task,data,images)
+        with patch.object(produce,'run',run):
+            with self.assertRaisesRegex(produce.StageError,'photos'): produce.generate(self.meta,requested(self.d),self.work)
+            self.assertEqual(self.steps.count(produce.REPAIR),1)
+            produce.generate(self.meta,requested(self.d),self.work)
+        self.assertEqual(self.steps.count(produce.REPAIR),1)
+        self.assertEqual(self.steps.count(produce.WRITER),1)
+        self.assertTrue(read(self.work/'ready.json')['reviewedByEditor'])
+
+class ReserveTests(unittest.TestCase):
+    def test_topic_and_license(self):
+        with patch.object(produce,'download',return_value=b'\xff\xd8\xff'+b'0'*6000) as fetch:
+            self.assertEqual(produce.reserve(dict(title='Технологии'),[]),[])
+            fetch.assert_not_called()
+            photos=produce.reserve(dict(title='Пока мы вместе'),[])
+            self.assertEqual(len(photos),4)
+            self.assertTrue(all(i['license']=='CC0' for _,i in photos))
+            self.assertEqual(len(produce.reserve(dict(title='Город'),[])),2)
+            self.assertTrue(all(c.args[0].startswith('https://upload.wikimedia.org/') for c in fetch.call_args_list))
