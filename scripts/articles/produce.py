@@ -176,7 +176,11 @@ def produce():
     if busy.get('busy') or not busy.get('ready'): return
     tasks=[]
     for d in dirs():
-        meta=read(d/'meta.json')
+        try: meta=read(d/'meta.json')
+        except PermissionError:
+            # The next import tick will establish the group on a newly created job.
+            print('WAITING_FOR_IMPORT',d.name)
+            continue
         if not upcoming(meta): continue
         if not meta or meta['id']!=d.name or meta['tag'] not in TAGS: continue
         release_staging(d)

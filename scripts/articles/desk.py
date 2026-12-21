@@ -1,5 +1,5 @@
 """Shared article contract. Only the bot service owns article/decision storage."""
-import csv, hashlib, io, json, os, re, subprocess, tempfile, time
+import stat, csv, hashlib, io, json, os, re, subprocess, tempfile, time
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -19,6 +19,8 @@ def atomic(path, data):
     if not isinstance(data,bytes): data=json.dumps(data,ensure_ascii=False,indent=2).encode()
     with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
         f.write(data)
+        if ROOT in path.parents and os.fstat(f.fileno()).st_gid!=ROOT.stat().st_gid:
+            os.fchown(f.fileno(),-1,ROOT.stat().st_gid)
         os.fchmod(f.fileno(),0o640)
     os.replace(f.name,path)
 def read(path):
@@ -122,6 +124,10 @@ def import_ready(d,jobs=JOBS):
     a=read(src/'ready.json')
     images=validate(a,read(d/'meta.json'),rev)
     (d/'media').mkdir(mode=0o750,exist_ok=True)
+    if ROOT in d.parents:
+        require(not (d/'media').is_symlink())
+        if (d/'media').stat().st_gid!=ROOT.stat().st_gid:
+            os.chown(d/'media',-1,ROOT.stat().st_gid,follow_symlinks=False)
     for b in images:
         f=src/Path(b['file']).name
         require(not f.is_symlink() and f.is_file() and 5000<f.stat().st_size<9900000)
@@ -132,10 +138,31 @@ def import_ready(d,jobs=JOBS):
     if rev>1: atomic(d/f'article-{rev-1}.json',(d/'article.json').read_bytes())
     atomic(d/'article.json',a)
     print('REVIEW_READY',d.name,rev)
+def ensure_group(d,root=ROOT):
+    # Only the owner-side importer has the supplementary group. Preserve setgid on
+    # new directories and recover meeting metadata written before that fix.
+    if not MEETING_ID.fullmatch(d.name) or d.parent!=root: return
+    group=root.stat().st_gid
+    for path,directory in [(d,True),(d/'meta.json',False)]:
+        if not path.exists(): return
+        flags=os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK
+        if directory: flags|=os.O_DIRECTORY
+        fd=os.open(path,flags)
+        try:
+            st=os.fstat(fd)
+            require(st.st_uid==os.geteuid() and (directory or (stat.S_ISREG(st.st_mode) and st.st_nlink==1)))
+            if st.st_gid!=group: os.fchown(fd,-1,group)
+            # The unit restricts explicit setgid. New children normally inherit it.
+            mode=0o750 if directory else 0o640
+            if st.st_mode&0o777!=mode: os.fchmod(fd,mode)
+        finally: os.close(fd)
+
 def collect():
     for d in dirs():
         try:
-            if upcoming(read(d/'meta.json')): import_ready(d)
+            if upcoming(read(d/'meta.json')):
+                ensure_group(d)
+                import_ready(d)
             a=read(d/'article.json')
             if not a: continue
             rev=a['revision']

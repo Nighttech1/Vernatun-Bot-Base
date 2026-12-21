@@ -26,7 +26,8 @@ async function read(file:string): Promise<RecordFile | undefined> {
 
 // A hard link publishes the complete record exactly once, even on concurrent callbacks.
 async function once(file:string, record:RecordFile): Promise<boolean> {
-  const tmp = file+"."+randomUUID()+".tmp";
+  // Inherit the spool's group even when a legacy meeting directory lost setgid.
+  const tmp = path.join(file.startsWith(spool+"/") ? spool : path.dirname(file), "."+randomUUID()+".tmp");
   try {
     await writeFile(tmp,JSON.stringify(record)+"\n",{mode:0o640,flag:"wx"});
     await chmod(tmp,0o640);
@@ -67,7 +68,8 @@ export async function seedMeeting(root:string,m:Meeting,url:string,lookup=fetchC
   if (m.start<=Date.now()) return false;
   await mkdir(dir,{recursive:true,mode:0o750});
   if (!(await lstat(dir)).isDirectory()) throw Error("Invalid meeting directory");
-  await chmod(dir,0o2750);
+  // Keep the parent's inherited setgid. chmod by a non-member can silently strip it.
+  // The importer runs with the editorial group and checks permissions before handoff.
   await once(path.join(dir,"meta.json"),{...m,kind:"meeting",tag:"Жизнь диаспоры",focus:note,status:"planned"});
   return pinned(root,m);
 }

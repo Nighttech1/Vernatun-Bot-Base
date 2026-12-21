@@ -147,15 +147,27 @@ def inspect_editorial():
     root=Path('/var/lib/vernatun-articles')
     require(root.is_dir() and root.resolve()==root and root.stat().st_mode&stat.S_ISGID,'article spool')
     report('EDITORIAL timers ready')
+    for service in ['vernatun-article-import','vernatun-article-author']:
+        state=command('systemctl','show',service,'-p','Result','-p','ActiveState','--value').splitlines()
+        report('EDITORIAL service',service,*[v for v in state if re.fullmatch('[a-z-]{1,24}',v)])
     for entry in sorted(root.glob('V-??????-ART-??????'),reverse=True)[:2]:
         if entry.is_symlink() or not entry.is_dir(): continue
         meta=entry/'meta.json'
         if not meta.is_file() or meta.is_symlink(): continue
+        report('EDITORIAL access',[(oct(f.stat().st_mode&0o7777),f.stat().st_gid==root.stat().st_gid,f.stat().st_uid==root.stat().st_uid) for f in (entry,meta)])
         report('EDITORIAL job', 'readable' if subprocess.run(['sudo','-n','-u','vernatun-announce','-g','vernatun-articles','test','-r',str(meta)]).returncode==0 else 'check permissions',
             'brief present' if json.loads(meta.read_bytes()).get('focus') else 'title only',
-            'draft ready' if (entry/'article.json').exists() else 'pending')
+            'draft ready' if (entry/'article.json').exists() else 'pending', 'preview sent' if (entry/'preview-1.json').exists() else 'no preview')
+        if (entry/'article.json').is_file() and not (entry/'article.json').is_symlink():
+            article=json.loads((entry/'article.json').read_bytes())
+            blocks=article.get('blocks',[])
+            report('EDITORIAL review',article.get('reviewedByEditor') is True,'questions',sum(1 for b in blocks[-7:] if b.get('text','').endswith('?')))
         job=Path('/var/lib/vernatun-article-jobs')/(entry.name+'-1')
         if job.is_dir() and not job.is_symlink():
+            progress=job/'progress.json'
+            if progress.is_file() and not progress.is_symlink():
+                reason=json.loads(progress.read_bytes()).get('reason','')
+                if re.fullmatch('[a-zA-Z_0-9]{1,40}',reason): report('EDITORIAL hold',reason)
             report('EDITORIAL progress',[(name,len(list(job.glob(name+'*.json')))) for name in ['copy-','photo-','review-','ready','progress']])
 
 def verify_discussions():

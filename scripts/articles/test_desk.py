@@ -77,6 +77,9 @@ class MeetingArticleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp,patch.object(produce,'run',ai),patch.object(produce,'image',lambda b,s:(b'\xff\xd8\xff'+bytes([len(s)])*10000,'CC0')):
             root=Path(tmp)
             d=root/meta['id'];d.mkdir();atomic(d/'meta.json',meta)
+            desk.ensure_group(d,root)
+            self.assertEqual(d.stat().st_mode&0o777,0o750)
+            self.assertEqual((d/'meta.json').stat().st_mode&0o777,0o640)
             work=root/(d.name+'-1');work.mkdir()
             produce.generate(meta,requested(d),work)
             import_ready(d,root)
