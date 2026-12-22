@@ -136,16 +136,19 @@ try{
   assert.equal(sent[0].chat_id,owner);
   assert.ok(!sent[0].protect_content, "The owner can forward an automatic preview");
   const rich=JSON.parse(sent[0].rich_message);
-  assert.match(rich.html,/чтение до 1 мин/);
+  const opening="<h1>Поздравления &lt;на армянском&gt;</h1>\n<p><i>Декабрь</i></p>\n<p>Начало</p>";
+  assert.ok(rich.html.startsWith("<p><b>Статья подготовлена на согласование · версия 1 · чтение до 1 мин</b></p>\n"+opening));
   assert.match(rich.html,/Начало[\s\S]*<img src="tg:\/\/photo\?id=pic1"[\s\S]*Финал/);
   assert.ok(rich.html.includes("&lt;на армянском&gt;"));
   assert.match(rich.html,/Источники[\s\S]*vernatunspeakclub\.com[\s\S]*5 слов к встрече[\s\S]*7 вопросов[\s\S]*7. Ո՞վ է 7։<\/p>\s*<p>Вопрос 7\?<\/p>$/);
   assert.ok(rich.html.includes("<figcaption>Встреча друзей</figcaption>"));
   assert.doesNotMatch(rich.html,/Двое смеются|Wikimedia Commons|commons\.wikimedia\.org|Иллюстрация/);
   const mixed=structuredClone(article) as ArticleDraft;
+  mixed.tag="Жизнь диаспоры";
+  assert.equal(articleWords(mixed),articleWords(article as ArticleDraft));
   mixed.sources.push({title:"Фото",url:"https://commons.wikimedia.org/wiki/File:Example.jpg"},
                      {title:"Кадр",url:"https://example.org/frame.PNG?dl=1"});
-  assert.equal((await renderArticle({...probe,article:mixed})).html,rich.html.slice(rich.html.indexOf("<p><b>ВЕРНАТУН")));
+  assert.equal((await renderArticle({...probe,article:mixed})).html,rich.html.slice(rich.html.indexOf("<h1>")));
   mixed.sources.shift();
   assert.doesNotMatch((await renderArticle({...probe,article:mixed})).html,/Источники|href=/);
   const named=structuredClone(article) as ArticleDraft;
@@ -207,6 +210,7 @@ try{
   assert.equal(sent.length,4);
   assert.equal(sent[3].chat_id,owner);
   assert.ok(!sent[3].protect_content, "The owner can forward a reopened preview");
+  assert.ok(JSON.parse(sent[3].rich_message).html.includes("</b></p>\n"+opening));
   assert.deepEqual(buttons(3),buttons(2));
   // Ready article: menu previews, now rejects, stale approvals cannot publish.
   await menu();assert.ok(JSON.stringify(replies.at(-1).extra).includes("art:view:"));
@@ -230,6 +234,7 @@ try{
   assert.equal(starts,0);
   await write("site-4.json",{id,revision:4,hash:decision.hash,url});await desk.poll();
   assert.doesNotMatch(JSON.parse(sent[5].rich_message).html,/commons\.wikimedia\.org|Иллюстрация/);
+  assert.ok(JSON.parse(sent[5].rich_message).html.startsWith("<h1>Новая статья для встречи</h1>"));
   assert.equal(sent[5].chat_id,"@mosarmclub");assert.equal(sent[5].reply_markup,undefined);
   assert.equal((await read("telegram-4.json")).url,"https://t.me/mosarmclub/6");
   await init().poll();assert.equal(sent.length,6);

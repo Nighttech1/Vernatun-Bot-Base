@@ -28,8 +28,9 @@ class MeetingArticleTests(unittest.TestCase):
         a=dict(title='Пока мы вместе',tag='Жизнь диаспоры',description='Вступление',sources=[dict(title='example.org')],
                blocks=[dict(type='p',text='Вступление'),dict(type='image',alt='Наш дом',rights='Вернатун'),
                        dict(type='h2',text=desk.HEADING),dict(type='p',text='7. Кто здесь свой?')])
-        self.assertEqual(desk.word_count(a),21)
-        a['blocks'].insert(1,dict(type='p',text='տուն '*699))
+        self.assertEqual(desk.word_count(a),18)
+        self.assertEqual(desk.word_count(dict(a,tag='Технологии')),18)
+        a['blocks'].insert(1,dict(type='p',text='տուն '*702))
         self.assertEqual(desk.word_count(a),desk.MAX_WORDS)
         with tempfile.TemporaryDirectory() as tmp:
             d=Path(tmp)/'V-209912-ART-222000'

@@ -258,12 +258,12 @@ for(const id of ids.slice(0,2)){
   const links=(bibliography.match(/<a href=/g)||[]).length;
   const captions=(html.match(/<figcaption>/g)||[]).length;
   const stock=photos.some(b=>/Young_people_in_conversation|Friends_circle|Friends_talk_on_a_blanket|OLD_FRIENDS_EMBRACE_AT_LINN_CREEK/i.test(b.origin?.source??''));
-  console.log([v.article.revision,photos.length,captions,links,Number(original),Number(stock)].join(' '));
+  console.log([v.article.revision,photos.length,captions,links,Number(original),Number(stock),Number(html.startsWith('<h1>'))].join(' '));
   break;
 }
 """)
-        if re.fullmatch(r'[0-9]{1,9}( [0-9]{1,3}){5}',result):
-            report('EDITORIAL render revision photos captions links photoLinks stock',result)
+        if re.fullmatch(r'[0-9]{1,9}( [0-9]{1,3}){5} [01]',result):
+            report('EDITORIAL render revision photos captions links photoLinks stock titleFirst',result)
         else: report('EDITORIAL no review available')
     except Exception: report('EDITORIAL read-only render unavailable')
 
@@ -288,7 +288,7 @@ def inspect_editorial():
         if (entry/'article.json').is_file() and not (entry/'article.json').is_symlink():
             article=json.loads((entry/'article.json').read_bytes())
             blocks=article.get('blocks',[])
-            parts=['Вернатун',article['tag'],article['title'],'Источники']
+            parts=[article['title'],'Источники']
             if not blocks or blocks[0].get('text')!=article['description']: parts.append(article['description'])
             parts.extend(s['title'] for s in article['sources'])
             for b in blocks:
