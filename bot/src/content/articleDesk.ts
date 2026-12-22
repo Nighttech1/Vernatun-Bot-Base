@@ -481,15 +481,19 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       const v=await loadVersion(root,m.id);
       if (!isReview(v)) return;
       const d=await read(named(v,"decision"));
-      // One owner-requested benchmark, scoped to the delivered information article.
-      // A subsequent vote, revision, restart or different meeting cannot replay it.
-      if(!d && m.id==="V-202612-ART-222000" && normalize(m.title)==="пока мы вместе" &&
-          v.article.revision===13 && ownerDraft(v) && readyForReview(v) && (await read(named(v,"preview")))?.hash===v.hash &&
-          !await read(named(v,"telegram")) && !await read(named(v,"site")) && !await read(named(v,"telegram-sending"))) {
-        if(await once(named(v,"decision"),{...stamp(v),at:Date.now(),action:"changes",scope:"fresh",genre:"info"})){
-          await progress(m);
+      // Retry the owner's interrupted benchmark once, in an isolated generation.
+      if(m.id==="V-202612-ART-222000" && normalize(m.title)==="пока мы вместе" &&
+          v.article.revision===13 && ownerDraft(v) && d?.action==="changes" && d.scope==="fresh" &&
+          d.genre==="info" && d.hash===v.hash && (await read(named(v,"preview")))?.hash===v.hash &&
+          await generation(v.dir,13,d)===1 && !await read(path.join(v.dir,"article-retry-14-0-fresh-1.json"))) {
+        const state=await read(path.join(v.dir,"article-status.json"));
+        if(state?.revision===14 && state.generation===1 && state.cycle===0 && state.stage==="paused" &&
+           !await read(named(v,"telegram")) && !await read(named(v,"site")) && !await read(named(v,"telegram-sending"))) {
+          if(await once(path.join(v.dir,"article-fresh-13-2.json"),{...stamp(v),at:Date.now(),action:"changes",scope:"fresh",genre:"info"})){
+            await progress(m);
+          }
+          return;
         }
-        return;
       }
       if (!d) await preview(v);
       else if (d.action==="approve") {

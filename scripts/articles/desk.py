@@ -307,13 +307,32 @@ WORD=re.compile(r"([Ա-Ֆա-և]+(?:[-֊][Ա-Ֆա-և]+)*) \[([а-яёА-ЯЁ́ʼ�
 # Guard against known beginner examples in the five glosses only. The editor
 # assesses the sense and conversational difficulty of each remaining lemma.
 BEGINNER_WORDS=frozenset("տուն ընկեր սեր ժպիտ հանդիպում հուշ մարդ օր մայր հայր ընտանիք դպրոց ջուր գիրք անուն բարև լավ վատ մեծ փոքր գալ գնալ լինել ունենալ տեսնել սիրել".split())
+def clean_word(item):
+    require(isinstance(item,dict) and all(isinstance(item.get(k),str) for k in ('hy','pron','ru')),'word')
+    pron=unicodedata.normalize('NFC',item['pron']).strip()
+    if pron.startswith('[') and pron.endswith(']'): pron=pron[1:-1].strip()
+    pron=re.sub('[‐‑–—]','-',pron).replace('’',"'").replace('ʹ',"'")
+    return dict(hy=item['hy'].strip(),pron=pron,ru=item['ru'].strip())
+
+def word_line(item):
+    word=clean_word(item)
+    return f"{word['hy']} [{word['pron']}] — {word['ru']}"
+
+def word_key(text):
+    m=WORD.fullmatch(text)
+    require(m and re.search('[а-яё]',m[2],re.I) and not re.search('[Ա-և]|[?՞]',m[3]),'word')
+    lemma=unicodedata.normalize('NFKC',m[1]).casefold()
+    require(lemma not in BEGINNER_WORDS,'beginner_word')
+    return lemma
+
 def lesson(words,questions):
     require(isinstance(words,list) and len(words)==5 and isinstance(questions,list) and len(questions)==7,'lesson_size')
     tail=[dict(type='h2',text=VOCAB)]
     for item in words:
-        tail.append(dict(type='p',text=f"{item['hy'].strip()} [{item['pron'].strip()}] — {item['ru'].strip()}"))
+        tail.append(dict(type='p',text=word_line(item)))
     tail.append(dict(type='h2',text=HEADING))
     for i,pair in enumerate(questions,1):
+        require(isinstance(pair,dict) and all(isinstance(pair.get(k),str) for k in ('hy','ru')),'question_order')
         tail.extend([dict(type='p',text=f"{i}. {pair['hy'].strip()}"),dict(type='p',text=pair['ru'].strip())])
     check_lesson(tail)
     return tail
@@ -323,11 +342,8 @@ def check_lesson(blocks):
     require(not any(b.get('text') in (VOCAB,HEADING) for b in blocks[:-21]))
     words=set()
     for b in blocks[-20:-15]:
-        m=WORD.fullmatch(b['text'])
-        require(b['type']=='p' and m and re.search('[а-яё]',m[2],re.I) and not re.search('[Ա-և]|[?՞]',m[3]),'word')
-        lemma=unicodedata.normalize('NFKC',m[1]).casefold()
-        require(lemma not in BEGINNER_WORDS,'beginner_word')
-        words.add(lemma)
+        require(b['type']=='p','word')
+        words.add(word_key(b['text']))
     require(len(words)==5,'duplicate_word')
     seen=set()
     for i in range(7):

@@ -347,12 +347,16 @@ try{
     await put("article.json",{...article,id:key,revision:13,genre:"info",ownerChoice:true,editorAccepted:false,notesHash:"a".repeat(64)});
     const previous=await loadVersion(root,key);
     await put("preview-13.json",{hash:previous.hash});
+    await put("decision-13.json",{id:key,revision:13,hash:previous.hash,at:Date.now(),action:"changes",scope:"fresh",genre:"info"});
     await desk.poll();
-    const first=JSON.parse(await fs.readFile(path.join(folder,"decision-13.json"),"utf8"));
+    await assert.rejects(fs.access(path.join(folder,"article-fresh-13-2.json")));
+    await put("article-status.json",{revision:14,generation:1,cycle:0,stage:"paused"});
+    await desk.poll();
+    const first=JSON.parse(await fs.readFile(path.join(folder,"article-fresh-13-2.json"),"utf8"));
     assert.equal(first.action,"changes");assert.equal(first.genre,"info");assert.equal(first.scope,"fresh");
     assert.equal(first.hash,previous.hash);
     await init().poll();
-    await assert.rejects(fs.access(path.join(folder,"article-fresh-13-2.json")));
+    await assert.rejects(fs.access(path.join(folder,"article-fresh-13-3.json")));
     await assert.rejects(fs.access(path.join(folder,"telegram-13.json")));
   } finally { Date.now=dateNow; }
   console.log("OK dry run · five genres before manual and scheduled starts, full restart vs image-only, owner-only native interleaved photo, voice, text, stale callbacks, decision + site hash, one channel receipt after restart, changed media blocked. Offline only.");
