@@ -171,8 +171,15 @@ def requested(d):
         if any((d/f'{key}-{rev}.json').exists() for key in ('site','telegram','telegram-sending')): return None
         n=fresh_number(d,rev,vote,vote['hash'])
         if n: return rev+1,a,'',n
+        if a.get('ownerChoice') and vote.get('scope')=='editor':
+            notes=d/f'notes-{rev}.json'
+            require(not notes.is_symlink() and notes.stat().st_size<=40000 and sha(notes.read_bytes())==a['notesHash'])
+            return rev+1,a,'',0,'editor',read(notes)
+        if a.get('ownerChoice') and vote.get('scope')=='owner' and vote.get('comment','').strip():
+            return rev+1,a,vote['comment'][:4000],0,'owner'
         if vote.get('comment','').strip():
             return rev+1,a,(IMAGE_ONLY if vote.get('scope')=='images' else '')+vote['comment'][:4000]
+    if a.get('ownerChoice'): return None
     if (not vote and MEETING_ID.fullmatch(d.name) and a.get('status')=='review'
         and not any((d/f'{key}-{rev}.json').exists() for key in ('site','telegram','telegram-sending'))):
         # Honor a pending image-only correction even if the preceding service
@@ -428,17 +435,21 @@ def discussion(blocks):
         require(key and key not in seen)
         seen.add(key)
 
-def validate(a,meta,rev):
+def validate(a,meta,rev,*,choice=False):
     require(a['id']==meta['id'] and a['revision']==rev and a['tag']==meta['tag'])
-    require(a['status']=='review' and a['reviewedByEditor'] is True)
+    require(a['status']=='review' and (choice or a['reviewedByEditor'] is True))
+    if choice:
+        require(MEETING_ID.fullmatch(meta['id']) and a.get('format')==FORMAT and a.get('ownerChoice') is True
+                and a.get('editorAccepted') is False and re.fullmatch('[0-9a-f]{64}',a.get('notesHash','')))
+    else: require('ownerChoice' not in a and a.get('editorAccepted') is not False)
     require(re.fullmatch('[a-z0-9]+(?:-[a-z0-9]+)*',a['slug']) and len(a['slug'])<130)
     require(8<=len(a['title'])<=180 and 25<=len(a['description'])<=420)
     if MEETING_ID.fullmatch(meta['id']):
         require(meta['kind']=='meeting' and sources(a['sources'],preserve=a.get('imageOnly') is True)==a['sources'])
-        require(a.get('topicChecked') is True and re.fullmatch('[0-9a-f]{64}',a.get('briefVersion','')),'topic_review')
+        require((choice or a.get('topicChecked') is True) and re.fullmatch('[0-9a-f]{64}',a.get('briefVersion','')),'topic_review')
         if a.get('format')==FORMAT:
             check_lesson(a['blocks'])
-            require(a.get('languageChecked') is True)
+            require(choice or a.get('languageChecked') is True)
         else: discussion(a['blocks'])
         require(word_count(a)<=MAX_WORDS,'reading_time')
     else: require([s['url'] for s in a['sources']]==[s['url'] for s in meta['sources']])
@@ -456,7 +467,7 @@ def validate(a,meta,rev):
                 require(a.get('imageOnly') is True or all(s['url'].split('#')[0]!=b['origin'].get('source','').split('#')[0] for s in a['sources']),'image_source')
             photos.append(b)
         else: require(b['type'] in ('p','h2') and 2<=len(b['text'].strip())<=1000)
-    require(1<=len(photos)<=4 and len({b['file'] for b in photos})==len(photos))
+    require((0 if choice else 1)<=len(photos)<=4 and len({b['file'] for b in photos})==len(photos))
     require(1100<=sum(len(b.get('text','')) for b in blocks)<=14500)
     return photos
 PHOTO_POLICY='illustrations-v6'
@@ -469,13 +480,29 @@ def import_ready(d,jobs=JOBS):
     if not job: return
     rev=job[0]
     src=job_dir(jobs,d,rev,generation(job))
-    if not src.is_dir() or src.is_symlink() or not (src/'ready.json').is_file(): return
-    if overdue(d,job): return
+    if not src.is_dir() or src.is_symlink(): return
+    meta=read(d/'meta.json')
     a=read(src/'ready.json')
-    if MEETING_ID.fullmatch(d.name):
-        if not checked_gallery(a): return  # previous engine, await a fresh review
+    choice=not a
+    if choice:
+        if not MEETING_ID.fullmatch(d.name): return
+        cycle,start=window(d,rev,generation(job))
+        state=read(src/'state.json')
+        # Reserve one 35 s import tick and one 20 s Telegram poll.
+        stopped=state.get('cycle')==cycle and state.get('stage') in ('paused','choice')
+        if not stopped and (not start or time.time()<start+WINDOW-60): return
+        offer=read(src/'offer.json')
+        if not offer and stopped:
+            from produce import recover_offer
+            offer=recover_offer(meta,job,src)
+        if not offer or offer.get('invalid') or offer.get('cycle',0)!=cycle: return
+        a=offer['article']
+        notes=json.dumps(offer['notes'],ensure_ascii=False).encode()
+        require(sha(notes)==a['notesHash'] and len(notes)<=40000)
+    elif MEETING_ID.fullmatch(d.name):
+        if not checked_gallery(a): return
         require(a.get('format')==FORMAT)
-    images=validate(a,read(d/'meta.json'),rev)
+    images=validate(a,meta,rev,choice=choice)
     if MEETING_ID.fullmatch(d.name):
         if a.get('imageOnly'): require(job[1].get('format')==FORMAT,'missing_original')
         if job[1].get('format')==FORMAT and (image_only(job[2]) or a.get('imageOnly')):
@@ -501,7 +528,10 @@ def import_ready(d,jobs=JOBS):
     marker=d/'.article-importing'
     atomic(marker,dict(at=int(time.time()*1000)))
     try:
-        if requested(d)!=job or overdue(d,job): return
+        if requested(d)!=job: return
+        if choice:
+            if window(d,rev,generation(job))[0]!=cycle or (src/'ready.json').exists(): return
+            atomic(d/f'notes-{rev}.json',notes)
         if rev>1: atomic(d/f'article-{rev-1}.json',(d/'article.json').read_bytes())
         atomic(d/'article.json',a)
     finally:

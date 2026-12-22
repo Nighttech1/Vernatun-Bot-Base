@@ -550,16 +550,101 @@ class MagazineTests(unittest.TestCase):
         self.assertEqual(self.steps.count(produce.WRITER),1)
         self.assertEqual(self.steps.count(produce.POLISH),1)
 
-    def test_late_import_needs_continue(self):
+    def test_late_import_still_offers_completed_copy(self):
         now=time.time()
         atomic(self.d/'article-request.json',dict(self.request,at=now*1000))
         produce.generate(self.meta,requested(self.d),self.work)
         with patch.object(desk.time,'time',return_value=now+600):
             import_ready(self.d,self.root)
-            self.assertFalse((self.d/'article.json').exists())
-            atomic(self.d/'article-retry-1-0.json',dict(id=self.d.name,revision=1,cycle=0,at=(now+601)*1000))
-            import_ready(self.d,self.root)
         self.assertEqual(read(self.d/'article.json')['revision'],1)
+
+    def stalled(self,legacy=False):
+        def reject(task,data,images=()):
+            if task==produce.EDITOR: return dict(self.flags,facts=False,remarks=['Проверить дату в третьем абзаце']),'review'
+            if task==produce.REPAIR: raise produce.WindowClosed()
+            return self.ai(task,data,images)
+        with patch.object(produce,'run',reject),self.assertRaises(produce.WindowClosed):
+            produce.generate(self.meta,requested(self.d),self.work)
+        import_ready(self.d,self.root)
+        self.assertFalse((self.d/'article.json').exists())
+        if legacy:
+            (self.work/'offer.json').unlink()
+            produce.signal_stage(self.work,'paused','review')
+        with patch.object(desk.time,'time',return_value=time.time()+560):
+            import_ready(self.d,self.root)
+        article=read(self.d/'article.json')
+        self.assertTrue(article['ownerChoice'] and article['reviewedByEditor'])
+        self.assertFalse(article['editorAccepted'])
+        self.assertIsNone(requested(self.d))
+        self.assertNotIn('Проверить дату',str(article))
+        self.assertIn('Проверить дату',str(read(self.d/'notes-1.json')))
+        self.assertEqual(article['notesHash'],desk.sha((self.d/'notes-1.json').read_bytes()))
+        return article
+
+    def test_legacy_paused_offer_continue(self):
+        a=self.stalled(legacy=True)
+        atomic(self.d/'decision-1.json',dict(id=a['id'],revision=1,scope='editor',action='changes',hash=desk.sha((self.d/'article.json').read_bytes())))
+        job=requested(self.d)
+        self.assertEqual(job[2],'')
+        self.assertEqual(job[5]['issues'],['facts'])
+        work=self.root/(self.d.name+'-2');work.mkdir()
+        def fix(task,data,images=()):
+            if task==produce.TARGETED:
+                self.assertFalse(data['ownerFeedback'])
+                self.assertIn('Проверить дату',str(data['editorFeedback']))
+                return dict(title='Новый заголовок'),'writer'
+            return self.ai(task,data,images)
+        with patch.object(produce,'ROOT',self.root),patch.object(produce,'run',fix):
+            produce.generate(self.meta,job,work)
+        import_ready(self.d,self.root)
+        updated=read(self.d/'article.json')
+        self.assertEqual(updated['title'],'Новый заголовок')
+        self.assertEqual(updated['slug'],a['slug'])
+        self.assertEqual(desk.media_keys(a),desk.media_keys(updated))
+        self.assertNotIn('ownerChoice',updated)
+
+    def test_owner_remarks_only(self):
+        a=self.stalled()
+        atomic(self.d/'decision-1.json',dict(id=a['id'],revision=1,scope='owner',action='changes',comment='Смени заголовок',hash=desk.sha((self.d/'article.json').read_bytes())))
+        job=requested(self.d)
+        self.assertNotIn('Проверить дату',str(job))
+        work=self.root/(self.d.name+'-2');work.mkdir()
+        def fix(task,data,images=()):
+            self.assertNotIn('Проверить дату',str(data))
+            self.assertEqual(data['ownerFeedback'],'Смени заголовок')
+            if task==produce.TARGETED: return dict(title='Новый заголовок'),'writer'
+            self.assertEqual(task,produce.EDITOR)
+            return dict(self.flags,armenian=False,remarks=['Проверить перевод']),'editor'
+        with patch.object(produce,'ROOT',self.root),patch.object(produce,'run',fix):
+            produce.generate(self.meta,job,work)
+        import_ready(self.d,self.root)
+        updated=read(self.d/'article.json')
+        self.assertEqual(updated['title'],'Новый заголовок')
+        self.assertEqual(desk.text_payload(updated),desk.text_payload(dict(a,title='Новый заголовок')))
+        self.assertIn('Проверить перевод',str(read(self.d/'notes-2.json')))
+        self.assertIsNone(requested(self.d))
+
+    def test_no_photo_before_deadline(self):
+        with patch.object(produce,'select_archive',side_effect=produce.WindowClosed),self.assertRaises(produce.WindowClosed):
+            produce.generate(self.meta,requested(self.d),self.work)
+        with patch.object(desk.time,'time',return_value=time.time()+600):
+            import_ready(self.d,self.root)
+        a=read(self.d/'article.json')
+        self.assertFalse(a['reviewedByEditor'])
+        self.assertFalse(desk.media_keys(a))
+        with self.assertRaises(ValueError): desk.validate(a,self.meta,1)
+        atomic(self.d/'decision-1.json',dict(id=a['id'],revision=1,scope='editor',action='changes',hash=desk.sha((self.d/'article.json').read_bytes())))
+        work=self.root/(self.d.name+'-2');work.mkdir()
+        self.steps.clear()
+        produce.generate(self.meta,requested(self.d),work)
+        self.assertNotIn(produce.WRITER,self.steps)
+        self.assertEqual(desk.text_payload(read(work/'ready.json')),desk.text_payload(a))
+
+    def test_changed_agenda_blocks_offer(self):
+        with patch.object(produce,'live_focus',side_effect=[self.focus,'Другая тема']),self.assertRaises(produce.StageError):
+            produce.generate(self.meta,requested(self.d),self.work)
+        with patch.object(desk.time,'time',return_value=time.time()+600): import_ready(self.d,self.root)
+        self.assertFalse((self.d/'article.json').exists())
 
     def test_clock_for_decision_fresh_and_continuation(self):
         now=time.time()

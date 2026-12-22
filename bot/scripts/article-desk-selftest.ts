@@ -264,6 +264,43 @@ try{
   assert.equal(starts,1);
   const source=await vocabularySource(root,next);
   assert.ok(source?.announceText.includes("Вопрос 7?") && !source.announceText.includes("PRIVATE"));
+  // Private editorial feedback, exact version, single decision and direct channel delivery.
+  const pending=async(revision:number,textOnly=false)=>{
+    const notes={remarks:textOnly?[]:["Проверить <дату> & цитату"],issues:["facts"]};
+    const notesHash=digest(Buffer.from(JSON.stringify(notes)));
+    await write("notes-"+revision+".json",notes);
+    await write("article.json",{...article,revision,ownerChoice:true,notesHash,editorAccepted:false,
+      reviewedByEditor:!textOnly,languageChecked:false,topicChecked:false,
+      blocks:textOnly?article.blocks.filter(b=>b.type!=="image"):article.blocks});
+    const n=sent.length;
+    await desk.poll();await init().poll();
+    assert.equal(sent.length,n+1);
+    assert.equal(sent[n].chat_id,owner);
+    assert.deepEqual(sent[n].reply_markup.inline_keyboard[0].map((b:any)=>b.text),["Продолжить","Замечания","Апрув"]);
+    const html=textOnly?sent[n].rich_message.html:JSON.parse(sent[n].rich_message).html;
+    assert.match(html,textOnly?/Иллюстрации пока нет/:/Проверить &lt;дату&gt; &amp; цитату/);
+    return buttons(n);
+  };
+  const [go,,staleApprove]=await pending(5);
+  await click(go,993);await assert.rejects(read("decision-5.json"));
+  await click(go);await click(staleApprove);
+  const resume=await read("decision-5.json");
+  assert.equal(resume.scope,"editor");assert.equal(resume.comment,undefined);
+  const [,rev]=await pending(6,true);
+  await click(rev);
+  await receive({...context(),message:{reply_to_message:{message_id:100+replies.length},text:"Только заголовок"}});
+  const ownerChange=await read("decision-6.json");
+  assert.equal(ownerChange.scope,"owner");assert.equal(ownerChange.comment,"Только заголовок");
+  const [,,approveShown]=await pending(7);
+  const before=sent.length;
+  await click(staleApprove);await click(approveShown,999);await assert.rejects(read("decision-7.json"));
+  await Promise.all([click(approveShown),click(approveShown)]);await init().poll();
+  assert.equal(sent.length,before+1);
+  assert.equal(sent[before].chat_id,"@mosarmclub");
+  assert.equal(sent[before].reply_markup,undefined);
+  assert.equal(JSON.parse(sent[before].rich_message).html,(await renderArticle(await loadVersion(root,id))).html);
+  assert.equal((await read("decision-7.json")).scope,"asShown");
+  assert.equal((await read("telegram-7.json")).hash,(await loadVersion(root,id)).hash);
   meeting.topicTitle="Другая тема";
   assert.equal(await vocabularySource(root,next),null);
   await fs.writeFile(path.join(dir,"media","image.jpg"),"changed");

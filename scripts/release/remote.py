@@ -316,6 +316,8 @@ def inspect_editorial():
                     vote=json.loads(v.read_bytes())
                     report('EDITORIAL photo feedback',r,vote.get('action')=='changes',bool(re.search('иллюстр|картин|изображ|фот[ок]|сним[ок]|кадр|портрет|визуал|подпис',str(vote.get('comment','')),re.I)))
             report('EDITORIAL revision',revision,'food markers',sum(len(food.findall(x)) for x in parts),'body blocks',sum(bool(food.search(b.get('text',''))) for b in blocks[:-8]),'preview', (entry/f'preview-{revision}.json').is_file())
+            if article.get('ownerChoice') is True:
+                report('EDITORIAL owner choice','notes', (entry/f'notes-{revision}.json').is_file(), 'images',len(photos))
             report('EDITORIAL reading',count,'words', (count+179)//180,'min','published' if (entry/f'telegram-{revision}.json').is_file() else 'not published', 'decided' if (entry/f'decision-{revision}.json').is_file() else 'undecided')
             report('EDITORIAL review',article.get('reviewedByEditor') is True,'questions',sum(1 for b in blocks[-14:] if b.get('text','').endswith('?')) if article.get('languageChecked') else sum(1 for b in blocks[-7:] if b.get('text','').endswith('?')), 'bilingual',article.get('languageChecked') is True)
         jobs=Path('/var/lib/vernatun-article-jobs')
