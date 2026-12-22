@@ -320,11 +320,19 @@ def inspect_editorial():
             if article.get('genre') in ('feature','info','guide','list','case'):
                 report('EDITORIAL genre',article['genre'],'quantitative paragraphs',sum(bool(re.search(r'\d',b.get('text',''))) for b in blocks[:-21] if b.get('type')=='p'))
                 start=entry/f'decision-{revision-1}.json'
+                restarts=[f for f in entry.glob(f'article-fresh-{revision-1}-*.json')
+                          if not f.is_symlink() and re.fullmatch(r'[1-9][0-9]*',f.stem.split('-')[-1])]
+                if restarts: start=max(restarts,key=lambda f:int(f.stem.split('-')[-1]))
                 receipt=entry/f'preview-{revision}.json'
                 if start.is_file() and receipt.is_file() and not start.is_symlink() and not receipt.is_symlink():
                     report('EDITORIAL delivery seconds',round(receipt.stat().st_mtime-start.stat().st_mtime))
             report('EDITORIAL revision',revision,'food markers',sum(len(food.findall(x)) for x in parts),'body blocks',sum(bool(food.search(b.get('text',''))) for b in blocks[:-8]),'preview', (entry/f'preview-{revision}.json').is_file())
             if revision==13:
+                status=entry/'article-status.json'
+                st=json.loads(status.read_bytes()) if status.is_file() and not status.is_symlink() else {}
+                retry=entry/'article-fresh-13-2.json'
+                if retry.is_file(): report('EDITORIAL benchmark seconds',round(time.time()-retry.stat().st_mtime))
+                report('EDITORIAL retry eligible',st.get('revision')==14 and st.get('generation')==1 and st.get('cycle')==0 and st.get('stage')=='paused' and not retry.exists() and not (entry/'article-retry-14-0-fresh-1.json').exists())
                 report('EDITORIAL preset matches',entry.name=='V-202612-ART-222000' and ' '.join(json.loads(meta.read_bytes())['title'].casefold().split())=='пока мы вместе')
             if article.get('ownerChoice') is True:
                 report('EDITORIAL owner choice','notes', (entry/f'notes-{revision}.json').is_file(), 'images',len(photos))
@@ -385,7 +393,7 @@ if desk.upcoming(m):
                     if budget:
                         report('EDITORIAL budget','writer',budget.get('author')==1,'return',budget.get('return')==1,
                                'reviews',budget.get('reviews') if budget.get('reviews') in (1,2) else 0,
-                               'parallel language',cache.get('proofed') is True)
+                               'language check',cache.get('proofed') is True,'format repair',budget.get('lessonFormat')==1)
                 # Only emit fixed check names and intervals, never free-form remarks or paths.
                 keys='genreFit angleFit facts images captions layout copy meeting armenian focusUsed noFoodDrift questions translations vocabulary feedbackApplied'.split()
                 checks=sorted((f for f in job.glob('review-*.json') if not f.is_symlink() and f.is_file()),key=lambda f:f.stat().st_mtime)
@@ -395,6 +403,8 @@ if desk.upcoming(m):
                     report('EDITORIAL pass',index,'age seconds',int(now-f.stat().st_mtime),
                            'remarks',bool(data.get('remarks')),'failed',*[k for k in keys if data.get(k) is False],
                            'missing',*[k for k in keys if k not in data])
+                if cache.get('hint') in ('word','duplicate_word','beginner_word','hy','ru','repeat','lesson_size','food'):
+                    report('EDITORIAL validation',cache['hint'])
                 fields=cache.get('fields') or cache.get('initial') or []
                 report('EDITORIAL pending',*[k for k in ('title','description','blocks','sources','words','questions') if k in fields],
                        'local validation',bool(cache.get('hint')),'draw',bool(cache.get('draw')))

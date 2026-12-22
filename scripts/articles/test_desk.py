@@ -804,6 +804,35 @@ class MagazineTests(unittest.TestCase):
         self.assertTrue(read(self.work/'review-1.json')['lessonOnly'])
         self.assertNotEqual(produce.body_signature(a),produce.body_signature(dict(a,sources=[])))
 
+    def test_bad_word_does_not_spend_author_return(self):
+        import copy
+        def ai(task,data,images=()):
+            if task==produce.WRITER:
+                draft,writer=self.ai(task,data,images)
+                draft=copy.deepcopy(draft)
+                draft['words'][1]['pron']='latin'
+                return draft,writer
+            if task==produce.FORMAT_LESSON:
+                self.assertEqual(data['issue'],'word')
+                return dict(words=[None,self.words[0],self.words[0]]+self.words,questions=[]),'language'
+            if task==produce.EDITOR and produce.REPAIR not in self.steps:
+                self.steps.append(task)
+                return dict(self.flags,facts=False,remarks=['Сверить дату']),'editor'
+            return self.ai(task,data,images)
+        with patch.object(produce,'run',ai):
+            produce.run_window(self.d,self.meta,requested(self.d),self.work,0,0)
+        self.assertTrue(read(self.work/'ready.json')['reviewedByEditor'])
+        self.assertEqual(self.steps.count(produce.REPAIR),1)
+        self.assertEqual(self.steps.count(produce.WRITER),1)
+        self.assertEqual(read(self.work/'editor-budget-0.json'),{'author':1,'lessonFormat':1,'reviews':2,'return':1})
+
+    def test_word_punctuation_normalization(self):
+        word=dict(self.words[0],pron='[вста‑хутюн]')
+        self.assertEqual(desk.clean_word(word)['pron'],'вста-хутюн')
+        desk.lesson([word]+self.words[1:],self.questions)
+        with self.assertRaises(ValueError):
+            desk.lesson([dict(word,pron='[latin]')]+self.words[1:],self.questions)
+
     def test_parallel_proof_overlaps_photos(self):
         import threading
         started=threading.Event()
