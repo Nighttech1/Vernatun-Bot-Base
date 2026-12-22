@@ -356,6 +356,7 @@ async function secretaryAnswer(message:string,ms:number,history:Turn[],quote:str
   const previous=history.at(-1);
   const follow=!!previous?.desk||!!quote?.includes(factory);
   if(!follow && !business.test(q) && (!/\p{L}{3}/u.test(q)||/^(привет|спасибо|пока|ты тут|как дела|давай |предлагаю |хочу |что думаешь)/i.test(q))) return null;
+  if(!follow&&!business.test(q)&&/анонс|как (?:нам )?(?:провести|организовать|подготовить) встреч/.test(q))return null;
   const read=factoryClient(get);
   const topic=follow?[q,previous?.proposal].join(" ").toLowerCase().replace(/ё/g,"е"):q;
   const dates=requestDate(q,ms);
@@ -368,7 +369,7 @@ async function secretaryAnswer(message:string,ms:number,history:Turn[],quote:str
   const rank=questionRank(follow?topic+" "+(previous?.answer??quote??""):topic);
   const directRank=questionRank(q);
   const wantsStats=/конверси|отпис|лидер|(?:^| )рост|сводк|ситуационн|аналит|метрик|подпис|охват|просмотр|вирус|сравн|лайк|репост|публикац|инста|статист|коммент|отчет|пересыл|сохранени|воронк|прирост|показател|журнал|динамик|эффектив|результат|вышл|залетел|instagram|growth|сит\s*центр/.test(topic);
-  const wantsMeet=/посетил|зарегистрир|встреч|сколько приш|сколько было|регистрац|посещ|записа|воронк|пришло|участник|явк/.test(topic);
+  const wantsMeet=/посетил|зарегистрир|сколько.{0,45}(?:встреч|приш|было|участник|человек|гостей)|регистрац|посещ|записа[нлв]|запись на|записи на|воронк|пришло|явк|календарь встреч/.test(topic);
   const wantsIdeas=/библиотек|референс|прототип|подборк|вирус|тренд|залетел|виральн|скаут|разбор/.test(topic);
   const wantsWork=/слайд|дизайн|постер|сторис|баннер|производств|студи|завод|фабрик|карусел|(?:^|\s)готов|задач|производств|статус|материал|файл|черновик|монтаж|согласован|сценари|кадр|рилс|reel|ролик|видео|стать|клип|дубл|youtube|ютуб|фото|проект/.test(topic);
   // Use a deterministic list only for a plain shooting agenda. Extra qualifiers
