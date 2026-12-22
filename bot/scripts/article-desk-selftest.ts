@@ -13,13 +13,13 @@ assert.ok(JSON.stringify(cartelQuickInlineKeyboard({meetingQuestions:true})).inc
 assert.ok(!JSON.stringify(cartelQuickInlineKeyboard({})).includes('"Статьи"'));
 const root=await fs.mkdtemp(path.join(tmpdir(),"article-desk-"));
 const id="V-209912-ART-222000", dir=path.join(root,id), owner=501;
-const notices:any[]=[];
+const notices:any[]=[],menus:any[]=[];
 const sent:any[]=[], replies:any[]=[], actions:any[]=[];
 let receive:any, voiceCount=0;
 const bot={
   telegram:{
     callApi:async(method:string,payload:any)=>{assert.equal(method,"sendRichMessage");sent.push(payload);return {message_id:sent.length};},
-    sendMessage:async(...args:any[])=>{notices.push(args);return {message_id:700};},
+    sendMessage:async(...args:any[])=>{(args[2]?.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data?.startsWith("art:genre:")?menus:notices).push(args);return {message_id:700};},
   },
   command:()=>{},action:(key:any,fn:any)=>actions.push([key,fn]),
   on:(_:any,fn:any)=>{receive=fn;},
@@ -60,7 +60,23 @@ try{
   await assert.rejects(read("meta.json"));
   row.time="20:00";
   await desk.poll();
+  const pick=(index:number)=>menus.at(-1)[2].reply_markup.inline_keyboard[index][0].callback_data;
+  await init().poll();
+  assert.equal(menus.length,1);
+  assert.equal(menus[0][0],owner);
+  assert.equal(menus[0][2].reply_markup.inline_keyboard.length,5);
+  assert.ok(menus[0][2].reply_markup.inline_keyboard.every((r:any)=>Buffer.byteLength(r[0].callback_data)<=64));
+  await assert.rejects(read("article-request.json"));
+  await click(pick(0),992);
+  await click(pick(1).replace(":info:",":bogus:"));
+  await assert.rejects(read("article-request.json"));
+  const beforeChoice=Date.now();
+  await Promise.all([click(pick(1)),click(pick(3))]);
   const automatic=await read("article-request.json");
+  assert.ok(automatic.at>=beforeChoice);
+  assert.equal(automatic.genre,"info");
+  await click(pick(4));
+  await assert.rejects(read("article-fresh-0-1.json"));
   assert.equal(automatic.mode,"auto");
   assert.equal(automatic.due,Date.parse(dueApproval)+86400000);
   await init().poll();
@@ -68,15 +84,24 @@ try{
   await fs.unlink(path.join(dir,"article-request.json"));
   meeting.approvedAt=meeting.publishedAt;
   await Promise.all([nowHandler({...context(),callbackQuery:{}}),nowHandler({...context(),callbackQuery:{}})]);
-  assert.equal(replies.filter(x=>x.text.startsWith("Готовлю статью")).length,1);
+  await assert.rejects(read("article-request.json"));
+  const oldChoice=pick(2);
+  await click(oldChoice);
+  await click(oldChoice);
+  assert.equal(replies.filter(x=>x.text.startsWith("Готовлю статью")).length,2);
   const request=await read("article-request.json");
   assert.equal(request.mode,"manual");
+  assert.equal(request.genre,"guide");
   meeting.approvedAt=dueApproval;
   await desk.poll();
   assert.deepEqual(await read("article-request.json"),request);
   const status={revision:1,stage:"checking",cycle:0,reason:"language"};
   await write("article-status.json",status);
-  const now=()=>nowHandler({...context(),callbackQuery:{}});
+  const now=async(index=0)=>{
+    const total=menus.length;
+    await nowHandler({...context(),callbackQuery:{}});
+    if(menus.length>total)await click(pick(index));
+  };
   const menu=()=>actions.find(([k])=>k==="art:menu")[1]({...context(),callbackQuery:{}});
   await menu();
   assert.match(replies.at(-1).text,/семь пар вопросов/);
@@ -216,16 +241,19 @@ try{
   await desk.poll();await desk.poll();
   assert.equal(notices.length,3);
   assert.match(notices[2][1],/2 мин/);
-  await Promise.all([now(),now()]);
+  await nowHandler({...context(),callbackQuery:{}});
+  await assert.rejects(read("article-fresh-2-1.json"));
+  await Promise.all([click(pick(3)),click(pick(1))]);
+  assert.equal((await read("article-fresh-2-1.json")).genre,"list");
   assert.equal(sent.length,2);
-  assert.equal(replies.filter(x=>x.text.includes("с нуля")).length,1);
+  assert.equal(replies.filter(x=>x.text.includes("с нуля")).length,3);
   assert.equal((await read("decision-2.json")).scope,"images");
   assert.equal((await read("article-fresh-2-1.json")).hash,(await loadVersion(root,id)).hash);
   await assert.rejects(read("article-fresh-2-2.json"));
   await menu();assert.doesNotMatch(replies.at(-1).text,/иллюстрацию/);
   await click(buttons(1)[0]);assert.match(replies.at(-1).text,/устарела/);
   await write("article-status.json",{...status,revision:3,generation:1,stage:"paused"});
-  await now();assert.equal((await read("article-fresh-2-2.json")).scope,"fresh");
+  await now(4);assert.equal((await read("article-fresh-2-2.json")).genre,"case");
   await assert.rejects(read("article-retry-3-0-fresh-1.json"));
   article.revision++;await write("article.json",article);await desk.poll();
   const approve = buttons(2)[0];
@@ -241,6 +269,7 @@ try{
   await assert.rejects(read("decision-3.json"));
   await Promise.all([now(),now()]);
   assert.equal((await read("decision-3.json")).scope,"fresh");
+  assert.equal((await read("decision-3.json")).genre,"feature");
   assert.equal((await read("decision-3.json")).hash,(await loadVersion(root,id)).hash);
   await init().poll();await click(approve);
   assert.equal(sent.length,4);
@@ -305,5 +334,26 @@ try{
   assert.equal(await vocabularySource(root,next),null);
   await fs.writeFile(path.join(dir,"media","image.jpg"),"changed");
   await assert.rejects(renderArticle(await loadVersion(root,id)),/Media changed/);
-  console.log("OK dry run · full restart vs image-only, owner-only native interleaved photo, voice, text, stale callbacks, decision + site hash, one channel receipt after restart, changed media blocked. Offline only.");
+  // One prior request from the owner, scoped to a single delivered draft.
+  const dateNow=Date.now;
+  try {
+    Date.now=()=>Date.parse("2026-12-22T13:00:00+03:00");
+    const key="V-202612-ART-222000", folder=path.join(root,key);
+    const publishedAt=new Date(Date.now()-3600000).toISOString();
+    Object.assign(meeting,{topicTitle:"Пока мы вместе",meetingStart:Date.parse("2026-12-22T20:00:00+03:00"),publishedAt,approvedAt:publishedAt});
+    await fs.mkdir(folder);
+    const put=async(file:string,data:any)=>fs.writeFile(path.join(folder,file),JSON.stringify(data));
+    await put("meta.json",{id:key,start:meeting.meetingStart,title:meeting.topicTitle,kind:"meeting"});
+    await put("article.json",{...article,id:key,revision:11,ownerChoice:true,editorAccepted:false,notesHash:"a".repeat(64)});
+    const previous=await loadVersion(root,key);
+    await put("preview-11.json",{hash:previous.hash});
+    await desk.poll();
+    const first=JSON.parse(await fs.readFile(path.join(folder,"decision-11.json"),"utf8"));
+    assert.equal(first.action,"changes");assert.equal(first.genre,"info");assert.equal(first.scope,"fresh");
+    assert.equal(first.hash,previous.hash);
+    await init().poll();
+    await assert.rejects(fs.access(path.join(folder,"article-fresh-11-2.json")));
+    await assert.rejects(fs.access(path.join(folder,"telegram-11.json")));
+  } finally { Date.now=dateNow; }
+  console.log("OK dry run · five genres before manual and scheduled starts, full restart vs image-only, owner-only native interleaved photo, voice, text, stale callbacks, decision + site hash, one channel receipt after restart, changed media blocked. Offline only.");
 }finally{await fs.rm(root,{recursive:true,force:true});}

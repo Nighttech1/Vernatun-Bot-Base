@@ -100,7 +100,7 @@ def fresh_number(d,base,vote,digest):
         n+=1
 
 def generation(job):
-    return job[3] if len(job)>3 else 0
+    return (job[3] or 0) if len(job)>3 else 0
 
 def job_dir(jobs,d,rev,n):
     return jobs/(f'{d.name}-{rev}'+(f'-fresh-{n}' if n else ''))
@@ -153,7 +153,27 @@ def check_new_copy(a,previous):
     before,after=phrases(old),phrases(new)
     require(old!=new and (not after or len(before & after)<0.8*len(after)),'repeated_copy')
 
+GENRES=('feature','info','guide','list','case')
+
+def job_genre(job):
+    return job[6] if len(job)>6 else None
+
 def requested(d):
+    job=pending_job(d)
+    if not job: return None
+    base=job[0]-1
+    n=generation(job)
+    if n:
+        vote=read(d/f'decision-{base}.json')
+        record=vote if n==1 and vote.get('scope')=='fresh' else read(d/f'article-fresh-{base}-{n}.json')
+    else:
+        record=job[1] if base else read(d/'article-request.json')
+    genre=record.get('genre')
+    if genre is None: return job  # legacy jobs keep their exact cache contract
+    require(genre in GENRES,'invalid_genre')
+    return (*job,*([None]*(6-len(job))),genre)
+
+def pending_job(d):
     a=read(d/'article.json')
     request=read(d/'article-request.json')
     launched=(request.get('id')==d.name and request.get('format')==FORMAT and
@@ -195,7 +215,7 @@ def requested(d):
             return rev+1,a,'Сохрани тему и удачные места текста, обнови иллюстрации и языковые блоки.'
         if word_count(a)>MAX_WORDS: return rev+1,a,shorten(word_count(a))
         if launched and a.get('topicChecked') is not True and upcoming(read(d/'meta.json')):
-            return rev+1,a,'Напиши заново по текущему пояснению встречи. Выбери подходящий жанр и новый армянский пример, который лучше всего раскрывает смысл темы.'
+            return rev+1,a,'Напиши заново по текущему пояснению встречи. Выбери новый армянский пример, который лучше всего раскрывает смысл темы.'
     return None
 def upcoming(meta):
     match=MEETING_ID.fullmatch(meta.get('id',''))
@@ -502,6 +522,7 @@ def import_ready(d,jobs=JOBS):
     elif MEETING_ID.fullmatch(d.name):
         if not checked_gallery(a): return
         require(a.get('format')==FORMAT)
+    require(a.get('genre')==job_genre(job),'genre_mismatch')
     images=validate(a,meta,rev,choice=choice)
     if MEETING_ID.fullmatch(d.name):
         if a.get('imageOnly'): require(job[1].get('format')==FORMAT,'missing_original')
@@ -559,7 +580,7 @@ def ensure_group(d,root=ROOT):
 # Only the importer can read the private workspace and write to the bot spool.
 # The public status never contains model messages, owner comments or draft text.
 STAGES={'illustrating','planning','writing','photos','polishing','checking','repair','retry','paused','ready','agenda'}
-ISSUES=('angleFit','facts','images','captions','layout','copy','meeting','armenian','focusUsed','noFoodDrift','questions','translations','vocabulary','feedbackApplied')
+ISSUES=('genreFit','angleFit','facts','images','captions','layout','copy','meeting','armenian','focusUsed','noFoodDrift','questions','translations','vocabulary','feedbackApplied')
 CAUSES={'deadline','illustrating','sources','photos','language','review','agenda','service','timeout','format'}
 def sync_status(d,jobs=JOBS):
     job=requested(d)

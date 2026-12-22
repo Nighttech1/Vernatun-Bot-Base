@@ -245,6 +245,66 @@ class MagazineTests(unittest.TestCase):
         self.assertIsNone(produce.schedule(self.d,work,1,1))
         atomic(self.d/'article-retry-1-0-fresh-1.json',record)
         self.assertEqual(produce.schedule(self.d,work,1,1),(0,1))
+    def test_all_genres_and_editor_contract(self):
+        self.assertEqual(set(desk.GENRES),set(produce.GENRE_BRIEFS))
+        for code in desk.GENRES:
+            brief=produce.GENRE_BRIEFS[code]
+            self.assertGreater(len(brief),500)
+            for base in (produce.WRITER,produce.EDITOR,produce.REPAIR,produce.TARGETED):
+                self.assertIn(brief,produce.genre_task(base,code))
+            self.assertIn('"genreFit":true',produce.genre_task(produce.EDITOR,code))
+            self.assertTrue(produce.genre_task(produce.REPAIR,code).startswith(produce.REPAIR))
+        self.assertIn('знаменатель',produce.GENRE_BRIEFS['info'])
+        atomic(self.d/'article-request.json',dict(self.request,genre='other'))
+        with self.assertRaisesRegex(ValueError,'invalid_genre'): requested(self.d)
+
+    def test_genre_flow_repair_import_followup_and_restart(self):
+        atomic(self.d/'article-request.json',dict(self.request,genre='info'))
+        job=requested(self.d)
+        self.assertEqual(desk.job_genre(job),'info')
+        self.assertEqual(desk.generation(job),0)
+        checks=[]
+        def run(task,data,images=()):
+            if task==produce.genre_task(produce.WRITER,'info'):
+                self.assertEqual(data['genre'],'info')
+                return self.ai(produce.WRITER,data,images)
+            if task==produce.genre_task(produce.EDITOR,'info'):
+                checks.append(True)
+                self.assertEqual(data['article']['genre'],'info')
+                return dict(self.flags,genreFit=len(checks)>1,remarks=[]),'editor'
+            if task==produce.genre_task(produce.REPAIR,'info'):
+                self.assertIn('blocks',data['fields'])
+                self.assertEqual(data['genre'],'info')
+                return {k:self.draft[k] for k in data['fields']},'repair'
+            return self.ai(task,data,images)
+        with patch.object(produce,'run',run):
+            produce.generate(self.meta,job,self.work)
+        self.assertEqual(len(checks),2)
+        ready=read(self.work/'ready.json')
+        atomic(self.work/'ready.json',dict(ready,genre='list'))
+        with self.assertRaisesRegex(ValueError,'genre_mismatch'): import_ready(self.d,self.root)
+        atomic(self.work/'ready.json',ready)
+        import_ready(self.d,self.root)
+        self.assertEqual(read(self.d/'article.json')['genre'],'info')
+        vote=dict(id=self.d.name,revision=1,action='changes',hash=sha((self.d/'article.json').read_bytes()))
+        atomic(self.d/'decision-1.json',dict(vote,comment='Сократи заголовок'))
+        self.assertEqual(desk.job_genre(requested(self.d)),'info')
+        atomic(self.d/'article-fresh-1-1.json',dict(vote,scope='fresh',genre='case'))
+        self.assertEqual(desk.job_genre(requested(self.d)),'case')
+        atomic(self.d/'article-fresh-1-2.json',dict(vote,scope='fresh',genre='guide'))
+        self.assertEqual(desk.job_genre(requested(self.d)),'guide')
+
+    def test_genre_fresh_choice_and_retry(self):
+        produce.generate(self.meta,requested(self.d),self.work)
+        import_ready(self.d,self.root)
+        vote=dict(id=self.d.name,revision=1,hash=sha((self.d/'article.json').read_bytes()),action='changes',scope='fresh',genre='info')
+        atomic(self.d/'decision-1.json',vote)
+        job=requested(self.d)
+        self.assertEqual((desk.job_genre(job),desk.generation(job)),('info',1))
+        atomic(self.d/'article-retry-2-0-fresh-1.json',dict(id=self.d.name,revision=2,cycle=0,generation=1))
+        self.assertEqual(requested(self.d),job)
+        self.assertEqual(desk.window(self.d,2,1)[0],1)
+
     def test_open_formats_and_statistics(self):
         for prompt in (produce.WRITER,produce.REPAIR,produce.EDITOR):
             self.assertNotRegex(prompt.casefold(),r'вернатун|туманян|литературного кружка')
