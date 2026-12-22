@@ -90,6 +90,33 @@ def media_keys(a):
     return {v for b in a.get('blocks',[]) if b['type']=='image'
             for v in (b.get('sha256'),b.get('origin',{}).get('source')) if v}
 
+def fresh_number(d,base,vote,digest):
+    n=1 if vote.get('scope')=='fresh' else 0
+    while True:
+        record=read(d/f'article-fresh-{base}-{n+1}.json')
+        if not record: return n
+        require(record.get('action')=='changes' and record.get('scope')=='fresh' and
+                record.get('id')==d.name and record.get('revision')==base and record.get('hash')==digest,'invalid_restart')
+        n+=1
+
+def generation(job):
+    return job[3] if len(job)>3 else 0
+
+def job_dir(jobs,d,rev,n):
+    return jobs/(f'{d.name}-{rev}'+(f'-fresh-{n}' if n else ''))
+
+def check_new_copy(a,previous):
+    if not previous: return
+    def paragraphs(article):
+        blocks=article['blocks']
+        if article.get('format')==FORMAT: blocks=blocks[:-21]
+        return re.findall(r'\w+', ' '.join(b['text'] for b in blocks if b['type']=='p').casefold())
+    # Ignore punctuation, headings, photos and lesson changes when comparing stories.
+    old,new=paragraphs(previous),paragraphs(a)
+    def phrases(words): return set(zip(*(words[i:] for i in range(5))))
+    before,after=phrases(old),phrases(new)
+    require(old!=new and (not after or len(before & after)<0.8*len(after)),'repeated_copy')
+
 def requested(d):
     a=read(d/'article.json')
     request=read(d/'article-request.json')
@@ -97,9 +124,19 @@ def requested(d):
               (request.get('mode')=='manual' or (request.get('mode')=='auto' and 0<request.get('due',0)<=time.time()*1000)))
     if not a:
         if MEETING_ID.fullmatch(d.name) and not launched: return None
+        if launched:
+            n=fresh_number(d,0,{},'')
+            if n: return 1,{},'',n
         return 1,{},''
     rev=a['revision']
     vote=read(d/f'decision-{rev}.json')
+    if (vote.get('action')=='changes' and vote.get('id')==d.name and vote.get('revision')==rev
+        and vote.get('hash')==sha((d/'article.json').read_bytes())):
+        if any((d/f'{key}-{rev}.json').exists() for key in ('site','telegram','telegram-sending')): return None
+        n=fresh_number(d,rev,vote,vote['hash'])
+        if n: return rev+1,a,'',n
+        if vote.get('comment','').strip():
+            return rev+1,a,(IMAGE_ONLY if vote.get('scope')=='images' else '')+vote['comment'][:4000]
     if (not vote and MEETING_ID.fullmatch(d.name) and a.get('status')=='review'
         and not any((d/f'{key}-{rev}.json').exists() for key in ('site','telegram','telegram-sending'))):
         # Honor a pending image-only correction even if the preceding service
@@ -116,8 +153,6 @@ def requested(d):
         if word_count(a)>MAX_WORDS: return rev+1,a,shorten(word_count(a))
         if launched and a.get('topicChecked') is not True and upcoming(read(d/'meta.json')):
             return rev+1,a,'Напиши заново по текущему пояснению встречи. Раскрой смысл темы через людей и их истории. Не повторяй старый сюжет.'
-    if vote.get('action')=='changes' and vote.get('id')==d.name and vote.get('revision')==rev and vote.get('hash')==sha((d/'article.json').read_bytes()) and vote.get('comment','').strip():
-        return rev+1,a,(IMAGE_ONLY if vote.get('scope')=='images' else '')+vote['comment'][:4000]
     return None
 def upcoming(meta):
     match=MEETING_ID.fullmatch(meta.get('id',''))
@@ -396,7 +431,7 @@ def import_ready(d,jobs=JOBS):
     job=requested(d)
     if not job: return
     rev=job[0]
-    src=jobs/(d.name+'-'+str(rev))
+    src=job_dir(jobs,d,rev,generation(job))
     if not src.is_dir() or src.is_symlink() or not (src/'ready.json').is_file(): return
     a=read(src/'ready.json')
     if MEETING_ID.fullmatch(d.name):
@@ -407,7 +442,10 @@ def import_ready(d,jobs=JOBS):
         if a.get('imageOnly'): require(job[1].get('format')==FORMAT,'missing_original')
         if job[1].get('format')==FORMAT and (image_only(job[2]) or a.get('imageOnly')):
             require(text_payload(a)==text_payload(job[1]),'copy_changed')
-        if job[1] and image_feedback(job[2]):
+        if generation(job):
+            require(not a.get('imageOnly'),'invalid_restart')
+            check_new_copy(a,job[1])
+        if job[1] and (generation(job) or image_feedback(job[2])):
             require(not media_keys(a).intersection(media_keys(job[1])),'photo_repeated')
     (d/'media').mkdir(mode=0o750,exist_ok=True)
     if ROOT in d.parents:
@@ -420,9 +458,16 @@ def import_ready(d,jobs=JOBS):
         data=f.read_bytes()
         require(sha(data)==b['sha256'] and data.startswith((b'\xff\xd8\xff',b'\x89PNG\r\n\x1a\n')))
         atomic(d/b['file'],data)
-    if requested(d)!=job: return
-    if rev>1: atomic(d/f'article-{rev-1}.json',(d/'article.json').read_bytes())
-    atomic(d/'article.json',a)
+    # The single importer announces its commit before rechecking the job.
+    # A concurrent owner restart either wins this check or sees the new base.
+    marker=d/'.article-importing'
+    atomic(marker,dict(at=int(time.time()*1000)))
+    try:
+        if requested(d)!=job: return
+        if rev>1: atomic(d/f'article-{rev-1}.json',(d/'article.json').read_bytes())
+        atomic(d/'article.json',a)
+    finally:
+        marker.unlink(missing_ok=True)
     print('REVIEW_READY',d.name,rev)
 def ensure_group(d,root=ROOT):
     # Only the owner-side importer has the supplementary group. Preserve setgid on
@@ -451,11 +496,11 @@ def sync_status(d,jobs=JOBS):
     job=requested(d)
     if not job: return
     rev=job[0]
-    work=jobs/f'{d.name}-{rev}'
+    work=job_dir(jobs,d,rev,generation(job))
     if work.is_symlink() or not work.is_dir(): return
     state=read(work/'state.json')
     if state.get('stage') not in STAGES: return
-    out=dict(revision=rev,stage=state['stage'],reason=state.get('reason') if state.get('reason') in CAUSES else '',
+    out=dict(revision=rev,generation=generation(job),stage=state['stage'],reason=state.get('reason') if state.get('reason') in CAUSES else '',
              cycle=int(state.get('cycle',0)),at=int(state['at']),attempt=int(state.get('attempt',1)))
     if read(d/'article-status.json')!=out: atomic(d/'article-status.json',out)
 

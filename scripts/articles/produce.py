@@ -1,5 +1,5 @@
 """One writer per timer invocation. Never writes approval records or contacts Telegram."""
-from desk import (illustrated,PHOTO_POLICY,checked_gallery,details,check_subject,excerpt,image_only,image_feedback,text_payload,media_keys,WORD,ROOT,JOBS,TAGS,CAUSES,atomic,read,dirs,requested,require,validate,sha,today,upcoming,sources,lesson,FORMAT,valid_media,make_caption,word_count,MAX_WORDS,shorten,live_focus,culinary_topic,food_drift,focus_signature)
+from desk import (generation,fresh_number,job_dir,check_new_copy,illustrated,PHOTO_POLICY,checked_gallery,details,check_subject,excerpt,image_only,image_feedback,text_payload,media_keys,WORD,ROOT,JOBS,TAGS,CAUSES,atomic,read,dirs,requested,require,validate,sha,today,upcoming,sources,lesson,FORMAT,valid_media,make_caption,word_count,MAX_WORDS,shorten,live_focus,culinary_topic,food_drift,focus_signature)
 import contextvars,stat,hashlib,json,os,subprocess,tempfile,time,re,urllib.parse
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -462,12 +462,19 @@ def select_archive(draft,meta,work,rev,attempt,cache,excluded,common,feedback,st
         deadline.reset(token)
 
 
-def generate(meta,job,work,cycle=0,round_no=1):
-    rev,previous,comment=job
+class Superseded(Exception): pass
+
+def generate(meta,job,work,cycle=0,round_no=1,active=None):
+    rev,previous,comment=job[:3]
+    fresh=generation(job)
     require(meta.get('kind')=='meeting')
     state=read(work/'edit.json')
     first=state.get('next',0)
-    def stage(name): signal_stage(work,name,cycle=cycle,attempt=round_no)
+    def guard():
+        if active and not active(): raise Superseded()
+    def stage(name):
+        guard()
+        signal_stage(work,name,cycle=cycle,attempt=round_no)
     for attempt in range(first,first+2):
         stage('agenda')
         try: note=live_focus(meta)
@@ -478,10 +485,12 @@ def generate(meta,job,work,cycle=0,round_no=1):
         cache_key=sha(json.dumps([ENGINE,context,rev,previous,comment],sort_keys=True,ensure_ascii=False).encode())
         cache=restore(work,cache_key,rev)
         common=dict(topic=dict(title=meta['title'],focus=note),culinary=culinary_topic(meta),ownerFeedback=comment)
-        old=previous if previous.get('briefVersion')==context else {}
+        if fresh:
+            common['ownerFeedback']='Напиши новую журнальную статью с чистого листа. Выбери другой сюжет, новый заход и финал. Заново исследуй источники, составь фоторяд, словарь и семь вопросов. Сохрани тему и направление встречи.'
+        old=previous if not fresh and previous.get('briefVersion')==context else {}
         locked=bool(previous and previous.get('format')==FORMAT and image_only(comment))
         if locked and not old: raise StageError('agenda_changed')
-        excluded=media_keys(previous) if image_feedback(comment) else set()
+        excluded=media_keys(previous) if fresh or image_feedback(comment) else set()
         if excluded:
             excluded.update(media_keys(read(ROOT/meta['id']/'article.json')))
             for f in (ROOT/meta['id']).glob('article-*.json'):
@@ -547,6 +556,13 @@ def generate(meta,job,work,cycle=0,round_no=1):
                 cache.update(draft=fixed,fields=[],initial=[],corrections=[],hint='',repair=repair)
                 save()
                 draft=fixed
+            if fresh:
+                try: check_new_copy(dict(meeting_copy(draft),format=FORMAT),previous)
+                except ValueError:
+                    remarks=['Измени историю целиком. Найди другой пример и героев, напиши новый текст.']
+                    cache=dict(context=cache_key,gallery=[])
+                    save()
+                    raise
             if 'selected' not in cache:
                 cause='photos'
                 if 'searchUntil' not in cache:
@@ -598,6 +614,7 @@ def generate(meta,job,work,cycle=0,round_no=1):
                 try: final_note=live_focus(meta)
                 except (ValueError,OSError) as exc: raise StageError('agenda_unavailable') from exc
                 if final_note!=note: raise StageError('agenda_changed')
+                guard()
                 atomic(work/'ready.json',article)
                 stage('ready')
                 return
@@ -638,7 +655,10 @@ def release_staging(d):
     # Release only duplicate stage images after the bot owns the same approved bytes.
     a=read(d/'article.json')
     if not a: return
-    work=JOBS/(d.name+'-'+str(a['revision']))
+    base=a['revision']-1
+    vote=read(d/f'decision-{base}.json')
+    n=fresh_number(d,base,vote,vote.get('hash',''))
+    work=job_dir(JOBS,d,a['revision'],n)
     if not work.is_dir() or work.is_symlink() or read(work/'ready.json')!=a: return
     for b in a['blocks']:
         if b['type']=='image':
@@ -653,14 +673,15 @@ def release_staging(d):
 ENGINE=PHOTO_POLICY
 MAX_PASSES=3
 
-def schedule(d,work,revision):
+def schedule(d,work,revision,n=0):
     # An old exhausted job receives a single fresh budget. Later cycles require
     # a matching owner request, recorded once by the bot for this revision.
     state=read(work/'progress.json')
     if state.get('engine')!=ENGINE: return 0,0
     count,cycle=state['attempts'],state['cycle']
     if count>=MAX_PASSES:
-        retry=read(d/f'article-retry-{revision}-{cycle}.json')
+        suffix=f'-fresh-{n}' if n else ''
+        retry=read(d/f'article-retry-{revision}-{cycle}{suffix}.json')
         if retry.get('id')!=d.name or retry.get('revision')!=revision or retry.get('cycle')!=cycle: return None
         return 0,cycle+1
     if state.get('retry',0)>time.time(): return None
@@ -677,11 +698,11 @@ def produce():
             release_staging(d)
             job=requested(d)
             if not job: continue
-            work=JOBS/(d.name+'-'+str(job[0]))
+            work=job_dir(JOBS,d,job[0],generation(job))
             if work.is_symlink(): continue
             existing=read(work/'ready.json')
             if checked_gallery(existing): continue
-            budget=schedule(d,work,job[0])
+            budget=schedule(d,work,job[0],generation(job))
             if budget is None: continue
             count,cycle=budget
             tasks.append((job[0]==1,count,d.name,job,meta,work,cycle))
@@ -691,8 +712,10 @@ def produce():
     _,count,key,job,meta,work,cycle=min(tasks)
     work.mkdir(exist_ok=True,mode=0o750)
     try:
-        generate(meta,job,work,cycle,count+1)
+        generate(meta,job,work,cycle,count+1,active=lambda: requested(ROOT/key)==job)
         print('PASSED',key)
+    except Superseded:
+        print('SUPERSEDED',key)
     except Exception as e:
         reason=str(e) if isinstance(e,StageError) else type(e).__name__
         category=reason if reason in CAUSES else 'service'

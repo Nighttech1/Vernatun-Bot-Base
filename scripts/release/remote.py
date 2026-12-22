@@ -316,6 +316,14 @@ def inspect_editorial():
         jobs=Path('/var/lib/vernatun-article-jobs')
         job=jobs/(entry.name+'-'+str(revision))
         if (jobs/(entry.name+'-'+str(revision+1))).is_dir(): job=jobs/(entry.name+'-'+str(revision+1))
+        for rev in (revision+1,revision):
+            candidates=[p for p in jobs.glob(f'{entry.name}-{rev}-fresh-*')
+                        if not p.is_symlink() and p.is_dir() and re.fullmatch(r'[0-9]{1,9}',p.name.split('-')[-1])]
+            if candidates:
+                job=max(candidates,key=lambda p:int(p.name.split('-')[-1]))
+                report('EDITORIAL fresh generation',int(job.name.split('-')[-1]))
+                break
+            if (jobs/f'{entry.name}-{rev}').is_dir(): break
         if (EDITORIAL/'desk.py').is_file():
             try:
                 result=command('sudo','-n','-u','vernatun-announce','-g','vernatun-articles','python3','-B','-',str(meta),cwd=EDITORIAL,timeout=42,input='''
