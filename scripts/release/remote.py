@@ -463,6 +463,28 @@ try {
     if(raw.ok && (await raw.text()).includes('Примечание к вопросам')) console.log('FOCUS_HEADER');
   }
 } catch {}
+// Probe the real installed handler and read-only sources without delivering
+// anything, passing owner identifiers, or invoking an external model.
+try {
+  const {registerCreatorConversation}=await import('./dist/organizer/creatorConversation.js');
+  let handler,answer="",checks=[];
+  const complete=async(_,opts)=>{
+    const data=opts.messages[1].content;
+    for(const name of ['growth','instagram','meetings','studio','references','drafts']){
+      if(data.includes(String.fromCharCode(10)+name+' {'))checks.push(name);
+    }
+    return {ok:true,provider:'openai',content:'OK'};
+  };
+  registerCreatorConversation({use:fn=>{handler=fn;}},{botCreatorTelegramUserId:1},{},'private',{complete});
+  const run=async(i,text)=>handler({update:{update_id:i},chat:{id:1,type:'private'},from:{id:1},
+    message:{text,message_id:i},reply:async t=>{answer=t;return {message_id:i+100};}},async()=>{});
+  await run(1,'Какие у нас рилсы сегодня надо снять?');
+  if(answer.includes('https://content.vernatunspeakclub.com/plan')&&!answer.includes('недоступен')){
+    console.log('SECRETARY plan OK');
+    await run(2,'Сводка Ситцентра, регистрации на встречи, черновики и прототипы Студии');
+    for(const key of checks)console.log('SECRETARY '+key+' OK');
+  }else console.log('SECRETARY plan unavailable');
+} catch { console.log('SECRETARY probe unavailable'); }
 const agent=createTelegramProxyAgent(env.telegramProxyUrl);
 const api=new Telegram(env.botToken,agent ? {agent} : {});
 try {
@@ -477,6 +499,7 @@ process.exit(0);
     for line in result.splitlines():
         if re.fullmatch(r'PACKET (?:meeting-discussions|manual-meeting-questions) [a-z_]{1,25} [a-z0-9-]{1,25} [a-z_]{1,35} (?:reviewed|unverified) [0-9] [0-9]{1,6}',line): report(line)
     for item in result.splitlines():
+        if re.fullmatch(r'SECRETARY (plan|growth|instagram|meetings|studio|references|drafts|probe) (OK|unavailable)',item): report(item)
         if item in ('EDITORIAL NOTE_MATCH','EDITORIAL NOTE_CHANGED'): report(item)
         if re.fullmatch(r'ANNOUNCEMENT_FOUND (MATCH|OTHER) [0-9T:-]+',item): report(item)
     report('GUIDANCE','voice_ready' if 'VOICE_READY' in result else 'voice_unavailable',next((k for k in ('FOCUS_PRESENT','FOCUS_EMPTY','FOCUS_HEADER') if k in result),'sheet_unavailable'))
