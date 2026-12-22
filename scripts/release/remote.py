@@ -324,7 +324,7 @@ def inspect_editorial():
                 if start.is_file() and receipt.is_file() and not start.is_symlink() and not receipt.is_symlink():
                     report('EDITORIAL delivery seconds',round(receipt.stat().st_mtime-start.stat().st_mtime))
             report('EDITORIAL revision',revision,'food markers',sum(len(food.findall(x)) for x in parts),'body blocks',sum(bool(food.search(b.get('text',''))) for b in blocks[:-8]),'preview', (entry/f'preview-{revision}.json').is_file())
-            if revision==12:
+            if revision==13:
                 report('EDITORIAL preset matches',entry.name=='V-202612-ART-222000' and ' '.join(json.loads(meta.read_bytes())['title'].casefold().split())=='пока мы вместе')
             if article.get('ownerChoice') is True:
                 report('EDITORIAL owner choice','notes', (entry/f'notes-{revision}.json').is_file(), 'images',len(photos))
