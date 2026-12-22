@@ -366,6 +366,7 @@ class MagazineTests(unittest.TestCase):
         self.assertEqual(self.steps.count(produce.WRITER),2)
         self.assertEqual(self.steps.count(produce.EDITOR),2)
         self.assertEqual(deadlines[0],deadlines[1])
+        self.assertEqual(read(self.work/'editor-budget-0.json')['return'],1)
         self.assertNotIn(produce.REPAIR,self.steps)
         a=read(self.work/'ready.json')
         self.assertEqual(a['title'],'Что показал опрос в Ереване')
@@ -875,10 +876,71 @@ class MagazineTests(unittest.TestCase):
         self.assertEqual(self.steps.count(produce.EDITOR),1)
         self.assertEqual(read(self.work/'state.json')['stage'],'choice')
 
-    def test_broken_author_repair_cannot_repeat(self):
+    def test_continue_interrupted_brief_in_new_window(self):
+        cache=dict(editorRequest='abc',editorCycle=0,corrections=['Сверить источник'])
+        budget=produce.EditorialBudget(self.work,1)
+        budget.start_author(cache)
+        budget.accept_author(cache)
+        self.assertEqual(cache,dict(corrections=['Сверить источник']))
+        self.assertEqual(budget.counts,{'author':1})
+
+    def test_pre_review_retries_preserve_editor_return(self):
+        brief=['Сверить дату с первоисточником']
+        def run(task,data,images=()):
+            if task==produce.WRITER:
+                self.assertFalse(data['editorFeedback'])
+                if task not in self.steps:
+                    self.steps.append(task)
+                    return {'blocks':[]},'broken'
+                self.assertTrue(data['localValidation'])
+            if task==produce.EDITOR and produce.REPAIR not in self.steps:
+                self.assertFalse(data['followUp'])
+                if task not in self.steps:
+                    self.steps.append(task)
+                    return dict(remarks=[]),'broken-check'
+                self.steps.append(task)
+                return dict(self.flags,facts=False,remarks=brief),'editor'
+            if task==produce.REPAIR:
+                self.assertEqual(data['editorFeedback'],brief)
+                counts=read(self.work/'editor-budget-0.json')
+                self.assertEqual(counts['reviews'],1)
+                self.assertNotIn('return',counts)
+            return self.ai(task,data,images)
+        with patch.object(produce,'run',run):
+            produce.run_window(self.d,self.meta,requested(self.d),self.work,0,0)
+        self.assertTrue(read(self.work/'ready.json')['reviewedByEditor'])
+        self.assertEqual(self.steps.count(produce.REPAIR),1)
+        self.assertEqual(read(self.work/'editor-budget-0.json'),
+            {'author':1,'technicalRetries':1,'reviews':2,'checkRetries':1,'return':1})
+
+    def test_editor_describes_gap_before_return(self):
+        def run(task,data,images=()):
+            if task==produce.EDITOR and task not in self.steps:
+                self.steps.append(task)
+                return dict(self.flags,copy=False,flowBreak=True,remarks=['Как из опроса следует вывод?']),'editor'
+            if task==produce.REPAIR:
+                self.assertIn('blocks',data['fields'])
+                self.assertEqual(data['editorFeedback'],['Как из опроса следует вывод?'])
+                if task not in self.steps:
+                    self.steps.append(task)
+                    return dict(title=self.draft['title'],blocks=[]),'malformed'
+                self.assertNotIn('return',read(self.work/'editor-budget-0.json'))
+                self.steps.append(task)
+                blocks=[dict(b) for b in self.draft['blocks']]
+                blocks[-1]['text']='Ответы участников объясняют эту разницу. '+blocks[-1]['text']
+                return dict(self.draft,blocks=blocks),'repair'
+            return self.ai(task,data,images)
+        with patch.object(produce,'run',run):
+            produce.run_window(self.d,self.meta,requested(self.d),self.work,0,0)
+        self.assertTrue(read(self.work/'ready.json')['reviewedByEditor'])
+        self.assertEqual(self.steps.count(produce.REPAIR),2)
+        self.assertEqual(read(self.work/'editor-budget-0.json')['return'],1)
+
+    def test_broken_author_repair_retries_same_request_only(self):
+        attempts=[]
         def broken(task,data,images=()):
             if task==produce.REPAIR:
-                self.steps.append(task)
+                attempts.append((read(self.work/'editor-budget-0.json')['pending'],data['editorFeedback']))
                 raise produce.StageError('timeout')
             return self.ai(task,data,images)
         self.flags['facts']=False
@@ -886,7 +948,10 @@ class MagazineTests(unittest.TestCase):
         with patch.object(produce,'run',broken):
             with self.assertRaises(produce.StageError): produce.generate(self.meta,job,self.work)
             produce.run_window(self.d,self.meta,job,self.work,1,0)
-        self.assertEqual(self.steps.count(produce.REPAIR),1)
+            produce.run_window(self.d,self.meta,job,self.work,2,0)
+        self.assertEqual(len(attempts),2)
+        self.assertEqual(attempts[0],attempts[1])
+        self.assertNotIn('return',read(self.work/'editor-budget-0.json'))
         self.assertEqual(read(self.work/'state.json')['stage'],'choice')
 
     def test_photo_retry_preserves_text(self):

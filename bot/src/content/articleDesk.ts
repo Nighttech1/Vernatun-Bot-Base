@@ -481,19 +481,12 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       const v=await loadVersion(root,m.id);
       if (!isReview(v)) return;
       const d=await read(named(v,"decision"));
-      // Retry the owner's interrupted benchmark once, in an isolated generation.
-      if(m.id==="V-202612-ART-222000" && normalize(m.title)==="пока мы вместе" &&
-          v.article.revision===13 && ownerDraft(v) && d?.action==="changes" && d.scope==="fresh" &&
-          d.genre==="info" && d.hash===v.hash && (await read(named(v,"preview")))?.hash===v.hash &&
-          await generation(v.dir,13,d)===1 && !await read(path.join(v.dir,"article-retry-14-0-fresh-1.json"))) {
-        const state=await read(path.join(v.dir,"article-status.json"));
-        if(state?.revision===14 && state.generation===1 && state.cycle===0 && state.stage==="paused" &&
-           !await read(named(v,"telegram")) && !await read(named(v,"site")) && !await read(named(v,"telegram-sending"))) {
-          if(await once(path.join(v.dir,"article-fresh-13-2.json"),{...stamp(v),at:Date.now(),action:"changes",scope:"fresh",genre:"info"})){
-            await progress(m);
-          }
-          return;
-        }
+      // Restore the editorial pass lost to a pre-review retry in the delivered draft.
+      if(!d && m.id==="V-202612-ART-222000" && normalize(m.title)==="пока мы вместе" &&
+          v.article.revision===14 && ownerDraft(v) && (await read(named(v,"preview")))?.hash===v.hash &&
+          !await read(named(v,"telegram")) && !await read(named(v,"site")) && !await read(named(v,"telegram-sending"))) {
+        if(await decide(v,undefined,false,true)) await progress(m);
+        return;
       }
       if (!d) await preview(v);
       else if (d.action==="approve") {
