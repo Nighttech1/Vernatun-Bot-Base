@@ -327,10 +327,28 @@ def inspect_editorial():
                 if start.is_file() and receipt.is_file() and not start.is_symlink() and not receipt.is_symlink():
                     report('EDITORIAL delivery seconds',round(receipt.stat().st_mtime-start.stat().st_mtime))
             report('EDITORIAL revision',revision,'food markers',sum(len(food.findall(x)) for x in parts),'body blocks',sum(bool(food.search(b.get('text',''))) for b in blocks[:-8]),'preview', (entry/f'preview-{revision}.json').is_file())
-            if revision==14:
-                decision=entry/'decision-14.json'
-                if decision.is_file() and not decision.is_symlink():
-                    report('EDITORIAL pending seconds',round(time.time()-decision.stat().st_mtime))
+            if revision in (16,17):
+                vote=entry/'decision-16.json'
+                state=entry/'article-status.json'
+                retry=entry/'article-retry-17-1.json'
+                if vote.is_file() and not vote.is_symlink():
+                    request=json.loads(vote.read_bytes())
+                    report('EDITORIAL question request',request.get('scope')=='owner' and str(request.get('comment','')).strip().lower()=='обнови только вопросы')
+                if revision==16 and state.is_file() and not state.is_symlink():
+                    st=json.loads(state.read_bytes())
+                    report('EDITORIAL question paused',st.get('stage')=='paused','format',st.get('reason')=='format',
+                           'cycle',st.get('cycle') if type(st.get('cycle')) is int else -1,'retry',retry.is_file())
+                prior=entry/'article-16.json'
+                if revision==17 and prior.is_file() and not prior.is_symlink():
+                    old=json.loads(prior.read_bytes())
+                    def fixed(a):
+                        return [a.get(k) for k in ('title','description','tag','genre','slug','sources')]+[
+                            {k:v for k,v in b.items() if k not in ('file','url')} for b in a['blocks'][:-14]]
+                    report('EDITORIAL question result','fixed',fixed(old)==fixed(article),
+                           'changed pairs',sum(all(x!=y for x,y in zip(old['blocks'][-14+i:][:2],blocks[-14+i:][:2])) for i in range(0,14,2)))
+                    receipt=entry/'preview-17.json'
+                    if retry.is_file() and receipt.is_file():
+                        report('EDITORIAL question retry seconds',round(receipt.stat().st_mtime-retry.stat().st_mtime))
             if article.get('ownerChoice') is True:
                 report('EDITORIAL owner choice','notes', (entry/f'notes-{revision}.json').is_file(), 'images',len(photos))
             report('EDITORIAL reading',count,'words', (count+179)//180,'min','published' if (entry/f'telegram-{revision}.json').is_file() else 'not published', 'decided' if (entry/f'decision-{revision}.json').is_file() else 'undecided')
@@ -381,7 +399,7 @@ if desk.upcoming(m):
                 flags={'photos':'фото|кадр|галере|изображ|сним|иллюстр|photo|image','access':'не вижу|не прилож|недоступ|не откры|не получ|невозможно|отсутств','format':'формат|структур','research':'источник|ссылк|проверить|доказ|факт','words':'лекси|словар|слов|b1|b2','translation':'перевод|армянск'}
                 report('EDITORIAL revision feedback',*[k for k,v in flags.items() if re.search(v,why)])
                 st=status_file(job/'state.json')
-                if st and st.get('stage') in ('planning','writing','photos','illustrating','polishing','checking','repair','retry','paused','ready','agenda','choice'):
+                if st and st.get('stage') in ('questions','planning','writing','photos','illustrating','polishing','checking','repair','retry','paused','ready','agenda','choice'):
                     report('EDITORIAL live stage',st['stage'])
                 p=status_file(job/'progress.json')
                 cache=status_file(job/'resume.json')

@@ -664,6 +664,91 @@ class MagazineTests(unittest.TestCase):
         self.assertEqual(desk.media_keys(a),desk.media_keys(updated))
         self.assertNotIn('ownerChoice',updated)
 
+    def question_request(self,choice=True):
+        if choice: original=self.stalled()
+        else:
+            produce.generate(self.meta,requested(self.d),self.work)
+            import_ready(self.d,self.root)
+            original=read(self.d/'article.json')
+        vote=dict(id=self.d.name,revision=1,action='changes',comment='обнови только вопросы',
+                  hash=sha((self.d/'article.json').read_bytes()))
+        if choice: vote['scope']='owner'
+        atomic(self.d/'decision-1.json',vote)
+        work=self.root/(self.d.name+'-2');work.mkdir()
+        return original,requested(self.d),work
+
+    def new_questions(self,task,data,images=()):
+        self.assertFalse(images)
+        self.assertNotIn('Проверить дату',str(data))
+        self.assertNotIn('words',data)
+        if task==produce.NEW_QUESTIONS:
+            return dict(questions=[dict(hy=f'Ի՞նչ եք հիշում {i}։',ru=f'Что вы помните о встрече {i}?') for i in range(7)],
+                        title='Нельзя изменить',blocks=[],sources=[]),'new'
+        self.assertEqual(task,produce.CHECK_QUESTIONS)
+        return dict(questions=data['questions']),'proof'
+
+    def test_only_questions_after_failed_generic_edit(self):
+        original,job,work=self.question_request()
+        atomic(work/'state.json',dict(stage='paused',cycle=1,reason='format'))
+        atomic(work/'progress.json',dict(engine=produce.ENGINE,attempts=3,cycle=1))
+        for cycle in (0,1):
+            atomic(self.d/f'article-retry-2-{cycle}.json',dict(id=self.d.name,revision=2,cycle=cycle,generation=0,at=time.time()*1000))
+        self.assertEqual(produce.schedule(self.d,work,2),(0,2))
+        atomic(work/'ready.json',dict(original,title='Устаревшая правка'))
+        import_ready(self.d,self.root)
+        self.assertEqual(read(self.d/'article.json'),original)
+        with patch.object(produce,'run',self.new_questions),patch.object(produce,'live_focus',side_effect=AssertionError):
+            produce.run_window(self.d,self.meta,job,work,0,2)
+        import_ready(self.d,self.root)
+        new=read(self.d/'article.json')
+        self.assertEqual(new['revision'],2)
+        self.assertEqual(read(self.d/'article-1.json'),original)
+        self.assertEqual(read(self.d/'notes-2.json'),read(self.d/'notes-1.json'))
+        self.assertTrue(new['ownerChoice'])
+        for i in range(14):
+            self.assertNotEqual(original['blocks'][-1-i],new['blocks'][-1-i])
+        for b in new['blocks'][:-14]:
+            if b['type']=='image':
+                self.assertEqual(sha((self.d/b['file']).read_bytes()),b['sha256'])
+                b['file']=b['url']=b['file'].replace('media/v2-','media/v1-')
+        self.assertEqual(dict(new,revision=1,blocks=new['blocks'][:-14]+original['blocks'][-14:]),original)
+        self.assertIsNone(requested(self.d))
+
+    def test_question_only_also_on_editor_accepted_copy(self):
+        original,job,work=self.question_request(False)
+        with patch.object(produce,'run',self.new_questions):
+            produce.generate(self.meta,job,work)
+        import_ready(self.d,self.root)
+        new=read(self.d/'article.json')
+        self.assertEqual(new['revision'],2)
+        self.assertNotIn('ownerChoice',new)
+        self.assertTrue(new['reviewedByEditor'])
+        self.assertEqual(desk.media_keys(new),desk.media_keys(original))
+
+    def test_question_scope_and_repeats(self):
+        original,job,work=self.question_request()
+        for text in ('только вопросы','Обнови все 7 вопросов!','Замени только вопросы, пожалуйста.'):
+            self.assertTrue(desk.question_job((2,original,text)))
+        for text in ('не меняй вопросы','обнови вопросы и заголовок','обнови только вопросы и словарь',''):
+            self.assertFalse(desk.question_job((2,original,text)))
+        self.assertFalse(desk.question_job((2,original,'обнови только вопросы',1)))
+        with self.assertRaises(ValueError): desk.replace_questions(original,2,self.questions[::-1])
+        with self.assertRaises(ValueError): desk.replace_questions(original,2,self.questions[:-1])
+        with patch.object(produce,'run',self.new_questions):
+            produce.generate(self.meta,job,work)
+        atomic(self.d/'article-retry-2-0.json',dict(id=self.d.name,revision=2,cycle=0))
+        import_ready(self.d,self.root)
+        self.assertEqual(read(self.d/'article.json'),original)
+
+    def test_bad_questions_keep_original(self):
+        original,job,work=self.question_request()
+        with patch.object(produce,'run',return_value=({'questions':[]},'same')):
+            produce.run_window(self.d,self.meta,job,work,0,0)
+        import_ready(self.d,self.root)
+        self.assertEqual(read(self.d/'article.json'),original)
+        self.assertEqual(read(work/'state.json')['reason'],'questions')
+        self.assertFalse((self.d/'decision-2.json').exists())
+
     def test_owner_remarks_only(self):
         a=self.stalled()
         atomic(self.d/'decision-1.json',dict(id=a['id'],revision=1,scope='owner',action='changes',comment='Смени заголовок',hash=desk.sha((self.d/'article.json').read_bytes())))
