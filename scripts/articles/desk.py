@@ -152,7 +152,7 @@ def requested(d):
             return rev+1,a,'Сохрани тему и удачные места текста, обнови иллюстрации и языковые блоки.'
         if word_count(a)>MAX_WORDS: return rev+1,a,shorten(word_count(a))
         if launched and a.get('topicChecked') is not True and upcoming(read(d/'meta.json')):
-            return rev+1,a,'Напиши заново по текущему пояснению встречи. Раскрой смысл темы через людей и их истории. Не повторяй старый сюжет.'
+            return rev+1,a,'Напиши заново по текущему пояснению встречи. Выбери подходящий жанр и новый армянский пример, который лучше всего раскрывает смысл темы.'
     return None
 def upcoming(meta):
     match=MEETING_ID.fullmatch(meta.get('id',''))

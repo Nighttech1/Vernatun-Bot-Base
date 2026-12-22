@@ -205,6 +205,9 @@ class MagazineTests(unittest.TestCase):
             first=run.call_args_list[0].args
             self.assertEqual(first[0],produce.WRITER)
             self.assertEqual(first[1]['previous'],{})
+            self.assertTrue(first[1]['newArticle'])
+            self.assertEqual(first[1]['recentAngles'][0]['title'],original['title'])
+            self.assertNotIn(original['description'],str(first[1]))
             self.assertNotIn('Старый портрет',str(first[1]))
         self.assertIn(produce.EDITOR,self.steps)
         self.assertNotIn(produce.VISUAL_PLAN,self.steps)
@@ -241,6 +244,97 @@ class MagazineTests(unittest.TestCase):
         self.assertIsNone(produce.schedule(self.d,work,1,1))
         atomic(self.d/'article-retry-1-0-fresh-1.json',record)
         self.assertEqual(produce.schedule(self.d,work,1,1),(0,1))
+    def test_open_formats_and_statistics(self):
+        for prompt in (produce.WRITER,produce.REPAIR,produce.EDITOR):
+            self.assertNotRegex(prompt.casefold(),r'вернатун|туманян|литературного кружка')
+            self.assertIn('любом жанре',prompt)
+            self.assertIn('выборку',prompt)
+            self.assertIn('исходную таблицу',prompt)
+        self.assertIn('facts=false',produce.EDITOR)
+        self.assertIn('малоизвестный факт',produce.WRITER)
+        self.assertIn('опросов',produce.WRITER)
+
+    def test_history_without_old_body_or_private_data(self):
+        def old(key,title):
+            return dict(id=key,revision=4,title=title,reviewedByEditor=True,
+                        description='Внутренний лид',focus='закрыто',sources=[dict(url='https://private.invalid/')],
+                        blocks=[dict(type='p',text='Прежний текст'),dict(type='h2',text='Язык детства')])
+        last=old(self.d.name,'У кого собирались по четвергам')
+        last['blocks'][0]['text']='В Тифлисе литературный кружок «Вернатун» собрал писателей.'
+        atomic(self.d/'article-3.json',last)
+        atomic(self.d/'article-2.json',old(self.d.name,'Игры во дворах'))
+        for day in ('01','02','03','04','05','23'):
+            folder=self.root/f'V-209912-ART-{day}2000'
+            folder.mkdir()
+            atomic(folder/'article.json',old(folder.name,'Наблюдение '+day))
+        (self.root/'V-209912-ART-042000'/'article.json').write_text('invalid')
+        with patch.object(produce,'ROOT',self.root):
+            angles=produce.recent_angles(self.meta,last)
+        self.assertEqual(angles[0],dict(subject='история литературного объединения в Тифлисе'))
+        self.assertEqual(angles[1]['title'],'Игры во дворах')
+        self.assertEqual(len(angles),6)
+        self.assertIn('Наблюдение 05',str(angles))
+        self.assertNotRegex(str(angles),'Прежний|частн|закрыто|Внутренний|private|Вернатун|Наблюдение 23')
+
+    def test_group_can_have_an_indirect_headline(self):
+        def summary(text):
+            return produce.angle_summary(dict(title='На верхнем этаже',blocks=[dict(type='p',text=text)]))
+        self.assertIn('subject',summary('Ованес Туманян созвал литературный кружок в Тифлисе.'))
+        self.assertNotIn('subject',summary('Книга Ованеса Туманяна вышла в новом переводе.'))
+        self.assertNotIn('subject',summary('Разговорный клуб Вернатун собирается по вторникам.'))
+
+    def test_repeat_sends_writer_back_for_new_angle(self):
+        deadlines=[]
+        clock=[time.time()-70]
+        def run(task,data,images=()):
+            if task==produce.EDITOR:
+                deadlines.append(read(self.work/'resume.json')['searchUntil'])
+                if len(deadlines)==1:
+                    clock[0]+=70
+                    self.steps.append(task)
+                    return dict(self.flags,angleFit=False,remarks=['Тот же эпизод']),'review'
+            if task==produce.WRITER and deadlines:
+                self.assertIn('Тот же эпизод',data['editorFeedback'])
+                self.assertEqual(data['previous'],{})
+                self.draft['title']='Что показал опрос в Ереване'
+            return self.ai(task,data,images)
+        with patch.object(produce,'run',run),patch.object(produce.time,'time',side_effect=lambda:clock[0]):
+            produce.generate(self.meta,requested(self.d),self.work)
+        self.assertEqual(self.steps.count(produce.POLISH),1)
+        self.assertEqual(self.steps.count(produce.DRAW),1)
+        self.assertEqual(self.steps.count(produce.WRITER),2)
+        self.assertEqual(self.steps.count(produce.EDITOR),2)
+        self.assertEqual(deadlines[0],deadlines[1])
+        self.assertNotIn(produce.REPAIR,self.steps)
+        a=read(self.work/'ready.json')
+        self.assertEqual(a['title'],'Что показал опрос в Ереване')
+        self.assertNotIn('recentAngles',a)
+
+    def test_no_forced_change_for_explicit_topic_or_correction(self):
+        self.focus='История литературного кружка Вернатун'
+        with patch.object(produce,'run',side_effect=self.ai) as run:
+            produce.generate(self.meta,requested(self.d),self.work)
+            self.assertEqual(run.call_args_list[0].args[1]['topic']['focus'],self.focus)
+        import_ready(self.d,self.root)
+        vote=dict(id=self.d.name,revision=1,hash=sha((self.d/'article.json').read_bytes()),
+                  action='changes',comment='Исправь только перевод')
+        atomic(self.d/'decision-1.json',vote)
+        self.flags.pop('angleFit')
+        work=self.root/(self.d.name+'-2');work.mkdir()
+        with patch.object(produce,'run',side_effect=self.ai) as run:
+            produce.generate(self.meta,requested(self.d),work)
+            data=run.call_args_list[0].args[1]
+            self.assertFalse(data['newArticle'])
+            self.assertNotIn('recentAngles',data)
+            self.assertEqual(data['previous']['title'],self.draft['title'])
+            self.assertTrue((work/'ready.json').exists())
+
+    def test_unconfirmed_angle_cannot_be_approved(self):
+        self.flags.pop('angleFit')
+        with self.assertRaises(produce.StageError):
+            produce.generate(self.meta,requested(self.d),self.work)
+        self.assertFalse((self.work/'ready.json').exists())
+
     def test_delay(self):
         self.assertEqual(requested(self.d)[0],1)
         atomic(self.d/'article-request.json',dict(self.request,mode='auto',due=50000))
