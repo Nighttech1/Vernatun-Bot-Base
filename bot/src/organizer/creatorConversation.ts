@@ -196,12 +196,12 @@ function factoryClient(get:Reader) {
   const deadline=AbortSignal.timeout(12500);
   const sessions=new Map<string,Promise<string>>();
   async function request(route:string,cookie="",open=false) {
-    const headers:Record<string,string>={Accept:"application/json"};
+    const headers:Record<string,string>={Accept:"application/json","Cache-Control":"no-store"};
     if (cookie) headers.Cookie=cookie;
     if (open) Object.assign(headers,{Origin:factory,"Content-Type":"application/json"});
     const res=await get(factory+"/api/"+route,{
       method:open?"POST":"GET",body:open?'{"publicDevelopment":true}':undefined,
-      headers,redirect:"error",cache:"no-store",signal:deadline,
+      headers,redirect:"error",signal:deadline,
     });
     if (!res.ok || !res.body || !res.headers.get("content-type")?.includes("application/json")) throw Error("factory_unavailable");
     const reader=res.body.getReader(), chunks:Buffer[]=[];
