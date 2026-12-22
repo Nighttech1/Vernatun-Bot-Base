@@ -272,6 +272,11 @@ def inspect_editorial():
     root=Path('/var/lib/vernatun-articles')
     require(root.is_dir() and root.resolve()==root and root.stat().st_mode&stat.S_ISGID,'article spool')
     report('EDITORIAL timers ready')
+    for unit in TIMERS:
+        try:
+            timing=command('systemctl','show',unit,'-p','TimersMonotonic','--value')
+            report('EDITORIAL interval',unit,*re.findall(r'OnUnit(?:In)?ActiveUSec=([0-9.]+(?:ms|s|min))',timing,re.I))
+        except Exception: report('EDITORIAL interval unavailable')
     article_probe()
     for service in ['vernatun-article-import','vernatun-article-author']:
         state=command('systemctl','show',service,'-p','Result','-p','ActiveState','--value').splitlines()
@@ -363,6 +368,17 @@ if desk.upcoming(m):
                     report('EDITORIAL live stage',st['stage'])
                 p=status_file(job/'progress.json')
                 cache=status_file(job/'resume.json')
+                # Only emit fixed check names and intervals, never free-form remarks or paths.
+                keys='angleFit facts images captions layout copy meeting armenian focusUsed noFoodDrift questions translations vocabulary feedbackApplied'.split()
+                checks=sorted((f for f in job.glob('review-*.json') if not f.is_symlink() and f.is_file()),key=lambda f:f.stat().st_mtime)
+                for index,f in enumerate(checks[-6:],1):
+                    data=status_file(f)
+                    report('EDITORIAL pass',index,'age seconds',int(now-f.stat().st_mtime),
+                           'remarks',bool(data.get('remarks')),'failed',*[k for k in keys if data.get(k) is False],
+                           'missing',*[k for k in keys if k not in data])
+                fields=cache.get('fields') or cache.get('initial') or []
+                report('EDITORIAL pending',*[k for k in ('title','description','blocks','sources','words','questions') if k in fields],
+                       'local validation',bool(cache.get('hint')),'draw',bool(cache.get('draw')))
                 planned=[b for b in cache.get('draft',{}).get('blocks',[]) if b.get('type')=='image']
                 if cache.get('locked') and planned and st.get('stage')!='ready':
                     # Report only availability and broad categories, never user text.
