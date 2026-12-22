@@ -1,5 +1,5 @@
 """One writer per timer invocation. Never writes approval records or contacts Telegram."""
-from desk import (allowance,expires,window,WindowClosed,WINDOW,ISSUES,generation,fresh_number,job_dir,check_new_copy,illustrated,PHOTO_POLICY,checked_gallery,details,check_subject,excerpt,image_only,image_feedback,text_payload,media_keys,WORD,ROOT,JOBS,TAGS,CAUSES,atomic,read,dirs,requested,require,validate,sha,today,upcoming,sources,lesson,FORMAT,valid_media,make_caption,word_count,MAX_WORDS,shorten,live_focus,culinary_topic,food_drift,focus_signature)
+from desk import (job_genre,allowance,expires,window,WindowClosed,WINDOW,ISSUES,generation,fresh_number,job_dir,check_new_copy,illustrated,PHOTO_POLICY,checked_gallery,details,check_subject,excerpt,image_only,image_feedback,text_payload,media_keys,WORD,ROOT,JOBS,TAGS,CAUSES,atomic,read,dirs,requested,require,validate,sha,today,upcoming,sources,lesson,FORMAT,valid_media,make_caption,word_count,MAX_WORDS,shorten,live_focus,culinary_topic,food_drift,focus_signature)
 import contextvars,signal,stat,hashlib,json,os,subprocess,tempfile,time,re,urllib.parse
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -21,7 +21,8 @@ def remaining(limit):
 
 def run(task,data,images=()):
     drawing=task==DRAW
-    language=task==REPAIR and set(data['fields'])<=set(('words','questions'))
+    language=task.startswith(REPAIR) and set(data['fields'])<=set(('words','questions'))
+    if language: task=REPAIR
     args=[BIN,'exec','--skip-git-repo-check','--ephemeral','--sandbox','workspace-write' if drawing else 'read-only',
           '--enable' if drawing else '--disable','image_generation','--json','-c','features.shell_tool=false',
           '-c','web_search="disabled"' if drawing or task==POLISH or language else 'web_search="live"','-c','model_reasoning_effort="low"']
@@ -143,7 +144,24 @@ def web_photos(queries,used,nonculinary,limit=2):
     return found
 
 
-ANGLE="""Тему встречи можно раскрывать в любом жанре и через любую сферу жизни. Обязательны смысл темы и содержательная связь с армянами, Арменией или диаспорой. Не выводи сюжет из названия издания или принадлежности читателей к клубу. У любимых героев и известных объединений нет приоритета.
+GENRE_BRIEFS={
+    'feature':"""Художественно-публицистический очерк. Найди документированный эпизод в жизни человека, семьи или сообщества, который раскрывает тему встречи. Выбери непривычную деталь из письма, воспоминания, интервью или предмета. Открой очерк действием в конкретном месте и времени. Что герой хотел сделать, какое препятствие возникло и что изменилось после его решения? В середине дай исторический или современный контекст ровно в объёме, который меняет смысл сцены. Затем вернись к исходной детали, чтобы читатель увидел её иначе. Дай фактам говорить за людей. Чужие мысли, диалоги, запахи и жесты допустимы, только если они есть в первоисточнике. Различай воспоминание очевидца и установленный факт. Для кадра найди героя, упомянутый предмет или точное место действия. Проверка жанра — можно назвать сцену, поворот и их связь с темой.""",
+    'info':"""Информационная журнальная статья. Сформулируй один измеримый вопрос о жизни армян в Армении или диаспоре по теме встречи. Проверь официальную статистику, открытые таблицы или первичные отчёты опросов. Открой материал самым неожиданным подтверждённым результатом. В первых двух абзацах дай ясный ответ на вопрос. Приведи 2–3 содержательных числовых показателя, сравни сопоставимые группы, годы или ответы на один вопрос. Для каждой цифры укажи в тексте, кто и когда измерял, где, среди кого и что означает знаменатель. Для опроса укажи размер выборки, если он опубликован. Различай проценты и процентные пункты. Не используй год или размер выборки вместо самого результата. Рядом с цифрами дай конкретный проверяемый пример из армянской жизни. Поясни, что данные позволяют заключить и чего по ним узнать нельзя. Заверши наблюдением, которое возвращает читателя к первой цифре. Сюжет о герое и советы здесь не нужны. Если надёжных цифр мало, смени измеримый вопрос в пределах темы. Для каждого показателя нужна прямая ссылка в sources на отчёт или таблицу. Иллюстрация должна раскрывать описанный пример, никакой выдуманной инфографики. Проверка жанра — читатель может повторить ключевой вывод и найти обе цифры в источниках.""",
+    'guide':"""Практический гайд. Выбери один реальный результат, ради которого читателю захочется сохранить статью. Укажи в лиде, кому пригодится инструкция и что получится в итоге. Начни с условий старта, затем проведи через 3–5 последовательных шагов. Каждый шаг озаглавь глаголом в h2, поясни конкретное действие, нужный материал или фразу и способ понять, что всё получилось. Проведи один армянский пример через всю последовательность. Если предлагаешь реплику, покажи естественное произношение или поясни, кому уместно её сказать. Разбери типичное затруднение и предложи запасной вариант. Проверь актуальность ресурсов и доступность предложенных действий. В финале дай способ проверить результат. Для иллюстрации выбери предмет или этап, помогающий выполнить действие. Проверка жанра — читатель может пройти шаги без догадок, а каждый из них приближает к обещанному результату.""",
+    'list':"""Подборка или рейтинг. Определи конкретный повод для выбора и объясни в лиде, для кого отобраны позиции и по какому критерию. Дай 3–5 реально существующих вариантов, каждый под отдельным h2. У каждого пункта должны быть проверяемая деталь, особенность, связь с армянской жизнью и подсказка, кому он подойдёт. Сравнивай по одинаковым признакам. Ссылки на каталоги или исследования должны вместе подтверждать все позиции. Рейтинг допустим лишь при общем измеримом показателе, одном периоде и надёжном источнике для всех мест. В остальных случаях сделай авторскую подборку без ложной иерархии, объясни порядок. Заверши коротким ориентиром, с чего начать в разных обстоятельствах. Покажи на иллюстрации конкретный пункт возле его описания. Проверка жанра — пункты самостоятельны, отличаются друг от друга и помогают сделать выбор.""",
+    'case':"""Разбор или кейс. Выбери конкретное документированное решение, проект, событие или практику в армянской среде. Сформулируй в лиде загадку результата, которую объяснишь читателю. Покажи исходные условия, действующих лиц и ограничения. Восстанови последовательность решений и разъясни механизм каждого важного изменения. Сопоставь результат с исходной точкой на одинаковых условиях, используя проверяемые свидетельства или цифры. Отдельно укажи, где факт, где интерпретация и какие ещё причины могли повлиять. Рассмотри хотя бы одно альтернативное объяснение или решение. Не приписывай людям мотивы без источника. В финале укажи, что из этого случая применимо в другом сообществе и при каких условиях вывод перестаёт работать. Для иллюстрации выбери материальное свидетельство случая. Проверка жанра — читатель понимает механизм, результат и пределы применимости вывода."""
+}
+
+def genre_task(task,genre):
+    if not genre: return task
+    review=task==EDITOR
+    task+='\nОбязательный жанр. '+GENRE_BRIEFS[genre]+' Название жанра и служебные требования в статью не включай.'
+    if review:
+        task=task.replace('{"angleFit":true','{"genreFit":true,"angleFit":true')
+        task+=' Проверь соответствие материала выбранному жанру. В JSON добавь genreFit со значением true или false. Если критерии не выполнены, укажи конкретные недостающие элементы в remarks.'
+    return task
+
+ANGLE="""Если genre задан, соблюдай выбранный жанр во всех правках. Без выбора владельца тему можно раскрывать в любом жанре. Доступна любая сфера жизни. Обязательны смысл темы и содержательная связь с армянами, Арменией или диаспорой. Не выводи сюжет из названия издания или принадлежности читателей к клубу. У любимых героев и известных объединений нет приоритета.
 recentAngles — краткая сводка уже использованных примеров, а не задание повторить их. При newArticle=true ищи самостоятельный ракурс. Пересказ того же эпизода с другим заголовком или через другого участника остаётся повтором. При явно заданной теме, месте или герое сохрани их, найди новое наблюдение или другой вопрос к материалу. При точечной правке сохраняй замысел автора, если владелец не просил сменить его."""
 DATA_RULE="""Для статистики и опросов проверяй исходную таблицу или отчёт, год, территорию, кого считали и что измеряли. Передай масштаб и границы вывода в самом тексте. Различай жителей Армении, этнических армян и участников конкретного опроса в диаспоре. Не обобщай выборку на всех армян, не подменяй связь причинностью. Не придумывай числа. Без надёжных данных смени пример."""
 STYLE=ANGLE+'\n'+DATA_RULE+"""
@@ -151,8 +169,8 @@ STYLE=ANGLE+'\n'+DATA_RULE+"""
 В центре тема из topic.title и точный смысл topic.focus. Пустое пояснение допускает опору на заголовок. Не цитируй внутренние заметки, не раскрывай планы ведущего, не передавай их поисковику.
 Прежде чем писать, мысленно сравни несколько принципиально разных способов раскрыть тему. Выбери самый любопытный для читателя и лучше всего подтверждённый. Подойдёт неожиданная цифра из исследования, малоизвестный факт, сравнение поколений или сообществ, языковое явление, современная практика, событие, место, вещь, чья-то история или собственная находка. Это примеры без квот и обязательного чередования. Не нужен обязательный герой, биография или исторический экскурс. В статью включи только выбранный ракурс.
 Начни с цепляющей читателя точной детали, неожиданного результата, фразы или сцены, подтверждённой источником. Возможную ситуацию честно обозначь как воображаемую. Не выдумывай людей, цитаты, биографии и репортаж от первого лица.
-Через два-три абзаца дай почувствовать, почему это важно читателю. Разверни мысль через конкретное проверяемое наблюдение из армянской жизни. Если в основе цифра, объясни простыми словами, что за ней стоит и чем она меняет привычный взгляд. Покажи противоречие или поворот. Концовка возвращает к детали или меняет взгляд на неё, без морали и призыва написать комментарий.
-Сохраняй живой журнальный ритм. Чередуй короткие и развёрнутые фразы. Вычеркни вводные клише, канцелярит, повтор лида, декоративные обобщения, штампы о диаспоре, риторические противопоставления и списки советов. Подзаголовки с характером, взрослый дружелюбный тон.
+Через два-три абзаца дай почувствовать, почему это важно читателю. Разверни мысль через конкретное проверяемое наблюдение из армянской жизни. Если в основе цифра, объясни простыми словами, что за ней стоит и чем она меняет привычный взгляд. В очерке покажи противоречие или поворот. Концовка возвращает к детали или меняет взгляд на неё, без морали и призыва написать комментарий.
+Сохраняй живой журнальный ритм. Чередуй короткие и развёрнутые фразы. Вычеркни вводные клише, канцелярит, повтор лида, декоративные обобщения, штампы о диаспоре, риторические противопоставления. Подзаголовки с характером, взрослый дружелюбный тон.
 Если culinary=false, полностью исключи еду, кафе, застолья и напитки из сюжета, метафор, изображений и вопросов. Упоминание тоста в заметках не задаёт тему.
 Сверь факты, даты и армянские примеры по открытым источникам. Дай 2–3 разные действующие прямые ссылки HTTPS, включая первоисточник. В sources только материалы, подтверждающие факты текста. Исключи отдельные изображения и их карточки. Не копируй чужие формулировки. Исключи непроверяемые детали.
 Основной текст 260–340 слов, с заголовком и лидом. Не меньше 1100 знаков в blocks. Весь выпуск включая обе языковые версии вопросов, подписи, словарь и источники строго до 720 слов. Цель 550–630. Учитывай замечания владельца.
@@ -290,7 +308,7 @@ def assemble(meta,rev,draft,gallery,context,*,locked=False,text_only=False):
     slug=re.sub('[^a-z0-9]+','-',str(draft.get('slug','')).lower()).strip('-')[:75].rstrip('-') or 'vernatun'
     return dict(id=meta['id'],revision=rev,format=FORMAT,title=clean['title'].strip(),tag=meta['tag'],
         description=clean['description'].strip(),blocks=blocks,sources=clean['sources'],slug=slug+'-'+meta['id'].lower(),
-        briefVersion=context,focusApplied=bool(meta['focus']))
+        briefVersion=context,focusApplied=bool(meta['focus']),**({'genre':meta['genre']} if meta.get('genre') else {}))
 
 def validate_draft(a,meta):
     if food_drift(a,meta): raise ValueError('food')
@@ -571,7 +589,7 @@ def reset_story(cache):
 
 class Superseded(Exception): pass
 
-ISSUE_TEXT=dict(angleFit='Ракурс повторяется',facts='Проверить факты и источники',images='Проверить иллюстрации',
+ISSUE_TEXT=dict(genreFit='Привести материал к выбранному жанру',angleFit='Ракурс повторяется',facts='Проверить факты и источники',images='Проверить иллюстрации',
     captions='Уточнить подписи',layout='Проверить композицию',copy='Доработать текст',meeting='Сверить с темой',
     armenian='Проверить армянский текст',focusUsed='Сверить с направлением встречи',noFoodDrift='Проверить отклонение от темы',
     questions='Проверить вопросы',translations='Сверить перевод',vocabulary='Пересмотреть словарь',feedbackApplied='Проверить внесённые правки')
@@ -642,7 +660,7 @@ def revise_copy(old,work,rev,assignment,cache,meta,context):
     draft=photo_plan(old,dict(slots=slots))
     patch,writer=({},'existing-copy')
     if assignment.get('ownerFeedback') or assignment.get('editorFeedback'):
-        patch,writer=run(TARGETED,dict(assignment,draft=draft))
+        patch,writer=run(genre_task(TARGETED,assignment.get('genre')),dict(assignment,draft=draft))
     fixed=changes(draft,patch,('title','description','blocks','words','questions','sources'))
     validate_draft(meeting_copy(fixed),meta)
     cache.update(draft=fixed,writer=writer,gallery=gallery,selected=picks,polish='existing')
@@ -653,6 +671,8 @@ def revise_copy(old,work,rev,assignment,cache,meta,context):
 def generate(meta,job,work,cycle=0,round_no=1,active=None):
     rev,previous,comment=job[:3]
     fresh=generation(job)
+    genre=job_genre(job)
+    if genre: meta=dict(meta,genre=genre)
     mode=job[4] if len(job)>4 else ''
     prior=job[5] if mode=='editor' else {}
     angles=None
@@ -676,10 +696,12 @@ def generate(meta,job,work,cycle=0,round_no=1,active=None):
             atomic(work/'offer.json',dict(invalid=True))
         # Include revision, feedback, source article and image policy in the cache key.
         cache_key=sha(json.dumps([ENGINE,context,rev,previous,comment],sort_keys=True,ensure_ascii=False).encode())
+        if genre: cache_key=sha((cache_key+'|genre|'+genre).encode())
         cache=restore(work,cache_key,rev)
         common=dict(topic=dict(title=meta['title'],focus=note),culinary=culinary_topic(meta),ownerFeedback=comment)
+        if genre: common['genre']=genre
         if fresh:
-            common['ownerFeedback']='Напиши новую журнальную статью с чистого листа. Выбери другой ракурс, новый заход и финал. Можешь полностью сменить жанр. Заново исследуй источники, составь фоторяд, словарь и семь вопросов. Сохрани тему и направление встречи.'
+            common['ownerFeedback']='Напиши новую журнальную статью с чистого листа. Выбери другой ракурс, новый заход и финал. Соблюдай выбранный жанр, если он задан. Заново исследуй источники, составь фоторяд, словарь и семь вопросов. Сохрани тему и направление встречи.'
         old=previous if not fresh and previous.get('briefVersion')==context else {}
         locked=bool(previous and previous.get('format')==FORMAT and image_only(comment))
         if mode=='editor' and set(prior.get('issues',[]))<={'images','captions','layout'} and (
@@ -721,7 +743,7 @@ def generate(meta,job,work,cycle=0,round_no=1,active=None):
                 save()
             if not cache.get('draft'):
                 stage('writing')
-                task=WRITER
+                task=genre_task(WRITER,genre)
                 if mode: task+=' Сохраняй показанную версию previous. Внеси только указанные правки '+('ownerFeedback. Других изменений не вноси.' if mode=='owner' else 'editorFeedback.')
                 draft,writer=run(task,dict(assignment,previous=old,editorFeedback=[] if mode=='owner' else feedback))
                 if draft.get('hold'):
@@ -754,7 +776,7 @@ def generate(meta,job,work,cycle=0,round_no=1,active=None):
                     reviews=sorted(work.glob('review-*.json'),key=lambda f:f.stat().st_mtime)
                     if reviews and reviews[-1].stat().st_mtime>=max((f.stat().st_mtime for f in work.glob('copy-*.json')),default=0):
                         corrections=read(reviews[-1]).get('remarks')
-                patch,repair=run(REPAIR,dict(assignment,draft=draft,fields=fields,
+                patch,repair=run(genre_task(REPAIR,genre),dict(assignment,draft=draft,fields=fields,
                     editorFeedback=corrections or feedback,localValidation=cache.get('hint','')))
                 if patch.get('hold'): raise ValueError('patch_hold')
                 fixed,pending,problem=repair_parts(draft,patch,fields,meta)
@@ -773,7 +795,7 @@ def generate(meta,job,work,cycle=0,round_no=1,active=None):
             if fresh:
                 try: check_new_copy(dict(meeting_copy(draft),format=FORMAT),previous)
                 except ValueError:
-                    remarks=['Выбери другой центральный пример и напиши новый текст. Можно сменить жанр.']
+                    remarks=['Выбери другой центральный пример и напиши новый текст в том же жанре.']
                     cache=reset_story(cache)
                     save()
                     raise
@@ -825,11 +847,12 @@ def generate(meta,job,work,cycle=0,round_no=1,active=None):
             cause='review'
             photos=[work/Path(b['file']).name for b in article['blocks'] if b['type']=='image']
             visual_only=locked and not mode
-            verdict,reviewer=run(VISUAL_EDITOR if visual_only else EDITOR,dict(common if locked else assignment,article=review_copy(article)),photos)
+            verdict,reviewer=run(VISUAL_EDITOR if visual_only else genre_task(EDITOR,genre),dict(common if locked else assignment,article=review_copy(article)),photos)
             require(reviewer not in (cache['polish'],writer,cache.get('repair')))
             atomic(work/f'review-{attempt}.json',verdict)
             checks=['images','captions','layout'] if visual_only else CHECKS
             bad={k for k in checks if verdict.get(k) is not True}
+            if genre and not visual_only and verdict.get('genreFit') is not True: bad.add('genreFit')
             if old: bad.discard('angleFit')
             if not visual_only and not intermediate_levels(verdict): bad.add('vocabulary')
             if not review_images(verdict,article): bad.add('images')
@@ -869,7 +892,7 @@ def generate(meta,job,work,cycle=0,round_no=1,active=None):
                 cache.pop('selected',None)
                 cache.update(draw=True,gallery=[])
                 cause='photos'
-            if not bad or bad & {'facts','meeting','focusUsed','layout','copy','noFoodDrift'}:
+            if not bad or bad & {'genreFit','facts','meeting','focusUsed','layout','copy','noFoodDrift'}:
                 fields+=['title','description','blocks','sources']
                 if 'facts' in bad: cause='sources'
             if locked:

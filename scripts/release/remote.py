@@ -314,8 +314,18 @@ def inspect_editorial():
                     report('EDITORIAL illustrations vs revision',r,'same copy',same_text(old,article),'repeated',sum(b.get('sha256') in digests for b in photos))
                 if v.is_file() and not v.is_symlink():
                     vote=json.loads(v.read_bytes())
+                    if vote.get('genre') in ('feature','info','guide','list','case'):
+                        report('EDITORIAL genre request',r,vote['genre'],'age seconds',round(time.time()-v.stat().st_mtime))
                     report('EDITORIAL photo feedback',r,vote.get('action')=='changes',bool(re.search('иллюстр|картин|изображ|фот[ок]|сним[ок]|кадр|портрет|визуал|подпис',str(vote.get('comment','')),re.I)))
+            if article.get('genre') in ('feature','info','guide','list','case'):
+                report('EDITORIAL genre',article['genre'],'quantitative paragraphs',sum(bool(re.search(r'\d',b.get('text',''))) for b in blocks[:-21] if b.get('type')=='p'))
+                start=entry/f'decision-{revision-1}.json'
+                receipt=entry/f'preview-{revision}.json'
+                if start.is_file() and receipt.is_file() and not start.is_symlink() and not receipt.is_symlink():
+                    report('EDITORIAL delivery seconds',round(receipt.stat().st_mtime-start.stat().st_mtime))
             report('EDITORIAL revision',revision,'food markers',sum(len(food.findall(x)) for x in parts),'body blocks',sum(bool(food.search(b.get('text',''))) for b in blocks[:-8]),'preview', (entry/f'preview-{revision}.json').is_file())
+            if revision==11:
+                report('EDITORIAL preset matches',entry.name=='V-202612-ART-222000' and ' '.join(json.loads(meta.read_bytes())['title'].casefold().split())=='пока мы вместе')
             if article.get('ownerChoice') is True:
                 report('EDITORIAL owner choice','notes', (entry/f'notes-{revision}.json').is_file(), 'images',len(photos))
             report('EDITORIAL reading',count,'words', (count+179)//180,'min','published' if (entry/f'telegram-{revision}.json').is_file() else 'not published', 'decided' if (entry/f'decision-{revision}.json').is_file() else 'undecided')
@@ -371,7 +381,7 @@ if desk.upcoming(m):
                 p=status_file(job/'progress.json')
                 cache=status_file(job/'resume.json')
                 # Only emit fixed check names and intervals, never free-form remarks or paths.
-                keys='angleFit facts images captions layout copy meeting armenian focusUsed noFoodDrift questions translations vocabulary feedbackApplied'.split()
+                keys='genreFit angleFit facts images captions layout copy meeting armenian focusUsed noFoodDrift questions translations vocabulary feedbackApplied'.split()
                 checks=sorted((f for f in job.glob('review-*.json') if not f.is_symlink() and f.is_file()),key=lambda f:f.stat().st_mtime)
                 for index,f in enumerate(checks[-6:],1):
                     data=status_file(f)
