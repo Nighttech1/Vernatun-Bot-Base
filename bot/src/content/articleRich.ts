@@ -17,7 +17,7 @@ export const MAX_WORDS = WORDS_PER_MINUTE * 4;
 
 // Keep in sync with desk.word_count, including the public question block and captions.
 export function articleWords(a:ArticleDraft) {
-  const parts=["Вернатун",a.tag,a.title,"Источники"];
+  const parts=[a.title,"Источники"];
   const first=a.blocks[0];
   if (first?.type!=="p" || first.text!==a.description) parts.push(a.description);
   for (const source of a.sources) parts.push(source.title);
@@ -55,7 +55,7 @@ export async function loadVersion(root: string, id: string): Promise<Version> {
 export async function renderArticle({article: a, dir}: Version) {
   const count=articleWords(a);
   if (count>MAX_WORDS) throw Error("Article exceeds four minutes");
-  const lines = [`<p><b>ВЕРНАТУН · ${esc(a.tag)}</b></p>`, `<h1>${esc(a.title)}</h1>`];
+  const lines = [`<h1>${esc(a.title)}</h1>`];
   if (a.description && a.blocks[0]?.type === "p" && a.blocks[0].text !== a.description)
     lines.push(`<p><i>${esc(a.description)}</i></p>`);
   const media: { id:string; media: {type:"photo";media:string} }[] = [];

@@ -59,7 +59,7 @@ MAX_WORDS = 4 * WORDS_PER_MINUTE
 
 def word_count(article):
     # Match articleRich.ts. Count displayed text, including Armenian, credits and the seven questions.
-    parts=['Вернатун',article['tag'],article['title'],'Источники']
+    parts=[article['title'],'Источники']
     blocks=article['blocks']
     if not blocks or blocks[0].get('text')!=article['description']: parts.append(article['description'])
     parts.extend(s['title'] for s in article['sources'])
