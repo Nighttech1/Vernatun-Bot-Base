@@ -43,6 +43,7 @@ function harness(scope: "group" | "private", complete?: (_keys: typeof keys, opt
   const calls: CompletionOptions[] = [];
   const bot = { use: (handler: Handler) => handlers.push(handler) } as unknown as Telegraf;
   registerCreatorConversation(bot, env, keys, scope, {
+    readFactory:async()=>{throw Error("offline");},
     complete: complete ?? (async (_transportKeys, options) => {
       calls.push(options);
       return { ok: true, provider: "openai", content: "Я тут. Что задумал?" };
@@ -316,6 +317,104 @@ await generateCreatorOrganizerReply(keys, "Почему?", async (_transportKeys
   assert.equal(input.quotedBotMessage, "Только текущая цитата");
   return { ok: true, provider: "openai", content: "Потому что 🙂" };
 }, "Только текущая цитата");
+
+// Factory projections are mocked even in CI. No real account or delivery.
+{
+  let revision=5, requests=0, transcripts=0, generated=0;
+  const make=(id:string,title:string,column="shooting",shot="Съёмка 22.12.2026. План у окна")=>({
+    id,title,column,format:"Снятые Reels клуба",order:0,script:"Понадобятся оператор и телефон. token=abcSuperSecret",
+    shots:[{visual:shot,spoken:"Просто друг"}],studioDraft:{moduleId:"custom-reels"}
+  });
+  const board=[
+    make("A","Друг"),make("B","Свидание"),make("C","Телефон"),make("D","Семья"),
+    make("archived","Старая"),make("edit","Уже в монтаже","development"),make("published","Опубликовано"),
+    make("approved","Согласовано","approval"),make("done","Готовый"),
+    {...make("other","Другая дата","shooting","Съёмка 23.12.2026."),plannedDate:"2026-12-22"},
+  ];
+  const snapshot=()=>({revision,capabilities:{csrfToken:"secretAdmin",publicDevelopment:true},
+    releaseCompletions:{done:"2026-12-21"},editorial:{status:"synced",plan:{units:[],plan_review:{mode:"pending_approval"}}},
+    cards:board.map(c=>c.id==="published"?{...c,publication:{publishedAt:"2026-12-21"}}:c),
+    activeCardIds:board.filter(c=>c.id!=="archived").map(c=>c.id)});
+  const fakeRead:typeof fetch=async(url,options)=>{
+    const path=new URL(String(url));
+    assert.equal(path.origin,"https://content.vernatunspeakclub.com");
+    assert.equal(options?.redirect,"error");
+    requests++;
+    if(revision<0)throw Error("superSecret");
+    if(path.pathname==="/api/growth-workspace")return Response.json(snapshot());
+    if(options?.method==="POST"){
+      assert.match(path.pathname,/^\/api\/(growth-workspace|studio-production)\/session$/);
+      assert.equal(options.body,'{"publicDevelopment":true}');
+      const name=path.pathname.includes("studio")?"studio_production_session":"growth_workspace_session";
+      return Response.json({authenticated:true},{headers:{"set-cookie":name+"=testCookie; HttpOnly"}});
+    }
+    if(path.pathname.endsWith("/session"))return Response.json({publicDevelopment:true});
+    if(path.pathname.includes("/studio-production/")) {
+      assert.equal(new Headers(options?.headers).get("cookie"),"studio_production_session=testCookie");
+      if(path.pathname.endsWith("/prototypes"))return Response.json({items:[{title:"Танец",views:750}]});
+      if(path.pathname.endsWith("/cards/A"))return Response.json({id:"A",jobs:[{type:"edit",status:"running"}]});
+      return Response.json({cards:[{title:"Друг",id:"A",brief:"Крупный план"}]});
+    }
+    if(path.pathname.endsWith("/meeting-registrations")){
+      assert.equal(new Headers(options?.headers).get("cookie"),"growth_workspace_session=testCookie");
+      return Response.json({rows:[{date:"2026-12-22",registrations:13}],stale:false});
+    }
+    assert.equal(new Headers(options?.headers).has("cookie"),false);
+    if(path.pathname.endsWith("/analytics"))return Response.json({month:path.searchParams.get("month"),metrics:{views:530}});
+    if(path.pathname.endsWith("/instagram-team"))return Response.json({followers:480,csrfToken:"secretAdmin"});
+    if(path.pathname.endsWith("/published-reels"))return Response.json([]);
+    return Response.json({drafts:[]});
+  };
+  let facts="", update=350;
+  const makeDesk=(scope:"private"|"group")=>{
+    let handler!:Handler;
+    registerCreatorConversation({use:(h:Handler)=>{handler=h;}} as unknown as Telegraf,env,keys,scope,{
+      now:()=>Date.parse("2026-12-21T21:10:00Z"),readFactory:fakeRead,
+      transcribe:async()=>{transcripts++;return "Какие рилсы сегодня надо снять?";},
+      complete:async(_,o)=>{generated++;facts=o.messages[1]!.content;return {ok:true,content:"Проверила план.",provider:"openai"};}
+    });
+    return async(text:string,voice=false,uid=42,forward=false)=>{
+      const a=context(text,{uid,group:scope==="group",replyId:scope==="group"?botId:undefined});
+      Object.assign(a.ctx.update,{update_id:update++});
+      const m=a.ctx.message as unknown as Record<string,unknown>;
+      if(voice){delete m.text;m.voice={file_id:"fake",duration:4};}
+      if(forward)m.forward_origin={type:"user"};
+      await handler(a.ctx,async()=>{});
+      return a.replies[0]?.text??"";
+    };
+  };
+  const ask=makeDesk("private");
+  const first=await ask("Какие у нас рилсы сегодня надо снять?");
+  assert.match(first,/22.12.2026[\s\S]*4[\s\S]*Друг[\s\S]*Свидание[\s\S]*Телефон[\s\S]*Семья/);
+  assert.doesNotMatch(first,/Другая дата|монтаже|Опубликовано|Согласовано|Старая|Готовый/);
+  assert.equal(generated,0);
+  await ask("А кто нужен на второй?");
+  assert.match(facts,/оператор и телефон/);
+  assert.doesNotMatch(facts,/secretAdmin|testCookie|abcSuperSecret|transport-secret|followers/);
+  await ask("Какие рилсы сегодня надо снять в одиночку?");
+  assert.match(facts,/одиночку/);
+  revision++;board[0]!.column="development";
+  assert.doesNotMatch(await ask(" ",true),/Друг/);assert.equal(transcripts,1);
+  assert.match(await ask("Покажи план съёмок на завтра"),/Другая дата/);
+  assert.match(await ask("Что снимаем в пятницу?"),/25.12.2026/);
+  assert.match(await ask("Какие рилсы надо снять 31.02.2026?"),/Такой даты/);
+  await ask("Сколько просмотров и подписчиков было в ноябре?");
+  assert.match(facts,/2026-11/);assert.match(facts,/530/);assert.match(facts,/480/);
+  await ask("Сколько записалось на встречу?");
+  assert.match(facts,/"registrations":13/);
+  await ask("Покажи прототипы рилсов в Студии");
+  assert.match(facts,/Танец/);
+  await ask("Какой статус проекта Друг в Студии?");
+  assert.match(facts,/running/);assert.doesNotMatch(facts,/secretAdmin|testCookie/);
+  revision=-1;
+  assert.match(await ask("Что снимаем сегодня?"),/недоступен/);
+  const count=requests;
+  await ask("Что снимаем сегодня?",false,77);
+  await ask("",true,77);await ask("",true,42,true);
+  await makeDesk("group")("Что снимаем сегодня?");
+  assert.equal(requests,count);assert.equal(transcripts,1);
+  console.log("OK secretary read-only plan, live revisions, Moscow dates, Studio, analytics, privacy, voice and failures");
+}
 
 // Integration: exercise the ACTUAL existing announcement capture before the
 // organizer fallback. All Telegram APIs are mocked and the worker is unavailable.
