@@ -202,7 +202,7 @@ class MagazineTests(unittest.TestCase):
         self.draft['blocks'][3]['text']='Рукопись лежала на полке. '*12
         self.steps.clear()
         with patch.object(produce,'run',side_effect=self.ai) as run:
-            produce.generate(self.meta,job,work)
+            produce.generate(self.meta,job,work,cycle=1)
             first=run.call_args_list[0].args
             self.assertEqual(first[0],produce.WRITER)
             self.assertEqual(first[1]['previous'],{})
@@ -725,20 +725,12 @@ class MagazineTests(unittest.TestCase):
                 return dict(self.flags,facts=False,copy=False,armenian=False,vocabulary=False,remarks=['PRIVATE']),'review-a'
             if task==produce.REPAIR:
                 self.steps.append(task)
-                if self.steps.count(task)==1:
-                    self.assertEqual(len(data['fields']),6)
-                    return dict(self.draft,title='Сверенный заголовок',words=self.words[:4]),'fix-a'
-                self.assertEqual(data['fields'],['words'])
-                self.assertEqual(data['draft']['title'],'Сверенный заголовок')
-                desk.sync_status(self.d,self.root)
-                state=read(self.d/'article-status.json')
-                self.assertEqual(state['issues'],['vocabulary'])
-                self.assertNotIn('PRIVATE',str(state))
-                return dict(words=self.words),'fix-b'
+                self.assertEqual(len(data['fields']),6)
+                return dict(self.draft,title='Сверенный заголовок',words=self.words[:4]),'fix-a'
             return self.ai(task,data,images)
         with patch.object(produce,'run',run):
             produce.run_window(self.d,self.meta,requested(self.d),self.work,0,0)
-        self.assertEqual(self.steps,[produce.WRITER,produce.POLISH,produce.EDITOR,produce.REPAIR,produce.REPAIR,produce.EDITOR])
+        self.assertEqual(self.steps,[produce.WRITER,produce.POLISH,produce.EDITOR,produce.REPAIR,produce.EDITOR])
         self.assertEqual(read(self.work/'ready.json')['title'],'Сверенный заголовок')
 
     def test_missing_field_stays_pending(self):
@@ -746,20 +738,128 @@ class MagazineTests(unittest.TestCase):
         self.assertEqual(pending,['sources'])
         self.assertEqual(fixed['title'],'Правильный заголовок')
 
-    def test_repair_one_section(self):
+    def test_editor_fixes_without_writer_return(self):
+        self.draft['title']='Люди  которых мы помним'
+        words=[dict(w) for w in self.words]
+        words[0]['ru']='доверительные отношения'
+        questions=[dict(q) for q in self.questions]
+        questions[0]['ru']='Что для вас означает 0?'
         def run(task,data,images=()):
-            if task==produce.EDITOR and produce.REPAIR not in self.steps:
+            if task==produce.EDITOR:
                 self.steps.append(task)
-                return dict(self.flags,vocabulary=False,remarks=['Замени одно слово']),'review-1'
-            if task==produce.REPAIR:
-                self.steps.append(task)
-                self.assertEqual(data['fields'],['words'])
-                return dict(words=self.words,title='INVALID',blocks=[]),'repair-1'
+                self.assertTrue(data['allowEdits'])
+                return dict(self.flags,remarks=[],fixes=dict(words=words,questions=questions,
+                    text=[dict(before='Люди  которых',after='Люди, которых')])),'editor'
             return self.ai(task,data,images)
         with patch.object(produce,'run',run):
             produce.generate(self.meta,requested(self.d),self.work)
-        self.assertEqual(self.steps,[produce.WRITER,produce.POLISH,produce.EDITOR,produce.REPAIR,produce.EDITOR])
-        self.assertEqual(read(self.work/'ready.json')['title'],self.draft['title'])
+        self.assertEqual(self.steps,[produce.WRITER,produce.POLISH,produce.EDITOR])
+        a=read(self.work/'ready.json')
+        self.assertEqual(a['title'],'Люди, которых мы помним')
+        self.assertIn('доверительные отношения',a['blocks'][-20]['text'])
+        self.assertEqual(a['blocks'][-13]['text'],questions[0]['ru'])
+        self.assertTrue(read(self.work/'review-0.json')['fixesApplied'])
+        self.assertNotIn('fixes',a)
+
+    def test_return_limit_and_immediate_choice(self):
+        self.flags['facts']=False
+        def reject(task,data,images=()):
+            if task==produce.REPAIR:
+                self.steps.append(task)
+                return self.draft,'writer-repair'
+            if task==produce.EDITOR:
+                self.assertEqual(data['followUp'],produce.REPAIR in self.steps)
+            return self.ai(task,data,images)
+        job=requested(self.d)
+        with patch.object(produce,'run',reject):
+            produce.run_window(self.d,self.meta,job,self.work,0,0)
+            self.assertEqual(read(self.work/'state.json')['stage'],'choice')
+            self.assertIsNone(produce.schedule(self.d,self.work,1))
+            with self.assertRaises(produce.ReviewClosed): produce.generate(self.meta,job,self.work)
+        self.assertEqual(self.steps.count(produce.EDITOR),2)
+        self.assertEqual(self.steps.count(produce.REPAIR),1)
+        import_ready(self.d,self.root)
+        self.assertTrue(read(self.d/'article.json')['ownerChoice'])
+        self.assertIn('facts',read(self.d/'notes-1.json')['issues'])
+
+    def test_lesson_only_recheck_preserves_visual_and_fact_checks(self):
+        calls=[]
+        def language(task,data,images=()):
+            calls.append(task)
+            if task==produce.EDITOR:
+                return dict(self.flags,translations=False,remarks=['Неточный перевод']),'first'
+            if task==produce.REPAIR:
+                self.assertEqual(data['fields'],['questions'])
+                return dict(questions=self.questions),'repair'
+            if task==produce.LESSON_CHECK:
+                self.assertFalse(images)
+                self.assertNotIn('article',data)
+                return dict(self.flags,remarks=[],facts=False,images=False),'final'
+            return self.ai(task,data,images)
+        with patch.object(produce,'run',language):
+            produce.generate(self.meta,requested(self.d),self.work)
+        self.assertEqual(calls,[produce.WRITER,produce.POLISH,produce.EDITOR,produce.REPAIR,produce.LESSON_CHECK])
+        a=read(self.work/'ready.json')
+        self.assertTrue(a['languageChecked'])
+        self.assertTrue(read(self.work/'review-1.json')['lessonOnly'])
+        self.assertNotEqual(produce.body_signature(a),produce.body_signature(dict(a,sources=[])))
+
+    def test_parallel_proof_overlaps_photos(self):
+        import threading
+        started=threading.Event()
+        found=threading.Event()
+        def images(*args,**kwargs):
+            self.assertTrue(started.wait(2))
+            found.set()
+            return self.images(*args)
+        def ai(task,data,images=()):
+            if task==produce.PROOF:
+                started.set()
+                self.assertTrue(found.wait(2))
+                return dict(words=self.words[:1]),'broken'
+            if task==produce.genre_task(produce.WRITER,'info'): return self.ai(produce.WRITER,data)
+            if task==produce.genre_task(produce.EDITOR,'info'):
+                self.assertEqual(len(data['article']['blocks'][-20:-15]),5)
+                return dict(self.flags,genreFit=True,remarks=[]),'editor'
+            return self.ai(task,data,images)
+        atomic(self.d/'article-request.json',dict(self.request,genre='info'))
+        with patch.object(produce,'run',ai),patch.object(produce,'web_photos',images):
+            produce.generate(self.meta,requested(self.d),self.work)
+        self.assertTrue(found.is_set())
+        self.assertTrue(read(self.work/'ready.json')['languageChecked'])
+
+    def test_editor_rejects_unsafe_diffs(self):
+        draft=dict(self.draft,description='За год доля выросла на 1.5 процента.')
+        with self.assertRaises(ValueError):
+            produce.edit_copy(draft,dict(text=[dict(before='.5',after='5')]),self.meta)
+
+        for fixes in (dict(sources=[]),dict(blocks=[]),dict(words=self.words[:4]),
+                      dict(text=[dict(before='1991',after='1992')]),
+                      dict(text=[dict(before='Ереван',after='Лондон')])):
+            with self.assertRaises(ValueError): produce.edit_copy(self.draft,fixes,self.meta)
+        self.assertEqual(self.draft['title'],'Люди, которых мы помним')
+
+    def test_minor_issue_does_not_restart(self):
+        self.flags['vocabulary']=False
+        produce.run_window(self.d,self.meta,requested(self.d),self.work,0,0)
+        self.assertNotIn(produce.REPAIR,self.steps)
+        self.assertEqual(self.steps.count(produce.EDITOR),1)
+        self.assertEqual(read(self.work/'state.json')['stage'],'choice')
+
+    def test_broken_author_repair_cannot_repeat(self):
+        def broken(task,data,images=()):
+            if task==produce.REPAIR:
+                self.steps.append(task)
+                raise produce.StageError('timeout')
+            return self.ai(task,data,images)
+        self.flags['facts']=False
+        job=requested(self.d)
+        with patch.object(produce,'run',broken):
+            with self.assertRaises(produce.StageError): produce.generate(self.meta,job,self.work)
+            produce.run_window(self.d,self.meta,job,self.work,1,0)
+        self.assertEqual(self.steps.count(produce.REPAIR),1)
+        self.assertEqual(read(self.work/'state.json')['stage'],'choice')
+
     def test_photo_retry_preserves_text(self):
         def run(task,data,images=()):
             if task==produce.POLISH and task not in self.steps:
@@ -788,7 +888,7 @@ class MagazineTests(unittest.TestCase):
         with self.assertRaises(produce.StageError): produce.generate(self.meta,requested(self.d),self.work)
         self.focus='Другое направление'
         self.flags['facts']=True
-        produce.generate(self.meta,requested(self.d),self.work)
+        produce.generate(self.meta,requested(self.d),self.work,cycle=1)
         self.assertEqual(self.steps.count(produce.WRITER),2)
         self.assertEqual(read(self.work/'ready.json')['briefVersion'],desk.focus_signature(self.meta,self.focus))
     def test_changed_note_blocks_handoff(self):
