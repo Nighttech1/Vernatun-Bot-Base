@@ -263,13 +263,14 @@ def collect_images(draft,meta,work,rev,attempt,excluded=()):
             if len(gallery)>=8: break
     return gallery
 
-def assemble(meta,rev,draft,gallery,context,*,locked=False):
+def assemble(meta,rev,draft,gallery,context,*,locked=False,text_only=False):
     clean=meeting_copy(draft,locked=locked)
     blocks=[]
     for b in clean['blocks']:
         if b['type']!='image':
             blocks.append(dict(type=b['type'],text=b['text'].strip()))
             continue
+        if text_only: continue
         n=b['number']
         require(type(n) is int and 1<=n<=len(gallery))
         picked=gallery[n-1]
@@ -570,9 +571,90 @@ def reset_story(cache):
 
 class Superseded(Exception): pass
 
+ISSUE_TEXT=dict(angleFit='Ракурс повторяется',facts='Проверить факты и источники',images='Проверить иллюстрации',
+    captions='Уточнить подписи',layout='Проверить композицию',copy='Доработать текст',meeting='Сверить с темой',
+    armenian='Проверить армянский текст',focusUsed='Сверить с направлением встречи',noFoodDrift='Проверить отклонение от темы',
+    questions='Проверить вопросы',translations='Сверить перевод',vocabulary='Пересмотреть словарь',feedbackApplied='Проверить внесённые правки')
+
+def owner_offer(article,meta,cycle,verdict=None,bad=()):
+    reviewed=verdict is not None
+    issues=sorted(set(bad)&set(ISSUE_TEXT))
+    raw=(verdict or {}).get('remarks') or []
+    if not isinstance(raw,list): raw=[raw]
+    remarks=[]
+    for item in raw:
+        if isinstance(item,dict): item=' · '.join(str(v) for v in item.values() if isinstance(v,str))
+        if not isinstance(item,str): continue
+        line=' '.join(item.split())
+        if line and line not in remarks: remarks.append(line[:1500])
+    if not remarks and reviewed: remarks=[ISSUE_TEXT[k] for k in issues] or ['Редактор не подтвердил готовность статьи.']
+    # Include failed checks even when the free-form review omitted a detail.
+    if reviewed and issues and remarks and remarks[0] not in ISSUE_TEXT.values():
+        remarks.append('Проверки — '+', '.join(ISSUE_TEXT[k].lower() for k in issues)+'.')
+    notes=dict(remarks=remarks[:16],issues=issues)
+    while len(json.dumps(notes,ensure_ascii=False).encode())>32000: notes['remarks'].pop()
+    frozen=dict(article,status='review',ownerChoice=True,editorAccepted=False,reviewedByEditor=reviewed,
+        notesHash=sha(json.dumps(notes,ensure_ascii=False).encode()),
+        topicChecked=reviewed and not set(issues)&{'meeting','focusUsed','angleFit','noFoodDrift'},
+        languageChecked=reviewed and not set(issues)&{'armenian','translations','vocabulary','questions'})
+    validate(frozen,meta,article['revision'],choice=True)
+    return dict(article=frozen,notes=notes,cycle=cycle)
+
+def recover_offer(meta,job,work):
+    # A paused pre-upgrade job has no offer file. Bind the verdict to the
+    # original writer copy, never to a partially repaired resume draft.
+    rev,previous,comment=job[:3]
+    edit=read(work/'edit.json')
+    context=edit.get('context')
+    key=sha(json.dumps([ENGINE,context,rev,previous,comment],sort_keys=True,ensure_ascii=False).encode())
+    cache=read(work/'resume.json')
+    if not context or cache.get('context')!=key or not cache.get('selected'): return {}
+    copies=[read(f) for f in work.glob('copy-*.json') if not f.is_symlink()]
+    reviews=[read(f) for f in work.glob('review-*.json') if not f.is_symlink()]
+    if len(copies)!=1 or copies[0].get('context')!=key or len(reviews)!=1: return {}
+    article=assemble(meta,rev,choose(copies[0]['draft'],cache['selected']),cache['gallery'],context)
+    verdict=reviews[0]
+    bad={k for k in CHECKS if verdict.get(k) is not True}
+    if not intermediate_levels(verdict): bad.add('vocabulary')
+    if not review_images(verdict,article): bad.add('images')
+    return owner_offer(article,meta,read(work/'state.json')['cycle'],verdict,bad)
+
+TARGETED=DATA_RULE+"""
+Ты вносишь точечные правки в уже показанную статью draft. Если есть ownerFeedback, выполни ТОЛЬКО просьбу владельца. Иначе обработай editorFeedback. Ничего другого не редактируй. Верни JSON только с изменёнными ключами из title, description, blocks, words, questions, sources. Значение каждого изменённого ключа верни целиком в прежней структуре. В blocks оставь места картинок. Все остальные фрагменты сохрани дословно. Факты и новые источники проверяй. Если правок нет, верни {}."""
+
+def revise_copy(old,work,rev,assignment,cache,meta,context):
+    # Reuse the shown images unless their anchor was edited.
+    slots=[]; gallery=[]; picks=[]; index=0
+    for b in old['blocks'][:-21]:
+        if b['type']=='p': index+=1
+        if b['type']!='image': continue
+        info=b['origin']
+        slots.append(dict(after=index,queries=[b['alt'][:90]],subject=b['alt'],illustration=b['alt']))
+        require(re.fullmatch(r'media/v[0-9]+-[a-f0-9]{64}[.](jpg|png)',b['file']))
+        source=ROOT/old['id']/b['file']
+        require(not source.is_symlink() and not source.parent.is_symlink() and source.stat().st_size<9900000)
+        data=source.read_bytes()
+        require(sha(data)==b['sha256'])
+        name='v'+str(rev)+'-'+b['sha256']+source.suffix
+        atomic(work/name,data)
+        gallery.append(dict(file=name,sha256=b['sha256'],origin=info))
+        picks.append(dict(info,number=len(gallery),alt=b['alt']))
+    draft=photo_plan(old,dict(slots=slots))
+    patch,writer=({},'existing-copy')
+    if assignment.get('ownerFeedback') or assignment.get('editorFeedback'):
+        patch,writer=run(TARGETED,dict(assignment,draft=draft))
+    fixed=changes(draft,patch,('title','description','blocks','words','questions','sources'))
+    validate_draft(meeting_copy(fixed),meta)
+    cache.update(draft=fixed,writer=writer,gallery=gallery,selected=picks,polish='existing')
+    if not fits_after_edit(cache,fixed,meta,rev,context):
+        cache.pop('selected')
+        cache.update(gallery=[])
+
 def generate(meta,job,work,cycle=0,round_no=1,active=None):
     rev,previous,comment=job[:3]
     fresh=generation(job)
+    mode=job[4] if len(job)>4 else ''
+    prior=job[5] if mode=='editor' else {}
     angles=None
     require(meta.get('kind')=='meeting')
     state=read(work/'edit.json')
@@ -589,6 +671,9 @@ def generate(meta,job,work,cycle=0,round_no=1,active=None):
         except (OSError,ValueError) as exc: raise StageError('agenda_unavailable') from exc
         meta=dict(meta,focus=note)
         context=focus_signature(meta,note)
+        snapshot=read(work/'offer.json')
+        if snapshot and snapshot.get('article',{}).get('briefVersion')!=context:
+            atomic(work/'offer.json',dict(invalid=True))
         # Include revision, feedback, source article and image policy in the cache key.
         cache_key=sha(json.dumps([ENGINE,context,rev,previous,comment],sort_keys=True,ensure_ascii=False).encode())
         cache=restore(work,cache_key,rev)
@@ -597,26 +682,37 @@ def generate(meta,job,work,cycle=0,round_no=1,active=None):
             common['ownerFeedback']='Напиши новую журнальную статью с чистого листа. Выбери другой ракурс, новый заход и финал. Можешь полностью сменить жанр. Заново исследуй источники, составь фоторяд, словарь и семь вопросов. Сохрани тему и направление встречи.'
         old=previous if not fresh and previous.get('briefVersion')==context else {}
         locked=bool(previous and previous.get('format')==FORMAT and image_only(comment))
+        if mode=='editor' and set(prior.get('issues',[]))<={'images','captions','layout'} and (
+            set(prior['issues'])&{'images','captions'} or not media_keys(previous)):
+            locked=True
+        if mode and not old: raise StageError('agenda_changed')
+        if mode=='editor': common['editorFeedback']=prior['remarks']
         if locked and not old: raise StageError('agenda_changed')
         assignment=dict(common,newArticle=not bool(old))
         if not old:
             if angles is None: angles=recent_angles(meta,previous)
             assignment['recentAngles']=angles
         excluded=media_keys(previous) if fresh or image_feedback(comment) else set()
+        if set(prior.get('issues',[]))&{'images','captions'}: excluded=media_keys(previous)
         if excluded:
             excluded.update(media_keys(read(ROOT/meta['id']/'article.json')))
             for f in (ROOT/meta['id']).glob('article-*.json'):
                 if re.fullmatch(r'article-\d+[.]json',f.name) and not f.is_symlink():
                     excluded.update(media_keys(read(f)))
         feedback=state.get('remarks',[]) if state.get('context')==context and state.get('engine')==ENGINE else []
+        if not feedback and mode=='editor': feedback=prior['remarks']
         print('WRITING',meta['id'],rev,attempt,flush=True)
         remarks=[]
         issues=state.get('issues',[]) if cache.get('fields') else []
         cause='format'
         def save(): atomic(work/'resume.json',cache)
         try:
+            if mode and not locked and not excluded and media_keys(old) and not cache.get('draft'):
+                stage('repair')
+                revise_copy(old,work,rev,assignment,cache,meta,context)
+                save()
             if locked and not cache.get('draft'):
-                require(old.get('reviewedByEditor') and old.get('languageChecked') and old.get('topicChecked'))
+                require(mode or old.get('reviewedByEditor') and old.get('languageChecked') and old.get('topicChecked'))
                 stage('planning')
                 plan,writer=run(VISUAL_PLAN,planning_data(common,old,old['blocks'][:-21],feedback,old['blocks']))
                 draft=photo_plan(old,plan)
@@ -625,7 +721,9 @@ def generate(meta,job,work,cycle=0,round_no=1,active=None):
                 save()
             if not cache.get('draft'):
                 stage('writing')
-                draft,writer=run(WRITER,dict(assignment,previous=old,editorFeedback=feedback))
+                task=WRITER
+                if mode: task+=' Сохраняй показанную версию previous. Внеси только указанные правки '+('ownerFeedback. Других изменений не вноси.' if mode=='owner' else 'editorFeedback.')
+                draft,writer=run(task,dict(assignment,previous=old,editorFeedback=[] if mode=='owner' else feedback))
                 if draft.get('hold'):
                     cause='sources'
                     remarks=['Смени пример, используй доступные первоисточники и опусти неподтверждаемые детали.']
@@ -679,6 +777,13 @@ def generate(meta,job,work,cycle=0,round_no=1,active=None):
                     cache=reset_story(cache)
                     save()
                     raise
+            offer=read(work/'offer.json')
+            if offer.get('invalid') or offer.get('cycle')!=cycle or offer['article']['briefVersion']!=context:
+                offer={}
+            if not offer and not locked and 'selected' not in cache:
+                copy=assemble(meta,rev,draft,[],context,text_only=True)
+                offer=owner_offer(copy,meta,cycle)
+                atomic(work/'offer.json',offer)
             if 'selected' not in cache:
                 cause='photos'
                 if 'searchUntil' not in cache:
@@ -702,6 +807,7 @@ def generate(meta,job,work,cycle=0,round_no=1,active=None):
                 cache.update(gallery=gallery,selected=selected,polish=polish)
                 save()
             article=assemble(meta,rev,choose(draft,cache['selected']),gallery,context,locked=locked)
+            if mode: article.update(slug=old["slug"])
             if locked:
                 article.update(slug=old['slug'],imageOnly=True)
                 require(text_payload(article)==text_payload(old),'copy_changed')
@@ -713,27 +819,36 @@ def generate(meta,job,work,cycle=0,round_no=1,active=None):
                 save()
                 remarks=['Выбери меньше иллюстраций и сократи подписи, сохрани текст в пределах четырёх минут.']
                 raise
+            if not offer or not offer['article']['reviewedByEditor']:
+                atomic(work/'offer.json',owner_offer(article,meta,cycle))
             stage('checking')
             cause='review'
             photos=[work/Path(b['file']).name for b in article['blocks'] if b['type']=='image']
-            verdict,reviewer=run(VISUAL_EDITOR if locked else EDITOR,dict(common if locked else assignment,article=review_copy(article)),photos)
+            visual_only=locked and not mode
+            verdict,reviewer=run(VISUAL_EDITOR if visual_only else EDITOR,dict(common if locked else assignment,article=review_copy(article)),photos)
             require(reviewer not in (cache['polish'],writer,cache.get('repair')))
             atomic(work/f'review-{attempt}.json',verdict)
-            checks=['images','captions','layout'] if locked else CHECKS
+            checks=['images','captions','layout'] if visual_only else CHECKS
             bad={k for k in checks if verdict.get(k) is not True}
             if old: bad.discard('angleFit')
-            if not locked and not intermediate_levels(verdict): bad.add('vocabulary')
+            if not visual_only and not intermediate_levels(verdict): bad.add('vocabulary')
             if not review_images(verdict,article): bad.add('images')
-            if locked and (bad or verdict.get('remarks')!=[]): bad.add('images')
+            if visual_only and (bad or verdict.get('remarks')!=[]): bad.add('images')
             if not bad and verdict.get('remarks')==[]:
                 article.update(photoPolicy=PHOTO_POLICY,illustrationsChecked=True,topicChecked=True,languageChecked=True,reviewedByEditor=True,status='review')
                 validate(article,meta,rev)
                 try: final_note=live_focus(meta)
                 except (ValueError,OSError) as exc: raise StageError('agenda_unavailable') from exc
-                if final_note!=note: raise StageError('agenda_changed')
+                if final_note!=note:
+                    atomic(work/'offer.json',dict(invalid=True))
+                    raise StageError('agenda_changed')
                 guard()
                 atomic(work/'ready.json',article)
                 stage('ready')
+                return
+            atomic(work/'offer.json',owner_offer(article,meta,cycle,verdict,bad))
+            if mode=='owner':
+                stage('choice')
                 return
             remarks=verdict.get('remarks') or ['Исправь только эти пункты проверки: '+', '.join(sorted(bad))]
             cause='review'
@@ -784,7 +899,10 @@ def release_staging(d):
     vote=read(d/f'decision-{base}.json')
     n=fresh_number(d,base,vote,vote.get('hash',''))
     work=job_dir(JOBS,d,a['revision'],n)
-    if not work.is_dir() or work.is_symlink() or read(work/'ready.json')!=a: return
+    if not work.is_dir() or work.is_symlink() or (work/'collected.json').exists(): return
+    result='offer.json' if a.get('ownerChoice') else 'ready.json'
+    saved=read(work/result)
+    if (saved.get('article') if a.get('ownerChoice') else saved)!=a: return
     for b in a['blocks']:
         if b['type']=='image':
             require(re.fullmatch(r'media/v[0-9]+-[a-f0-9]{64}\.(jpg|png)',b['file']))
@@ -793,7 +911,7 @@ def release_staging(d):
         if re.fullmatch(r'v[0-9]+-[a-f0-9]{64}\.(jpg|png)',p.name):
             p.unlink()
     atomic(work/'collected.json',dict(revision=a['revision']))
-    (work/'ready.json').unlink()
+    (work/result).unlink()
 
 ENGINE=PHOTO_POLICY
 MAX_PASSES=3
@@ -826,7 +944,7 @@ def produce():
             work=job_dir(JOBS,d,job[0],generation(job))
             if work.is_symlink(): continue
             existing=read(work/'ready.json')
-            if checked_gallery(existing): continue
+            if checked_gallery(existing) or read(work/'state.json').get('stage')=='choice': continue
             budget=schedule(d,work,job[0],generation(job))
             if budget is None: continue
             count,cycle=budget

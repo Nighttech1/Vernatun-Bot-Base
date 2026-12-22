@@ -8,6 +8,7 @@ type ImageBlock = { type: "image"; url: string; file?: string; sha256?: string; 
 type ArticleBlock = { type: "p" | "h2" | "h3"; text: string } | ImageBlock;
 export type ArticleDraft = {
   id: string; revision: number; status: string; reviewedByEditor: boolean;
+  ownerChoice?:boolean; notesHash?:string; editorAccepted?:boolean;
   format?:string; languageChecked?:boolean; slug: string; tag: string; title: string; description: string;
   blocks: ArticleBlock[]; sources: {title: string; url: string}[];
 };
@@ -108,7 +109,7 @@ export async function renderArticle({article: a, dir}: Version) {
       lines.push(`<${block.type}>${esc(block.text)}</${block.type}>`);
     } else throw Error("Invalid text block");
   }
-  if (!hasInterior) throw Error("An image between paragraphs is required");
+  if (!hasInterior && !(a.ownerChoice===true && images===0)) throw Error("An image between paragraphs is required");
   // Old drafts may mix media URLs into the bibliography. Never emit those
   // links, even when the article is reopened or forwarded to the channel.
   const sources = a.sources.filter(({url}) => {
@@ -134,14 +135,31 @@ export async function renderArticle({article: a, dir}: Version) {
 
 // Telegraf 4 does not yet type sendRichMessage. Its raw callApi still handles multipart,
 // proxy and cancellation. In multipart mode rich_message must be serialized explicitly.
-export async function sendArticle(telegram: Telegram, recipient: string | number, content: Awaited<ReturnType<typeof renderArticle>>, preview?: {revision:number; key:string}) {
+export async function sendArticle(telegram: Telegram, recipient: string | number, content: Awaited<ReturnType<typeof renderArticle>>, preview?: {revision:number; key:string; notes?:string[]}) {
   const {html, media, attachments} = content;
   const prefix = preview ? `<p><b>Статья подготовлена на согласование · версия ${preview.revision} · чтение до ${content.minutes} мин</b></p>\n` : "";
-  if (prefix.length + html.length > 32768) throw Error("Preview exceeds Telegram limits");
-  const rich = { html: prefix + html, ...(media.length ? { media } : {}) };
+  let suffix="";
+  if (preview?.notes) {
+    suffix="<hr/><h3>Замечания редактора</h3>";
+    for(const line of preview.notes) {
+      const paragraph="<p>"+esc(line)+"</p>";
+      if(prefix.length+html.length+suffix.length+paragraph.length>32450) {
+        suffix+="<p>Список сокращён. «Продолжить» учтёт все замечания.</p>";
+        break;
+      }
+      suffix+=paragraph;
+    }
+    suffix+="<p>«Продолжить» — исправить замечания редактора. «Замечания» — внести только твои правки. «Апрув» — опубликовать показанную версию.</p>";
+  }
+  if (prefix.length + html.length + suffix.length > 32768) throw Error("Preview exceeds Telegram limits");
+  const rich = { html: prefix + html + suffix, ...(media.length ? { media } : {}) };
   const payload = {
     chat_id: recipient, rich_message: media.length ? JSON.stringify(rich) : rich, ...attachments,
-    ...(preview ? {reply_markup: {inline_keyboard:[[
+    ...(preview ? {reply_markup: {inline_keyboard:[preview.notes ? [
+      {text:"Продолжить",callback_data:"art:go:"+preview.key},
+      {text:"Замечания",callback_data:"art:rev:"+preview.key},
+      {text:"Апрув",callback_data:"art:ok:"+preview.key},
+    ] : [
       {text:"Аппрув",callback_data:"art:ok:"+preview.key},
       {text:"Замечания",callback_data:"art:rev:"+preview.key},
       {text:"Иллюстрации",callback_data:"art:img:"+preview.key},

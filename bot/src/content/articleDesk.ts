@@ -6,7 +6,7 @@ import { resolveBotCreatorTelegramUserId } from "../admin/cartelAuth.js";
 import type { EnvShape } from "../env.js";
 import type { AiEnvKeys } from "../llm/keys.js";
 import { transcribeScheduleVoice } from "../modules/schedule/voice.js";
-import { articleWords, MAX_WORDS, articleId, loadVersion, renderArticle, sendArticle, type Version } from "./articleRich.js";
+import { digest, articleWords, MAX_WORDS, articleId, loadVersion, renderArticle, sendArticle, type Version } from "./articleRich.js";
 
 import {loadNextPublishedAnnounce} from "../modules/broadcaster/lastMeetingAnnounce.js";
 import {fetchClubMeeting,readQuestionFocus} from "../modules/preflightPoster/registerMeetingQuestions.js";
@@ -15,10 +15,30 @@ import {evaluateSheetAnnouncementTime} from "../modules/preflightPoster/fetchAnn
 type Options = {next?:Next; lookup?:typeof fetchClubMeeting; focus?:typeof readQuestionFocus; root?:string; channel?:string; transcribe?:typeof transcribeScheduleVoice};
 type RecordFile = Record<string, unknown>;
 function named(v:Version, kind:string) { return path.join(v.dir, kind+"-"+v.article.revision+".json"); }
-function isReview(v:Version) { return articleWords(v.article)<=MAX_WORDS && v.article.status === "review" && v.article.reviewedByEditor === true; }
+function ownerDraft(v:Version) {
+  const a=v.article;
+  return a.format===format && a.ownerChoice===true && a.editorAccepted===false && /^[0-9a-f]{64}$/.test(a.notesHash??"");
+}
+async function editorNotes(v:Version) {
+  if(!ownerDraft(v))return;
+  const file=named(v,"notes"),info=await lstat(file);
+  if(!info.isFile()||info.size>40000)throw Error("Invalid editorial notes");
+  const raw=await readFile(file);
+  if(digest(raw)!==v.article.notesHash)throw Error("Editorial notes changed");
+  const data=JSON.parse(raw.toString("utf8")) as {remarks:string[]};
+  if(!Array.isArray(data.remarks)||data.remarks.some(x=>typeof x!=="string"))throw Error("Invalid remarks");
+  const lines=data.remarks.map(x=>"• "+x);
+  if(!v.article.reviewedByEditor)lines.unshift("Редактор ещё не закончил проверку. Сайт ждёт её завершения.");
+  if(!v.article.blocks.some(b=>b.type==="image"))lines.unshift("Иллюстрации пока нет. При одобрении в канал уйдёт только текст.");
+  return lines;
+}
+function isReview(v:Version) {
+  return articleWords(v.article)<=MAX_WORDS && v.article.status==="review" &&
+    (ownerDraft(v) || (v.article.ownerChoice===undefined && v.article.editorAccepted!==false && v.article.reviewedByEditor===true));
+}
 // Legacy, already approved articles retain their receipts. Pending drafts need the new topic check.
 function readyForReview(v:Version) {
-  return isReview(v) && (v.article.format!==format || v.article.languageChecked===true) && "topicChecked" in v.article && v.article.topicChecked===true;
+  return isReview(v) && (ownerDraft(v) || (v.article.format!==format || v.article.languageChecked===true) && "topicChecked" in v.article && v.article.topicChecked===true);
 }
 function ref(v:Version) { return v.article.id+":"+v.hash.slice(0,24); }
 function stamp(v:Version) { return {id:v.article.id, revision:v.article.revision, hash:v.hash, at:new Date().toISOString()}; }
@@ -329,8 +349,8 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       const status=await enqueue(m,true,received);
       if(status==='fresh'||status==='started')await progress(m);
       if (status==="fresh" || status==="started" || status==="queued") {
-        const message=status==="fresh" ? `Пишу новую статью «${m.title}» с нуля. Заново подберу сюжет, иллюстрации, слова и вопросы. В течение 10 минут пришлю превью или причину остановки.` :
-          status==="started" ? `Готовлю статью «${m.title}». В течение 10 минут пришлю превью или причину остановки.` :
+        const message=status==="fresh" ? `Пишу новую статью «${m.title}» с нуля. Заново подберу сюжет, иллюстрации, слова и вопросы. В течение 10 минут пришлю статью с оставшимися замечаниями или причину остановки.` :
+          status==="started" ? `Готовлю статью «${m.title}». В течение 10 минут пришлю статью с оставшимися замечаниями или причину остановки.` :
           (await progress(m))?.text ?? "Задание уже в очереди.";
         await ctx.reply(message,{reply_markup:{inline_keyboard:[[{text:"Статус статьи",callback_data:"art:menu"}]]}});
         return;
@@ -363,7 +383,7 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
     try {
       const content = await renderArticle(v);
       if (!await current(v) || await read(named(v,"decision"))) return;
-      const messageId = await sendArticle(telegram,owner,content,{key:ref(v),revision:v.article.revision});
+      const messageId = await sendArticle(telegram,owner,content,{key:ref(v),revision:v.article.revision,notes:await editorNotes(v)});
       await once(receipt,{...stamp(v),messageId});
     } finally { busy.delete(v.hash); }
   }
@@ -372,7 +392,10 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
         d.id!==v.article.id || d.revision!==v.article.revision || await read(named(v,"telegram"))) return;
     const site = await read(named(v,"site"));
     const expected = "https://vernatunspeakclub.com/articles/"+v.article.slug;
-    if (site?.id!==v.article.id || site.revision!==v.article.revision || site.hash!==v.hash || (site.url!==expected && site.url!==expected+"/")) return;
+    const direct=ownerDraft(v) && d.scope==="asShown" && (await read(named(v,"preview")))?.hash===v.hash;
+    if (ownerDraft(v) && !direct) return;
+    if (site ? site.id!==v.article.id || site.revision!==v.article.revision || site.hash!==v.hash ||
+        (site.url!==expected && site.url!==expected+"/") : !direct) return;
     const lock = named(v,"telegram-sending");
     if (await read(lock)) return;
     const content = await renderArticle(v);
@@ -381,13 +404,13 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       const messageId = await sendArticle(telegram,channel,content);
       const url = "https://t.me/"+channel.slice(1)+"/"+messageId;
       await once(named(v,"telegram"),{...stamp(v),url,messageId});
-      await telegram.sendMessage(owner,`Статья «${v.article.title}» опубликована.\n${url}\n${site.url}`).catch(()=>{});
+      await telegram.sendMessage(owner,`Статья «${v.article.title}» опубликована.\n${url}${site?"\n"+site.url:""}`).catch(()=>{});
     } catch (e) {
       const code = (e as {response?:{error_code?:number}}).response?.error_code;
       // Retry only a definite rate-limit rejection. Unknown outcomes could be live posts.
       if (code===429) { await unlink(lock); return; }
       await once(named(v,"telegram-error"),{...stamp(v),code:code ?? "uncertain"});
-      await telegram.sendMessage(owner,`Публикация «${v.article.title}» в Telegram не подтверждена. Проверьте канал перед повторной отправкой. Сайт уже обновлён.`).catch(()=>{});
+      await telegram.sendMessage(owner,`Публикация «${v.article.title}» в Telegram не подтверждена. Проверьте канал перед повторной отправкой.`).catch(()=>{});
     }
   }
   let active = false;
@@ -459,11 +482,17 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
   bot.command("articles",list);
   bot.action("art:menu",list);
   const stale="Версия устарела или решение уже принято. Актуальный список доступен по /articles.";
-  async function decide(v:Version, comment?:string, images=false) {
+  async function decide(v:Version, comment?:string, images=false, resume=false) {
     if (!readyForReview(v) || await replaced(v) || !await current(v)) return false;
+    if (ownerDraft(v)) {
+      if(resume) await editorNotes(v);
+      const action=resume?{action:"changes",scope:"editor"}:comment?{action:"changes",scope:"owner",comment}:{action:"approve",scope:"asShown"};
+      return once(named(v,"decision"),{...stamp(v),...action});
+    }
+    if(resume)return false;
     return once(named(v,"decision"),{...stamp(v),...(comment ? {action:"changes",comment,...(images?{scope:"images"}:{})} : {action:"approve"})});
   }
-  bot.action(/^art:(ok|rev|img|view):(V-\d{6}-ART-\d{1,12}):([0-9a-f]{24})$/,async ctx=>{
+  bot.action(/^art:(ok|rev|img|view|go):(V-\d{6}-ART-\d{1,12}):([0-9a-f]{24})$/,async ctx=>{
     if (!owner || !privateOwner(ctx) || ctx.callbackQuery.message?.chat.id!==owner) {
       await ctx.answerCbQuery("Доступно только владельцу в личном чате.").catch(()=>{}); return;
     }
@@ -475,14 +504,28 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       if (action==="view") { await preview(v,true); return; }
       const receipt=await read(named(v,"preview"));
       if (receipt?.hash!==v.hash) {await ctx.reply(stale);return;}
+      if (action==="go") {
+        if (!ownerDraft(v) || !await decide(v,undefined,false,true)) {await ctx.reply(stale);return;}
+        await ctx.editMessageReplyMarkup(undefined).catch(()=>{});
+        await ctx.reply("Продолжаю работу с этой версией по замечаниям редактора. Пришлю результат в течение 10 минут.");
+        await poll();
+        return;
+      }
+      if (action==="img" && ownerDraft(v)) {await ctx.reply(stale);return;}
       if (action==="ok") {
         if (!await decide(v)) { await ctx.reply(stale);return; }
         await ctx.editMessageReplyMarkup(undefined).catch(()=>{});
+        if (ownerDraft(v)) {
+          await ctx.reply("Версия одобрена. Отправляю её в канал без правок и служебных комментариев.");
+          const approved=await read(named(v,"decision"));
+          if(approved)await publish(v,approved);
+          return;
+        }
         await ctx.reply("Версия одобрена. После подтверждения сайта бот разместит полную статью в канале.");
         return;
       }
       const images=action==="img";
-      const label=images?"Иллюстрации. Текст, словарь и вопросы сохранятся. В ответе можно описать желаемый сюжет или просто написать «Замени фото».":"Замечания к тексту и иллюстрациям.";
+      const label=ownerDraft(v)?"Внесу только твои правки. Замечания редактора автору не передам.":images?"Иллюстрации. Текст, словарь и вопросы сохранятся. В ответе можно описать желаемый сюжет или просто написать «Замени фото».":"Замечания к тексту и иллюстрациям.";
       const prompt=await ctx.reply(`${label} «${v.article.title}», версия ${v.article.revision}. Принимаю текст и голосовые сообщения до 90 секунд.`,{reply_markup:{force_reply:true,input_field_placeholder:images?"Пожелания к иллюстрациям":"Замечания к статье"}});
       await once(path.join(root,"feedback-"+prompt.message_id+".json"),{...stamp(v),images,expires:Date.now()+24*3600_000});
     } catch { await ctx.reply("Не удалось обработать статью. Проверьте её состояние через /articles."); }
@@ -501,7 +544,7 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       const comment=("voice" in msg ? await (options.transcribe ?? transcribeScheduleVoice)(telegram,msg.voice,keys,env.telegramProxyUrl) : msg.text).trim();
       if (!comment || comment.length>4000 || comment.startsWith("/")) {await ctx.reply("Пришлите замечания в ответ на запрос, до 4000 символов.");return;}
       const images=target.images===true;
-      const note=images?"Подбираю новые иллюстрации с подписями. Текст останется прежним.":"Замечания переданы редакции. Новая версия придёт на согласование.";
+      const note=ownerDraft(v)?"Приняла. Внесу только твои правки и пришлю новую версию.":images?"Подбираю новые иллюстрации с подписями. Текст останется прежним.":"Замечания переданы редакции. Новая версия придёт на согласование.";
       if (!await decide(v,comment,images)) {await ctx.reply(stale);return;}
       await ctx.reply(note,{reply_markup:{inline_keyboard:[[{text:"Статус статьи",callback_data:"art:menu"}]]}});
     } catch { await ctx.reply("Не удалось обработать замечания. Ответьте текстом на запрос или повторно откройте /articles."); }
