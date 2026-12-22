@@ -481,6 +481,16 @@ try {
   await run(1,'Какие у нас рилсы сегодня надо снять?');
   if(answer.includes('https://content.vernatunspeakclub.com/plan')&&!answer.includes('недоступен')){
     console.log('SECRETARY plan OK');
+    // Exercise a synthetic owner mention without polling, sending or logging the board.
+    let groupHandler,groupAnswer="",modelCalled=false;
+    registerCreatorConversation({use:fn=>{groupHandler=fn;}},{botCreatorTelegramUserId:1},{},'group',{
+      complete:async()=>{modelCalled=true;throw Error("unexpected model");}
+    });
+    const prompt='что там еще сегодня по плану рилсов? @vernatunbot';
+    await groupHandler({update:{update_id:3},chat:{id,type:'supergroup'},from:{id:1},botInfo:{id:2,username:'vernatunbot'},
+      message:{message_id:3,text:prompt,entities:[{type:'mention',offset:prompt.indexOf('@'),length:12}]},
+      reply:async t=>{groupAnswer=t;return {message_id:103};}},async()=>{});
+    console.log('SECRETARY agenda '+(!modelCalled && groupAnswer===answer?'OK':'unavailable'));
     await run(2,'Сводка Ситцентра, регистрации на встречи, черновики и прототипы Студии');
     for(const key of checks)console.log('SECRETARY '+key+' OK');
   }else console.log('SECRETARY plan unavailable');
@@ -499,7 +509,7 @@ process.exit(0);
     for line in result.splitlines():
         if re.fullmatch(r'PACKET (?:meeting-discussions|manual-meeting-questions) [a-z_]{1,25} [a-z0-9-]{1,25} [a-z_]{1,35} (?:reviewed|unverified) [0-9] [0-9]{1,6}',line): report(line)
     for item in result.splitlines():
-        if re.fullmatch(r'SECRETARY (plan|growth|instagram|meetings|studio|references|drafts|probe) (OK|unavailable)',item): report(item)
+        if re.fullmatch(r'SECRETARY (plan|agenda|growth|instagram|meetings|studio|references|drafts|probe) (OK|unavailable)',item): report(item)
         if item in ('EDITORIAL NOTE_MATCH','EDITORIAL NOTE_CHANGED'): report(item)
         if re.fullmatch(r'ANNOUNCEMENT_FOUND (MATCH|OTHER) [0-9T:-]+',item): report(item)
     report('GUIDANCE','voice_ready' if 'VOICE_READY' in result else 'voice_unavailable',next((k for k in ('FOCUS_PRESENT','FOCUS_EMPTY','FOCUS_HEADER') if k in result),'sheet_unavailable'))

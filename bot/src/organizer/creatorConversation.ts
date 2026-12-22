@@ -134,7 +134,7 @@ export const IDEA_ADVICE = `Когда собеседник предлагает
 Заверши посильным следующим шагом и наблюдаемым критерием, по которому решим продолжить, изменить или остановить эксперимент. Численные ориентиры обозначай как предложения. Если решение зависит от недостающего факта, предложи варианты для разных условий и выбери предпочтительный.
 При возражении проверь аргумент. Меняй вывод, когда изменились факты или цель, и поясняй причину. Просьба просто согласиться сама по себе ничего не доказывает. Уважай принятое решение и помогай с реализацией. Не повторяй весь разбор в ответ на уточнение. Пиши простыми словами, кратко.`;
 
-type Turn = { proposal: string; answer: string; desk?:boolean };
+type Turn = { proposal: string; answer: string; desk?:boolean; agenda?:Agenda };
 
 // A single retry if the first reply is empty praise. Do not repeat a failed
 // transport request or force an evaluation on a greeting.
@@ -177,8 +177,8 @@ export async function generateCreatorOrganizerReply(keys: AiEnvKeys, text: strin
   return consult(keys, complete, ORGANIZER_SYSTEM_PROMPT, userContent, incoming);
 }
 
-// Read the same projections as /plan, /growth and /studio. Only the private
-// creator fallback calls this code. No handles, cookies or URLs from the model.
+// Detailed projections are private to the creator. The admin group has a
+// separate, deterministic day list and can only read the board endpoint.
 const factory = "https://content.vernatunspeakclub.com";
 type Row = Record<string, unknown>;
 type Reader = typeof fetch;
@@ -309,6 +309,7 @@ function shootList(view:ReturnType<typeof planView>,day:string,onlyReels:boolean
 
 const business=/сит\s*центр|ситуационн\S* центр|студи[ияюе]|фабрик|контент|канбан|план|какие у нас|что у нас|сегодня|завтра|ролик|р[ие]л[сз]|reels?|шортс|ютуб|youtube|снима|снять|снимем|снято|с[ъь]?ем|монтаж|дубл|кадр|сценари|черновик|хук|реквизит|референс|прототип|охват|метрик|подписчик|аналитик|воронк|динамик|прирост|просмотр|лайк|репост|пересыл|комментари|инста|instagram|публикац|опублик|пост(?:а|ы|ов)?(?=\s|$|[?!])|выпуск|вылож|выходи|согласован|утвер[дж]|отдел|журнал|задач|статус|карусел|стать[яиюе]|записа[нл]|регистрац|посещаем|сколько приш|сколько было|growth|studio|дедлайн|в работе|отчет|бр[ие]ф|статистик|продакш|готово/iu;
 const askShoot=/(?:снят[ьб]|снима|снимем|съемо?к|сняти[ея])/iu;
+const reels=/р[ие]л[сз]|reels?|ролик/iu;
 function requestDate(q:string,ms:number) {
   const today=moscow(ms).day;
   const iso=q.match(/\d{4}-\d\d-\d\d/)?.[0];
@@ -326,6 +327,47 @@ function requestDate(q:string,ms:number) {
     month>=0?`${year}-${String(month+1).padStart(2,"0")}-${number?.padStart(2,"0")??"01"}`:shift);
   return {today,target,month:q.includes("прошл")&&q.includes("месяц")?new Date(Date.parse(today.slice(0,7)+"-01T00:00:00Z")-86400000).toISOString().slice(0,7):target.slice(0,7),
     exact:Boolean(weekday>=0||iso||numeric||number||/сегодня|завтра|вчера/.test(q))};
+}
+
+function isPlanQuestion(q:string,dates:ReturnType<typeof requestDate>) {
+  const schedule=/(?:^|[\s-])(?:план(?:[аеуы])?|график[уе]?|расписани[еюи])(?=$|[\s.,?!:])/.test(q);
+  if(!schedule && /придумай|предложи|посоветуй|иде[яию]|как (?:нам |лучше |красиво )*(?:сня|сним|отсня|засня)/.test(q))return false;
+  return askShoot.test(q) || (schedule && dates.exact) ||
+    (reels.test(q) && (dates.exact || schedule || /запланирован|очеред|остал|предстоит/.test(q)));
+}
+
+const agendaWords=new Set(`а и так ну там еще тогда же снова все весь вообще то осталось остается остались остальные дальше
+вечером нашей наш наши предстоит намечено намечены контент стоят отснять отснимаем заснять записать
+отснимем снимать снимается снимаются снимаю сниматься напиши подскажи скажи напомни покажи пришли
+помощница слушай привет пожалуйста мне нам нас мы у по из на в с к давай сейчас какие какой каких
+что сколько есть стоит будем будет запланировано план список очередь надо нужно должны собираемся
+снимаем снять снимем видео сегодня завтра послезавтра вчера понедельник вторник среду четверг
+пятницу субботу воскресенье этот эту следующую следующий января февраля марта апреля мая июня июля
+августа сентября октября ноября декабря`.split(/\s+/));
+const agendaForm=/^(?:сегодняшн(?:ие|ий|ему)|план[ауеы]|график[еу]?|расписани[еюи]|запланирован[ыа]?|съем(?:ки|ка|ок|ку|ках|кам|ке)|р[ие]л[сз](?:ы|а|ов|ам|ами|ах|у)?|reels?|ролик(?:и|ов|ам|а)?|[0-9]{1,4})$/;
+type Agenda={day:string;reelsOnly:boolean};
+function dayAgenda(q:string,dates:ReturnType<typeof requestDate>,prior?:Agenda):Agenda|null {
+  // A date-only reply in the same thread can reuse the filter, never the data.
+  const follow=prior && /^(?:а |и )?(?:на )?(?:сегодня|завтра|послезавтра|вчера|еще|что еще)$/.test(plain(q));
+  if(!follow && !isPlanQuestion(q,dates))return null;
+  if(!dates.exact && /[0-9]|январ|феврал|март|апрел|мая|июн|июл|август|сентябр|октябр|ноябр|декабр/.test(q))return null;
+  // Cast, location, advice, metrics and publication requests require more than a list.
+  if(!plain(q).split(" ").every(word=>agendaWords.has(word)||agendaForm.test(word)))return null;
+  if(follow && prior)return {...prior,day:dates.exact?dates.target:prior.day};
+  return {day:dates.target,reelsOnly:reels.test(q)};
+}
+
+async function readDayAgenda(agenda:Agenda,get:Reader):Promise<DeskAnswer> {
+  const source=factory+"/plan";
+  const {day,reelsOnly}=agenda;
+  if(!Number.isFinite(Date.parse(day))||new Date(day).toISOString().slice(0,10)!==day)
+    return {text:"Такой даты в календаре нет. Проверь число и месяц.",source};
+  try {
+    const view=planView(await factoryClient(get)("growth-workspace"));
+    return {text:shootList(view,day,reelsOnly),source};
+  } catch {
+    return {text:"Контент-план сейчас недоступен. Не удалось проверить очередь съёмок.",source};
+  }
 }
 
 function questionRank(query:string){
@@ -372,11 +414,6 @@ async function secretaryAnswer(message:string,ms:number,history:Turn[],quote:str
   const wantsMeet=/посетил|зарегистрир|сколько.{0,45}(?:встреч|приш|было|участник|человек|гостей)|регистрац|посещ|записа[нлв]|запись на|записи на|воронк|пришло|явк|календарь встреч/.test(topic);
   const wantsIdeas=/библиотек|референс|прототип|подборк|вирус|тренд|залетел|виральн|скаут|разбор/.test(topic);
   const wantsWork=/слайд|дизайн|постер|сторис|баннер|производств|студи|завод|фабрик|карусел|(?:^|\s)готов|задач|производств|статус|материал|файл|черновик|монтаж|согласован|сценари|кадр|рилс|reel|ролик|видео|стать|клип|дубл|youtube|ютуб|фото|проект/.test(topic);
-  // Use a deterministic list only for a plain shooting agenda. Extra qualifiers
-  // (e.g. solo, cast, location, props) need analysis of the scripts and shots.
-  const simple=askShoot.test(q) && plain(q).split(" ").every(word=>
-    /^(?:скажи|напомни|покажи|пришли|помощница|слушай|привет|пожалуйста|мне|нам|нас|мы|у|по|из|на|в|давай|сейчас|какие|какой|каких|что|сколько|есть|стоит|будем|будет|запланировано|план|список|очередь|надо|нужно|должны|собираемся|снимаем|снять|снимем|съем(?:ки|ка|ок|ку)|видео|рилс[ыа]?|рилсов|reels?|ролик(?:и|ов)?|сегодня|завтра|послезавтра|понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье|этот|эту|следующую|следующий|[0-9]{1,4}|января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)$/.test(word)) &&
-    (dates.exact||!/[0-9]/.test(q));
   const source=factory+"/plan";
   const missing:string[]=[];
   async function take(name:string,route:string) {
@@ -386,9 +423,9 @@ async function secretaryAnswer(message:string,ms:number,history:Turn[],quote:str
   try{view=planView(await read("growth-workspace"));}catch {missing.push("контент-план");}
   const named=view?.cards.some(c=>directRank(c.title)>0);
   if(!follow&&!business.test(q)&&!named&&!wantsStats&&!wantsIdeas&&!wantsMeet&&!wantsWork&&!askShoot.test(q))return null;
-  const onlyReels=/рилс|reel|ролик/.test(q);
+  const onlyReels=reels.test(q);
   const shootingList=view?shootList(view,dates.target,onlyReels):"Контент-план сейчас недоступен. Не удалось проверить очередь съёмок.";
-  if(simple) return {text:shootingList,source};
+  if(!view && isPlanQuestion(q,dates)) return {text:shootingList,source};
   const facts:Row={todayMoscow:dates.today,targetDate:dates.target,missing};
   const focus=plain(q);
   const more=/сценари|роль|роли|голос|кадр|нужен|люд|человек|кем|участ|кто|сним|снять|съем|реплик|текст|детал|реквизит|подроб/.test(topic);
@@ -505,11 +542,13 @@ export function registerCreatorConversation(
     const receipt = text && ctx.message && !("forward_origin" in ctx.message) &&
       ((scope === "private" && ctx.chat?.id === ctx.from?.id) || ctx.chat?.id === QUESTIONS_ADMIN_CHAT_ID)
       ? secretaryLine(text, ctx.update.update_id) : null;
-    if (!receipt && ideas && await ideas.handle(ctx).catch(() => { console.warn("[ideas] reply failed"); return true; })) return;
+    const time=now();
+    const q=(text??"").toLowerCase().replace(/ё/g,"е");
+    const planRequest=!!text && isPlanQuestion(q,requestDate(q,time));
+    if (!receipt && !planRequest && ideas && await ideas.handle(ctx).catch(() => { console.warn("[ideas] reply failed"); return true; })) return;
     if (text === null && !voice) return next();
     const chatId = ctx.chat!.id;
     const updateId = ctx.update.update_id;
-    const time = now();
     const msg = ctx.message!;
     const parent = "reply_to_message" in msg ? msg.reply_to_message : undefined;
     const topic = "is_topic_message" in msg && msg.is_topic_message ? msg.message_thread_id : 0;
@@ -519,7 +558,7 @@ export function registerCreatorConversation(
     const history = sameBot ? chains.get(key(parent.message_id))?.turns ?? [] : [];
     if (seenUpdates.has(updateId)) return;
     if (!receipt) {
-      if (busy.has(chatId) || (!privateOwner && !history.length && recent.has(chatId) && time - recent.get(chatId)! < 2500)) return;
+      if (busy.has(chatId) || (!privateOwner && !planRequest && !history.length && recent.has(chatId) && time - recent.get(chatId)! < 2500)) return;
       busy.add(chatId);
       recent.set(chatId, time);
     }
@@ -529,7 +568,7 @@ export function registerCreatorConversation(
     try {
       let reply: string;
       let answered = false;
-      let input=text??"",desk:DeskAnswer|null=null;
+      let input=text??"",desk:DeskAnswer|null=null,agenda:Agenda|null=null;
       try {
         if(voice) {
           input=(await (options.transcribe??transcribeScheduleVoice)(bot.telegram,voice,keys,env.telegramProxyUrl)).trim().slice(0,2000);
@@ -539,10 +578,23 @@ export function registerCreatorConversation(
         const follow=privateOwner && !parent && lastDesk && time-lastDesk.at<600000 &&
           /^(?:а |и |кто |что (?:с |по |нуж)|сколько|кого |какие |дай |покажи |напомни |подробнее|раскрой|для |по |перв|втор|трет|четв)/iu.test(input);
         const threadHistory=follow&&lastDesk?[lastDesk.turn]:history;
-        if(privateOwner&&!receipt) {
-          desk=await secretaryAnswer(input,time,threadHistory,quote,options.readFactory??fetch,options.complete??runChatCompletion,keys);
+        const adminOwner=scope==="group" && !!text && chatId===QUESTIONS_ADMIN_CHAT_ID &&
+          !("forward_origin" in msg) && !("forward_from" in msg) && !("forward_from_chat" in msg);
+        let restricted:string|null=null;
+        if(!receipt) {
+          const query=voice?input.toLowerCase().replace(/ё/g,"е"):q;
+          const prior=threadHistory.at(-1)?.agenda;
+          if(privateOwner||adminOwner)agenda=dayAgenda(query,requestDate(query,time),prior);
+          if(agenda) {
+            desk=await readDayAgenda(agenda,options.readFactory??fetch);
+          } else if(privateOwner) {
+            desk=await secretaryAnswer(input,time,threadHistory,quote,options.readFactory??fetch,options.complete??runChatCompletion,keys);
+          } else if(planRequest || prior || /контент[ -]?план|ситцентр|из студии/.test(query)) {
+            restricted=adminOwner?"В чате админов могу показать список съёмок на день. Подробности по плану проверю в личке.":
+              "В этом чате я не показываю внутренний план. Запроси его у меня в личке.";
+          }
         }
-        reply=receipt??(desk ? (desk.text.length>3950?desk.text.slice(0,3900)+"…\nПолный список в источнике.":desk.text)+"\n\n"+desk.source :
+        reply=receipt??restricted??(desk ? (desk.text.length>3950?desk.text.slice(0,3900)+"…\nПолный список в источнике.":desk.text)+"\n\n"+desk.source :
           await generateCreatorOrganizerReply(keys,input,options.complete,quote,history));
         answered = true;
       } catch {
@@ -560,7 +612,7 @@ export function registerCreatorConversation(
         console.warn("[organizer] Reply delivery failed; no automatic retry");
       });
       if (sent && answered) {
-        const turn={proposal:sanitizeOrganizerInput(input),answer:reply,...(desk?{desk:true}:{})};
+        const turn={proposal:sanitizeOrganizerInput(input),answer:reply,...(desk?{desk:true}:{}),...(agenda?{agenda}:{})};
         if(privateOwner) lastDesk=desk?{at:now(),turn}:undefined;
         const turns = [...history,turn];
         chains.set(key(sent.message_id),{expires:now()+3600000,turns:turns.length<=5 ? turns : [turns[0],...turns.slice(-4)]});
