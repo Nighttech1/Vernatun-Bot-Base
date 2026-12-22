@@ -214,6 +214,7 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
     return created?"started":"queued";
   }
   const stages:Record<string,string>={
+    questions:"Обновляю семь вопросов и проверяю переводы. Статья, иллюстрации и словарь сохранены.",
     agenda:"Сверяю тему и примечание в расписании.",
     writing:"Проверяю источники и пишу текст.",
     planning:"Выбираю фрагменты статьи для новых иллюстраций. Текст сохранён.",
@@ -225,6 +226,7 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
     ready:"Проверка пройдена. Подготавливаю превью.",
   };
   const reasons:Record<string,string>={
+    questions:"Не удалось получить семь новых вопросов с переводом. Статья сохранена.",
     photos:"Пока нет подходящей иллюстрации с проверенной подписью.",
     illustrating:"Не удалось подготовить иллюстрацию. Текст сохранён.",
     language:"Нужна дополнительная проверка слов или переводов.",
@@ -242,7 +244,7 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
     translations:"перевод",vocabulary:"словарь B1–B2",feedbackApplied:"учёт замечаний",
   };
   const stepNames:Record<string,string>={
-    agenda:"сверка расписания",writing:"текст и источники",planning:"план иллюстраций",
+    questions:"обновление семи вопросов",agenda:"сверка расписания",writing:"текст и источники",planning:"план иллюстраций",
     photos:"поиск фото",polishing:"проверка фото",illustrating:"создание рисунка",
     checking:"проверка редактора",repair:"исправление замечаний",ready:"передача в бот",
   };
@@ -481,11 +483,18 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       const v=await loadVersion(root,m.id);
       if (!isReview(v)) return;
       const d=await read(named(v,"decision"));
-      // Restore the editorial pass lost to a pre-review retry in the delivered draft.
-      if(!d && m.id==="V-202612-ART-222000" && normalize(m.title)==="пока мы вместе" &&
-          v.article.revision===14 && ownerDraft(v) && (await read(named(v,"preview")))?.hash===v.hash &&
+      // Resume just the owner's paused question replacement from the old worker.
+      if(m.id==="V-202612-ART-222000" && v.article.revision===16 && ownerDraft(v) &&
+          d?.id===m.id && d.revision===16 && d.hash===v.hash && d.action==="changes" && d.scope==="owner" &&
+          normalize(String(d.comment))==="обнови только вопросы" && (await read(named(v,"preview")))?.hash===v.hash &&
           !await read(named(v,"telegram")) && !await read(named(v,"site")) && !await read(named(v,"telegram-sending"))) {
-        if(await decide(v,undefined,false,true)) await progress(m);
+        const state=await read(path.join(v.dir,"article-status.json"));
+        if(state?.stage==="paused" && state.reason==="format" && state.revision===17 && state.cycle===1 &&
+           (state.generation??0)===0 && !await generation(v.dir,16,d) && await current(v)) {
+          const retry=(await progress(m))?.restart;
+          if(retry?.record.cycle===1 && retry.record.generation===0 && await once(retry.retryFile,retry.record))
+            watch(m,retry.record.at+windowMs);
+        }
         return;
       }
       if (!d) await preview(v);
@@ -602,7 +611,8 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       const comment=("voice" in msg ? await (options.transcribe ?? transcribeScheduleVoice)(telegram,msg.voice,keys,env.telegramProxyUrl) : msg.text).trim();
       if (!comment || comment.length>4000 || comment.startsWith("/")) {await ctx.reply("Пришлите замечания в ответ на запрос, до 4000 символов.");return;}
       const images=target.images===true;
-      const note=ownerDraft(v)?"Приняла. Внесу только твои правки и пришлю новую версию.":images?"Подбираю новые иллюстрации с подписями. Текст останется прежним.":"Замечания переданы редакции. Новая версия придёт на согласование.";
+      const note=!images && normalize(comment).replace(/[.!?]+$/u,"")==="обнови только вопросы"?
+        "Обновлю только семь вопросов на армянском и русском. Текст, иллюстрации, словарь и источники сохраню.":ownerDraft(v)?"Приняла. Внесу только твои правки и пришлю новую версию.":images?"Подбираю новые иллюстрации с подписями. Текст останется прежним.":"Замечания переданы редакции. Новая версия придёт на согласование.";
       if (!await decide(v,comment,images)) {await ctx.reply(stale);return;}
       await ctx.reply(note,{reply_markup:{inline_keyboard:[[{text:"Статус статьи",callback_data:"art:menu"}]]}});
     } catch { await ctx.reply("Не удалось обработать замечания. Ответьте текстом на запрос или повторно откройте /articles."); }

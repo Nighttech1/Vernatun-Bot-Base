@@ -325,15 +325,21 @@ def word_key(text):
     require(lemma not in BEGINNER_WORDS,'beginner_word')
     return lemma
 
+def question_blocks(questions):
+    require(isinstance(questions,list) and len(questions)==7,'lesson_size')
+    tail=[]
+    for i,pair in enumerate(questions,1):
+        require(isinstance(pair,dict) and all(isinstance(pair.get(k),str) for k in ('hy','ru')),'question_order')
+        tail.extend([dict(type='p',text=f"{i}. {pair['hy'].strip()}"),dict(type='p',text=pair['ru'].strip())])
+    return tail
+
 def lesson(words,questions):
     require(isinstance(words,list) and len(words)==5 and isinstance(questions,list) and len(questions)==7,'lesson_size')
     tail=[dict(type='h2',text=VOCAB)]
     for item in words:
         tail.append(dict(type='p',text=word_line(item)))
     tail.append(dict(type='h2',text=HEADING))
-    for i,pair in enumerate(questions,1):
-        require(isinstance(pair,dict) and all(isinstance(pair.get(k),str) for k in ('hy','ru')),'question_order')
-        tail.extend([dict(type='p',text=f"{i}. {pair['hy'].strip()}"),dict(type='p',text=pair['ru'].strip())])
+    tail.extend(question_blocks(questions))
     check_lesson(tail)
     return tail
 
@@ -511,6 +517,38 @@ PHOTO_POLICY='illustrations-v6'
 def checked_gallery(a):
     return a.get('illustrationsChecked') is True and a.get('photoPolicy')==PHOTO_POLICY
 
+def question_job(job):
+    # Only an unambiguous replacement. Never discard additional requests or
+    # reinterpret a full restart, an illustration edit or editor feedback.
+    if generation(job) or job[1].get('format')!=FORMAT: return False
+    text=' '.join(job[2].lower().replace('ё','е').split()).strip(' .,!?')
+    return bool(re.fullmatch(
+        r'(?:пожалуйста[, ]+)?(?:(?:обнови|замени|смени|поменяй|перепиши|переделай|перегенерируй|сделай|дай|придумай)(?:те)? )?'
+        r'(?:(?:только|лишь|просто|все|новые|другие|семь|7|блок) ){0,5}вопрос(?:ы|ов)'
+        r'(?: для обсуждения)?(?:[, ]+пожалуйста)?',text))
+
+def question_source(old):
+    return sha(json.dumps(old,ensure_ascii=False,sort_keys=True).encode())
+
+def replace_questions(old,rev,pairs):
+    # Construct from the owner's original. The model never owns any other field.
+    require(old['revision']+1==rev and old['format']==FORMAT)
+    tail=question_blocks(pairs)
+    def key(b):
+        return re.sub(r'[\W_]+','',re.sub(r'^\d+[.)]\s*','',b['text']).casefold().replace('ё','е'))
+    before={key(b) for b in old['blocks'][-14:]}
+    require(not any(key(b) in before or re.search(r'[<>]|https?://',b['text']) for b in tail),'repeat')
+    blocks=[dict(b) for b in old['blocks'][:-14]]+tail
+    check_lesson(blocks)
+    for b in blocks:
+        if b['type']=='image':
+            prefix=f"media/v{old['revision']}-"
+            require(b['file']==b['url'] and b['file'].startswith(prefix))
+            b['url']=b['file']=f'media/v{rev}-'+b['file'][len(prefix):]
+    result=dict(old,revision=rev,blocks=blocks)
+    require(word_count(result)<=MAX_WORDS,'reading_time')
+    return result
+
 def import_ready(d,jobs=JOBS):
     job=requested(d)
     if not job: return
@@ -518,9 +556,22 @@ def import_ready(d,jobs=JOBS):
     src=job_dir(jobs,d,rev,generation(job))
     if not src.is_dir() or src.is_symlink(): return
     meta=read(d/'meta.json')
-    a=read(src/'ready.json')
-    choice=not a
-    if choice:
+    only_questions=question_job(job)
+    if only_questions:
+        cycle,_=window(d,rev,0)
+        patch=read(src/f'questions-{cycle}.json')
+        if not patch or patch.get('source')!=question_source(job[1]): return
+        a=replace_questions(job[1],rev,patch['questions'])
+        choice=a.get('ownerChoice') is True
+        if choice:
+            previous=d/f'notes-{rev-1}.json'
+            require(not previous.is_symlink() and previous.stat().st_size<=40000)
+            notes=previous.read_bytes()
+            require(sha(notes)==a['notesHash'])
+    else:
+        a=read(src/'ready.json')
+        choice=not a
+    if choice and not only_questions:
         if not MEETING_ID.fullmatch(d.name): return
         cycle,start=window(d,rev,generation(job))
         state=read(src/'state.json')
@@ -535,14 +586,14 @@ def import_ready(d,jobs=JOBS):
         a=offer['article']
         notes=json.dumps(offer['notes'],ensure_ascii=False).encode()
         require(sha(notes)==a['notesHash'] and len(notes)<=40000)
-    elif MEETING_ID.fullmatch(d.name):
+    elif not only_questions and MEETING_ID.fullmatch(d.name):
         if not checked_gallery(a): return
         require(a.get('format')==FORMAT)
     require(a.get('genre')==job_genre(job),'genre_mismatch')
     images=validate(a,meta,rev,choice=choice)
     if MEETING_ID.fullmatch(d.name):
         if a.get('imageOnly'): require(job[1].get('format')==FORMAT,'missing_original')
-        if job[1].get('format')==FORMAT and (image_only(job[2]) or a.get('imageOnly')):
+        if not only_questions and job[1].get('format')==FORMAT and (image_only(job[2]) or a.get('imageOnly')):
             require(text_payload(a)==text_payload(job[1]),'copy_changed')
         if generation(job):
             require(not a.get('imageOnly'),'invalid_restart')
@@ -556,6 +607,9 @@ def import_ready(d,jobs=JOBS):
             os.chown(d/'media',-1,ROOT.stat().st_gid,follow_symlinks=False)
     for b in images:
         f=src/Path(b['file']).name
+        if only_questions:
+            require(not (d/'media').is_symlink())
+            f=d/'media'/Path(b['file']).name.replace(f'v{rev}-',f'v{rev-1}-',1)
         require(not f.is_symlink() and f.is_file() and 5000<f.stat().st_size<9900000)
         data=f.read_bytes()
         require(sha(data)==b['sha256'] and data.startswith((b'\xff\xd8\xff',b'\x89PNG\r\n\x1a\n')))
@@ -566,8 +620,9 @@ def import_ready(d,jobs=JOBS):
     atomic(marker,dict(at=int(time.time()*1000)))
     try:
         if requested(d)!=job: return
+        if (choice or only_questions) and window(d,rev,generation(job))[0]!=cycle: return
         if choice:
-            if window(d,rev,generation(job))[0]!=cycle or (src/'ready.json').exists(): return
+            if not only_questions and (src/'ready.json').exists(): return
             atomic(d/f'notes-{rev}.json',notes)
         if rev>1: atomic(d/f'article-{rev-1}.json',(d/'article.json').read_bytes())
         atomic(d/'article.json',a)
@@ -595,9 +650,9 @@ def ensure_group(d,root=ROOT):
 
 # Only the importer can read the private workspace and write to the bot spool.
 # The public status never contains model messages, owner comments or draft text.
-STAGES={'illustrating','planning','writing','photos','polishing','checking','repair','retry','paused','ready','agenda'}
+STAGES={'questions','illustrating','planning','writing','photos','polishing','checking','repair','retry','paused','ready','agenda'}
 ISSUES=('genreFit','angleFit','facts','images','captions','layout','copy','meeting','armenian','focusUsed','noFoodDrift','questions','translations','vocabulary','feedbackApplied')
-CAUSES={'deadline','illustrating','sources','photos','language','review','agenda','service','timeout','format'}
+CAUSES={'questions','deadline','illustrating','sources','photos','language','review','agenda','service','timeout','format'}
 def sync_status(d,jobs=JOBS):
     job=requested(d)
     if not job: return
