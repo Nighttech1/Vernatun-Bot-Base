@@ -344,20 +344,23 @@ try{
     await fs.mkdir(folder);
     const put=async(file:string,data:any)=>fs.writeFile(path.join(folder,file),JSON.stringify(data));
     await put("meta.json",{id:key,start:meeting.meetingStart,title:meeting.topicTitle,kind:"meeting"});
-    await put("article.json",{...article,id:key,revision:13,genre:"info",ownerChoice:true,editorAccepted:false,notesHash:"a".repeat(64)});
+    const notes={remarks:["Сверить данные и связать абзацы"],issues:["facts","genreFit"]};
+    await put("notes-14.json",notes);
+    await put("article.json",{...article,id:key,revision:14,genre:"info",ownerChoice:true,editorAccepted:false,notesHash:digest(Buffer.from(JSON.stringify(notes)))});
     const previous=await loadVersion(root,key);
-    await put("preview-13.json",{hash:previous.hash});
-    await put("decision-13.json",{id:key,revision:13,hash:previous.hash,at:Date.now(),action:"changes",scope:"fresh",genre:"info"});
+    await put("preview-14.json",{hash:previous.hash});
+    await put("telegram-sending-14.json",{hash:previous.hash});
     await desk.poll();
-    await assert.rejects(fs.access(path.join(folder,"article-fresh-13-2.json")));
-    await put("article-status.json",{revision:14,generation:1,cycle:0,stage:"paused"});
+    await assert.rejects(fs.access(path.join(folder,"decision-14.json")));
+    await fs.unlink(path.join(folder,"telegram-sending-14.json"));
     await desk.poll();
-    const first=JSON.parse(await fs.readFile(path.join(folder,"article-fresh-13-2.json"),"utf8"));
-    assert.equal(first.action,"changes");assert.equal(first.genre,"info");assert.equal(first.scope,"fresh");
+    const decision=()=>fs.readFile(path.join(folder,"decision-14.json"),"utf8");
+    const first=JSON.parse(await decision());
+    assert.equal(first.action,"changes");assert.equal(first.scope,"editor");
     assert.equal(first.hash,previous.hash);
     await init().poll();
-    await assert.rejects(fs.access(path.join(folder,"article-fresh-13-3.json")));
-    await assert.rejects(fs.access(path.join(folder,"telegram-13.json")));
+    assert.deepEqual(JSON.parse(await decision()),first);
+    await assert.rejects(fs.access(path.join(folder,"telegram-14.json")));
   } finally { Date.now=dateNow; }
   console.log("OK dry run · five genres before manual and scheduled starts, full restart vs image-only, owner-only native interleaved photo, voice, text, stale callbacks, decision + site hash, one channel receipt after restart, changed media blocked. Offline only.");
 }finally{await fs.rm(root,{recursive:true,force:true});}
