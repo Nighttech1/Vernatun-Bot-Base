@@ -344,16 +344,16 @@ try{
     await fs.mkdir(folder);
     const put=async(file:string,data:any)=>fs.writeFile(path.join(folder,file),JSON.stringify(data));
     await put("meta.json",{id:key,start:meeting.meetingStart,title:meeting.topicTitle,kind:"meeting"});
-    await put("article.json",{...article,id:key,revision:11,ownerChoice:true,editorAccepted:false,notesHash:"a".repeat(64)});
+    await put("article.json",{...article,id:key,revision:12,genre:"info",languageChecked:true,topicChecked:true,reviewedByEditor:true});
     const previous=await loadVersion(root,key);
-    await put("preview-11.json",{hash:previous.hash});
+    await put("preview-12.json",{hash:previous.hash});
     await desk.poll();
-    const first=JSON.parse(await fs.readFile(path.join(folder,"decision-11.json"),"utf8"));
+    const first=JSON.parse(await fs.readFile(path.join(folder,"decision-12.json"),"utf8"));
     assert.equal(first.action,"changes");assert.equal(first.genre,"info");assert.equal(first.scope,"fresh");
     assert.equal(first.hash,previous.hash);
     await init().poll();
-    await assert.rejects(fs.access(path.join(folder,"article-fresh-11-2.json")));
-    await assert.rejects(fs.access(path.join(folder,"telegram-11.json")));
+    await assert.rejects(fs.access(path.join(folder,"article-fresh-12-2.json")));
+    await assert.rejects(fs.access(path.join(folder,"telegram-12.json")));
   } finally { Date.now=dateNow; }
   console.log("OK dry run · five genres before manual and scheduled starts, full restart vs image-only, owner-only native interleaved photo, voice, text, stale callbacks, decision + site hash, one channel receipt after restart, changed media blocked. Offline only.");
 }finally{await fs.rm(root,{recursive:true,force:true});}

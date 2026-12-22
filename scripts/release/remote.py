@@ -324,7 +324,7 @@ def inspect_editorial():
                 if start.is_file() and receipt.is_file() and not start.is_symlink() and not receipt.is_symlink():
                     report('EDITORIAL delivery seconds',round(receipt.stat().st_mtime-start.stat().st_mtime))
             report('EDITORIAL revision',revision,'food markers',sum(len(food.findall(x)) for x in parts),'body blocks',sum(bool(food.search(b.get('text',''))) for b in blocks[:-8]),'preview', (entry/f'preview-{revision}.json').is_file())
-            if revision==11:
+            if revision==12:
                 report('EDITORIAL preset matches',entry.name=='V-202612-ART-222000' and ' '.join(json.loads(meta.read_bytes())['title'].casefold().split())=='пока мы вместе')
             if article.get('ownerChoice') is True:
                 report('EDITORIAL owner choice','notes', (entry/f'notes-{revision}.json').is_file(), 'images',len(photos))
@@ -376,15 +376,22 @@ if desk.upcoming(m):
                 flags={'photos':'фото|кадр|галере|изображ|сним|иллюстр|photo|image','access':'не вижу|не прилож|недоступ|не откры|не получ|невозможно|отсутств','format':'формат|структур','research':'источник|ссылк|проверить|доказ|факт','words':'лекси|словар|слов|b1|b2','translation':'перевод|армянск'}
                 report('EDITORIAL revision feedback',*[k for k,v in flags.items() if re.search(v,why)])
                 st=status_file(job/'state.json')
-                if st and st.get('stage') in ('planning','writing','photos','illustrating','polishing','checking','repair','retry','paused','ready','agenda'):
+                if st and st.get('stage') in ('planning','writing','photos','illustrating','polishing','checking','repair','retry','paused','ready','agenda','choice'):
                     report('EDITORIAL live stage',st['stage'])
                 p=status_file(job/'progress.json')
                 cache=status_file(job/'resume.json')
+                if type(st.get('cycle')) is int:
+                    budget=status_file(job/('editor-budget-'+str(st['cycle'])+'.json'))
+                    if budget:
+                        report('EDITORIAL budget','writer',budget.get('author')==1,'return',budget.get('return')==1,
+                               'reviews',budget.get('reviews') if budget.get('reviews') in (1,2) else 0,
+                               'parallel language',cache.get('proofed') is True)
                 # Only emit fixed check names and intervals, never free-form remarks or paths.
                 keys='genreFit angleFit facts images captions layout copy meeting armenian focusUsed noFoodDrift questions translations vocabulary feedbackApplied'.split()
                 checks=sorted((f for f in job.glob('review-*.json') if not f.is_symlink() and f.is_file()),key=lambda f:f.stat().st_mtime)
                 for index,f in enumerate(checks[-6:],1):
                     data=status_file(f)
+                    report('EDITORIAL corrections',index,'applied',data.get('fixesApplied') is True,'lesson only',data.get('lessonOnly') is True)
                     report('EDITORIAL pass',index,'age seconds',int(now-f.stat().st_mtime),
                            'remarks',bool(data.get('remarks')),'failed',*[k for k in keys if data.get(k) is False],
                            'missing',*[k for k in keys if k not in data])

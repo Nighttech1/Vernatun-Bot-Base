@@ -481,10 +481,11 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       const v=await loadVersion(root,m.id);
       if (!isReview(v)) return;
       const d=await read(named(v,"decision"));
-      // One already supplied choice, scoped to the previously delivered December draft.
+      // One owner-requested benchmark, scoped to the delivered information article.
       // A subsequent vote, revision, restart or different meeting cannot replay it.
       if(!d && m.id==="V-202612-ART-222000" && normalize(m.title)==="пока мы вместе" &&
-          v.article.revision===11 && ownerDraft(v) && (await read(named(v,"preview")))?.hash===v.hash) {
+          v.article.revision===12 && readyForReview(v) && (await read(named(v,"preview")))?.hash===v.hash &&
+          !await read(named(v,"telegram")) && !await read(named(v,"site")) && !await read(named(v,"telegram-sending"))) {
         if(await once(named(v,"decision"),{...stamp(v),at:Date.now(),action:"changes",scope:"fresh",genre:"info"})){
           await progress(m);
         }
