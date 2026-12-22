@@ -95,6 +95,29 @@ try{
   await Promise.all([click(retry),click(retry)]);
   assert.equal((await read("article-retry-1-0.json")).revision,1);
   assert.equal(replies.filter(x=>x.text.startsWith("Возобновляю")).length,1);
+  // No worker heartbeat is required to enforce a deadline. A retry ticket starts
+  // a new clock even when the stale previous state has not yet been replaced.
+  const ticket=await read("article-retry-1-0.json");
+  const clock=Date.now;
+  try {
+    Date.now=()=>ticket.at+599999;
+    await menu();
+    assert.doesNotMatch(replies.at(-1).text,/Прошло 10 минут/);
+    Date.now=()=>ticket.at+600000;
+    await menu();
+    assert.match(replies.at(-1).text,/Прошло 10 минут.*ожидание запуска службы/);
+    await write("article-status.json",{...status,cycle:1,stage:"repair",issues:["facts","vocabulary","PRIVATE"]});
+    await menu();
+    assert.match(replies.at(-1).text,/факты и источники.*словарь/);
+    assert.doesNotMatch(replies.at(-1).text,/PRIVATE/);
+    const resume=replies.at(-1).extra.reply_markup.inline_keyboard[0][0];
+    assert.equal(resume.text,"Продолжить");
+    await click(resume.callback_data);
+    await click(resume.callback_data);
+    assert.equal((await read("article-retry-1-1.json")).cycle,1);
+    await menu();
+    assert.doesNotMatch(replies.at(-1).text,/Прошло 10 минут/);
+  } finally {Date.now=clock;}
   const meta=await read("meta.json");
   assert.equal(meta.focus,"PRIVATE");
   assert.ok(!JSON.stringify(meta).includes("PAYMENT"));

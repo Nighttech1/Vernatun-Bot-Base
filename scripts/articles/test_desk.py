@@ -522,6 +522,85 @@ class MagazineTests(unittest.TestCase):
             produce.generate(self.meta,requested(self.d),self.work)
         self.assertEqual(self.steps,[produce.POLISH,produce.EDITOR])
         self.assertTrue(read(self.work/'ready.json')['reviewedByEditor'])
+    def test_deadline_in_queue_and_during_review(self):
+        now=time.time()
+        atomic(self.d/'article-request.json',dict(self.request,at=(now-601)*1000))
+        job=requested(self.d)
+        produce.run_window(self.d,self.meta,job,self.work,0,0)
+        self.assertFalse(self.steps)
+        self.assertEqual(read(self.work/'state.json')['reason'],'deadline')
+        self.assertIsNone(produce.schedule(self.d,self.work,1))
+        ticket=dict(id=self.d.name,revision=1,cycle=0,generation=0,at=(now-592)*1000)
+        atomic(self.d/'article-retry-1-0.json',ticket)
+        clock=[0]
+        def tick(task,data,images=()):
+            self.assertLessEqual(produce.remaining(240),8.1)
+            result=self.ai(task,data,images)
+            if task==produce.EDITOR: clock[0]+=10
+            return result
+        with patch.object(produce.time,'monotonic',side_effect=lambda:clock[0]),patch.object(produce,'run',tick):
+            produce.run_window(self.d,self.meta,job,self.work,*produce.schedule(self.d,self.work,1))
+        state=read(self.work/'state.json')
+        self.assertEqual((state['stage'],state['last'],state['reason'],state['cycle']),('paused','checking','deadline',1))
+        self.assertFalse((self.work/'ready.json').exists())
+        self.assertIsNone(produce.expires.get())
+        atomic(self.d/'article-retry-1-1.json',dict(ticket,cycle=1,at=now*1000))
+        produce.run_window(self.d,self.meta,job,self.work,*produce.schedule(self.d,self.work,1))
+        self.assertTrue(read(self.work/'ready.json')['reviewedByEditor'])
+        self.assertEqual(self.steps.count(produce.WRITER),1)
+        self.assertEqual(self.steps.count(produce.POLISH),1)
+
+    def test_late_import_needs_continue(self):
+        now=time.time()
+        atomic(self.d/'article-request.json',dict(self.request,at=now*1000))
+        produce.generate(self.meta,requested(self.d),self.work)
+        with patch.object(desk.time,'time',return_value=now+600):
+            import_ready(self.d,self.root)
+            self.assertFalse((self.d/'article.json').exists())
+            atomic(self.d/'article-retry-1-0.json',dict(id=self.d.name,revision=1,cycle=0,at=(now+601)*1000))
+            import_ready(self.d,self.root)
+        self.assertEqual(read(self.d/'article.json')['revision'],1)
+
+    def test_clock_for_decision_fresh_and_continuation(self):
+        now=time.time()
+        stamp=datetime.datetime.fromtimestamp(now,datetime.timezone.utc).isoformat()
+        atomic(self.d/'decision-9.json',dict(at=stamp,scope='fresh'))
+        self.assertAlmostEqual(desk.window(self.d,10,1)[1],now,places=4)
+        atomic(self.d/'article-fresh-9-2.json',dict(at=(now+20)*1000))
+        self.assertAlmostEqual(desk.window(self.d,10,2)[1],now+20,places=4)
+        ticket=dict(id=self.d.name,revision=10,cycle=0,generation=1,at=(now+10)*1000)
+        atomic(self.d/'article-retry-10-0-fresh-1.json',ticket)
+        self.assertEqual(desk.window(self.d,10,1)[0],1)
+        self.assertEqual(desk.window(self.d,10,2)[0],0)
+
+    def test_partial_repair_keeps_valid_parts_and_photo(self):
+        def run(task,data,images=()):
+            if task==produce.EDITOR and task not in self.steps:
+                self.steps.append(task)
+                return dict(self.flags,facts=False,copy=False,armenian=False,vocabulary=False,remarks=['PRIVATE']),'review-a'
+            if task==produce.REPAIR:
+                self.steps.append(task)
+                if self.steps.count(task)==1:
+                    self.assertEqual(len(data['fields']),6)
+                    return dict(self.draft,title='Сверенный заголовок',words=self.words[:4]),'fix-a'
+                self.assertEqual(data['fields'],['words'])
+                self.assertEqual(data['draft']['title'],'Сверенный заголовок')
+                desk.sync_status(self.d,self.root)
+                state=read(self.d/'article-status.json')
+                self.assertEqual(state['issues'],['vocabulary'])
+                self.assertNotIn('PRIVATE',str(state))
+                return dict(words=self.words),'fix-b'
+            return self.ai(task,data,images)
+        with patch.object(produce,'run',run):
+            produce.run_window(self.d,self.meta,requested(self.d),self.work,0,0)
+        self.assertEqual(self.steps,[produce.WRITER,produce.POLISH,produce.EDITOR,produce.REPAIR,produce.REPAIR,produce.EDITOR])
+        self.assertEqual(read(self.work/'ready.json')['title'],'Сверенный заголовок')
+
+    def test_missing_field_stays_pending(self):
+        fixed,pending,_=produce.repair_parts(self.draft,dict(title='Правильный заголовок'),['title','sources'],self.meta)
+        self.assertEqual(pending,['sources'])
+        self.assertEqual(fixed['title'],'Правильный заголовок')
+
     def test_repair_one_section(self):
         def run(task,data,images=()):
             if task==produce.EDITOR and produce.REPAIR not in self.steps:

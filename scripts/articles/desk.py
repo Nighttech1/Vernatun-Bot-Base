@@ -1,5 +1,5 @@
 """Shared article contract. Only the bot service owns article/decision storage."""
-import stat, unicodedata, csv, hashlib, io, json, os, re, subprocess, tempfile, time
+import contextvars, stat, unicodedata, csv, hashlib, io, json, os, re, subprocess, tempfile, time
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit, unquote
@@ -105,6 +105,42 @@ def generation(job):
 def job_dir(jobs,d,rev,n):
     return jobs/(f'{d.name}-{rev}'+(f'-fresh-{n}' if n else ''))
 
+# The clock is tied to an immutable bot receipt, not a service invocation.
+WINDOW=600
+expires=contextvars.ContextVar('article_expires',default=None)
+class WindowClosed(Exception): pass
+
+def allowance(limit):
+    end=expires.get()
+    if end is None: return limit
+    seconds=end-time.monotonic()
+    if seconds<0.05: raise WindowClosed()
+    return min(limit,seconds)
+
+def window(d,rev,n):
+    base=rev-1
+    vote=read(d/f'decision-{base}.json') if base else {}
+    marker=d/('article-request.json' if not vote else f'decision-{base}.json')
+    if n and not (n==1 and vote.get('scope')=='fresh'):
+        marker=d/f'article-fresh-{base}-{n}.json'
+    cycle=0
+    suffix=f'-fresh-{n}' if n else ''
+    while True:
+        f=d/f'article-retry-{rev}-{cycle}{suffix}.json'
+        retry=read(f)
+        if (retry.get('id'),retry.get('revision'),retry.get('cycle'),retry.get('generation',n))!=(d.name,rev,cycle,n): break
+        cycle+=1
+        marker=f
+    stamp=read(marker).get('at')
+    if isinstance(stamp,str):
+        stamp=datetime.fromisoformat(stamp.replace('Z','+00:00')).timestamp()*1000
+    start=stamp/1000 if isinstance(stamp,(int,float)) and stamp>0 else marker.stat().st_mtime if marker.is_file() else None
+    return cycle,start
+
+def overdue(d,job):
+    _,start=window(d,job[0],generation(job))
+    return start is not None and time.time()>=start+WINDOW
+
 def check_new_copy(a,previous):
     if not previous: return
     def paragraphs(article):
@@ -190,8 +226,9 @@ def focus_signature(meta,note):
 def live_focus(meta):
     for endpoint in ('export?format=csv&gid=0&range=A2:G1999','gviz/tq?tqx=out:csv&gid=0&range=A2:G1999&headers=1'):
         try:
-            raw=subprocess.check_output(['curl','-4fsSL','--proto','=https','--proto-redir','=https','--max-time','18',
-                '--max-filesize','6000000','-H','Cache-Control: no-cache',AGENDA+endpoint],stderr=subprocess.DEVNULL)
+            timeout=allowance(18)
+            raw=subprocess.check_output(['curl','-4fsSL','--proto','=https','--proto-redir','=https','--max-time',str(timeout),
+                '--max-filesize','6000000','-H','Cache-Control: no-cache',AGENDA+endpoint],stderr=subprocess.DEVNULL,timeout=timeout)
             data=raw.decode('utf-8-sig')
         except (UnicodeError,subprocess.SubprocessError): continue
         if not data.lstrip().startswith('<'):
@@ -433,6 +470,7 @@ def import_ready(d,jobs=JOBS):
     rev=job[0]
     src=job_dir(jobs,d,rev,generation(job))
     if not src.is_dir() or src.is_symlink() or not (src/'ready.json').is_file(): return
+    if overdue(d,job): return
     a=read(src/'ready.json')
     if MEETING_ID.fullmatch(d.name):
         if not checked_gallery(a): return  # previous engine, await a fresh review
@@ -463,7 +501,7 @@ def import_ready(d,jobs=JOBS):
     marker=d/'.article-importing'
     atomic(marker,dict(at=int(time.time()*1000)))
     try:
-        if requested(d)!=job: return
+        if requested(d)!=job or overdue(d,job): return
         if rev>1: atomic(d/f'article-{rev-1}.json',(d/'article.json').read_bytes())
         atomic(d/'article.json',a)
     finally:
@@ -491,7 +529,8 @@ def ensure_group(d,root=ROOT):
 # Only the importer can read the private workspace and write to the bot spool.
 # The public status never contains model messages, owner comments or draft text.
 STAGES={'illustrating','planning','writing','photos','polishing','checking','repair','retry','paused','ready','agenda'}
-CAUSES={'illustrating','sources','photos','language','review','agenda','service','timeout','format'}
+ISSUES=('angleFit','facts','images','captions','layout','copy','meeting','armenian','focusUsed','noFoodDrift','questions','translations','vocabulary','feedbackApplied')
+CAUSES={'deadline','illustrating','sources','photos','language','review','agenda','service','timeout','format'}
 def sync_status(d,jobs=JOBS):
     job=requested(d)
     if not job: return
@@ -502,6 +541,8 @@ def sync_status(d,jobs=JOBS):
     if state.get('stage') not in STAGES: return
     out=dict(revision=rev,generation=generation(job),stage=state['stage'],reason=state.get('reason') if state.get('reason') in CAUSES else '',
              cycle=int(state.get('cycle',0)),at=int(state['at']),attempt=int(state.get('attempt',1)))
+    if isinstance(state.get('issues'),list): out['issues']=[key for key in ISSUES if key in state['issues']]
+    if state.get('last') in STAGES: out['last']=state['last']
     if read(d/'article-status.json')!=out: atomic(d/'article-status.json',out)
 
 def collect():
