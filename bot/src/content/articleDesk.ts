@@ -123,6 +123,35 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
   const busy = new Set<string>();
   const requestFile=(id:string)=>path.join(root,id,"article-request.json");
   const replaced=async(v:Version)=>v.article.format!==format && !!await read(requestFile(v.article.id));
+  // Each generation has its own checkpoints. Never overwrite an approval or a
+  // submitted correction. A later full restart takes priority over corrections.
+  async function generation(dir:string,base:number,vote?:RecordFile) {
+    let n=vote?.scope==="fresh"?1:0;
+    while (await read(path.join(dir,`article-fresh-${base}-${n+1}.json`))) n++;
+    return n;
+  }
+  async function restart(m:Meeting,v:Version|null) {
+    const dir=path.join(root,m.id);
+    const base=v?.article.revision??0;
+    const vote=v && await read(named(v,"decision"));
+    if (v && (vote?.action==="approve" || await read(named(v,"telegram")) ||
+        await read(named(v,"telegram-sending")) || await read(named(v,"site")))) return "approved";
+    const record={id:m.id,revision:base,hash:v?.hash??"",action:"changes",scope:"fresh",at:Date.now()};
+    if (v && !vote) {
+      if (await once(named(v,"decision"),record)) return "fresh";
+      return "raced";
+    }
+    if (v && (vote?.action!=="changes" || vote.hash!==v.hash)) return "mismatch";
+    const n=await generation(dir,base,vote??undefined);
+    if (n || !v) {
+      // A double tap while the same start is still queued must not submit twice.
+      const state=await read(path.join(dir,"article-status.json"));
+      const sameRun=state?.revision===base+1 && (state.generation??0)===n;
+      const last=n ? (n===1 && vote?.scope==="fresh"?vote:await read(path.join(dir,`article-fresh-${base}-${n}.json`))) : await read(requestFile(m.id));
+      if (!(sameRun && state?.stage==="paused") && Date.now()-Number(last?.at??Date.now())<(sameRun?5000:60000)) return "queued";
+    }
+    return await once(path.join(dir,`article-fresh-${base}-${n+1}.json`),record)?"fresh":"queued";
+  }
   async function enqueue(m:Meeting,manual:boolean) {
     if (!manual && Date.now()<m.due) return "waiting";
     if (!await seedMeeting(root,m,env.announceSheetWebAppUrl,options.lookup,options.focus)) return "mismatch";
@@ -132,6 +161,24 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       if ((err as NodeJS.ErrnoException).code!=="ENOENT") throw err;
       return null;
     });
+    if (manual && (existing || await read(requestFile(m.id)))) {
+      const result=await restart(m,existing);
+      // The importer may just have finished an older correction. In that case
+      // also supersede its newly arrived revision, subject to the same vote guard.
+      const marker=path.join(root,m.id,".article-importing");
+      for (let i=0;i<80;i++) {
+        const importing=await read(marker);
+        if (!importing || Date.now()-Number(importing.at)>10000) break;
+        if (i===79) throw Error("Importer busy");
+        await new Promise(resolve=>setTimeout(resolve,25));
+      }
+      const latest=await loadVersion(root,m.id).catch((err)=>{
+        if ((err as NodeJS.ErrnoException).code!=="ENOENT") throw err;
+        return null;
+      });
+      if (latest && (latest.hash!==existing?.hash || result==="raced")) return restart(m,latest);
+      return result;
+    }
     if (existing) {
       const vote=await read(named(existing,"decision"));
       if (vote?.action==="approve" || await read(named(existing,"telegram"))) return "approved";
@@ -173,22 +220,28 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
     if (rev!==Number(current?.revision??0)+1 || cycle<0) return;
     const vote=current && await read(path.join(dir,"decision-"+current.revision+".json"));
     if (vote?.action==="approve" || (current?.format===format && vote?.action!=="changes")) return;
-    const retryFile=path.join(dir,"article-retry-"+rev+"-"+cycle+".json");
+    const n=await generation(dir,rev-1,vote);
+    if ((s.generation??0)!==n) return;
+    const suffix=rev+"-"+cycle+(n?"-fresh-"+n:"");
+    const retryFile=path.join(dir,"article-retry-"+suffix+".json");
     const paused=s.stage==="paused",retry=s.stage==="retry";
     if (paused && await read(retryFile)) return {text:"Повторная попытка в очереди."};
     const text=paused||retry ?
       (reasons[String(s.reason)]??"Проверка не завершена.")+(paused?
-        " Подготовка приостановлена. Кнопка «Статья сейчас» возобновит работу.":
+        " Подготовка приостановлена. «Продолжить» сохранит наработки. «Статья сейчас» начнёт с нуля.":
         " Повторю автоматически при следующем запуске службы.") :
       stages[s.stage]??"Подготовка продолжается.";
-    return {text, restart:paused?{retryFile,record:{id:m.id,revision:rev,cycle,at:Date.now()}}:undefined,
-      notice:paused||retry ? path.join(dir,"article-notice-"+rev+"-"+cycle+"-"+s.stage+".json") : undefined};
+    const elapsed=Math.floor((Date.now()-Number(s.at))/60000);
+    const delay=elapsed>=1 && !paused && !retry;
+    return {text:text+(delay?` Этап длится ${elapsed} мин.`:""),
+      restart:paused?{retryFile,callback:`art:retry:${m.id}:${suffix}`,record:{id:m.id,revision:rev,cycle,generation:n,at:Date.now()}}:undefined,
+      notice:paused||retry||elapsed>=2 ? path.join(dir,"article-notice-"+suffix+"-"+(paused||retry?s.stage:"delay")+".json") : undefined};
   }
   async function reportDelay(m:Meeting) {
     if (!owner) return;
     const p=await progress(m);
     if (!p?.notice || await read(p.notice)) return;
-    const markup=p.restart?{text:"📝 Статья сейчас",callback_data:"art:now"}:{text:"Статус статьи",callback_data:"art:menu"};
+    const markup=p.restart?{text:"Продолжить",callback_data:p.restart.callback}:{text:"Статус статьи",callback_data:"art:menu"};
     await telegram.sendMessage(owner,`«${m.title}». ${p.text}`,{reply_markup:{inline_keyboard:[[markup]]}});
     await once(p.notice,{at:Date.now()});
   }
@@ -202,22 +255,29 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       const m=identity(await next());
       if (!m) {await ctx.reply("Пока нет опубликованного анонса предстоящей встречи.");return;}
       const status=await enqueue(m,true);
-      if (status==="ready") {await preview(await load(m.id),true);return;}
-      if (status==="queued") {
-        const p=await progress(m);
-        if (p?.restart) {
-          const claimed=await once(p.restart.retryFile,p.restart.record);
-          await ctx.reply(claimed?"Возобновляю подготовку статьи. Статус доступен в /articles.":"Повторная попытка уже в очереди.");
-          return;
-        }
-        if (p) {await ctx.reply(p.text);return;}
+      if (status==="fresh" || status==="started" || status==="queued") {
+        const message=status==="fresh" ? `Пишу новую статью «${m.title}» с нуля. Заново подберу сюжет, иллюстрации, слова и вопросы. Пришлю на согласование.` :
+          status==="started" ? `Готовлю статью «${m.title}». Превью придёт сюда на согласование.` :
+          (await progress(m))?.text ?? "Задание уже в очереди.";
+        await ctx.reply(message,{reply_markup:{inline_keyboard:[[{text:"Статус статьи",callback_data:"art:menu"}]]}});
+        return;
       }
       await ctx.reply(status==="approved"?"Статья уже одобрена. Повторного выпуска не будет.":
         status==="mismatch"?"Анонс и расписание пока не совпадают. Задание не создано.":
-        status==="started"?`Готовлю статью «${m.title}». Превью придёт сюда на согласование. Этапы подготовки доступны в /articles.`:
-        `Статья «${m.title}» уже в работе. Повторного запуска не будет.`);
+        "Состояние статьи изменилось. Проверьте /articles.");
     } catch {await ctx.reply("Не удалось проверить анонс или запустить статью. Статус доступен в /articles.");}
   }
+  bot.action(/^art:retry:V-\d{6}-ART-\d{6}:\d+-\d+(?:-fresh-\d+)?$/,async ctx=>{
+    await ctx.answerCbQuery().catch(()=>{});
+    if (!privateOwner(ctx)) return;
+    try {
+      const m=identity(await next());
+      const retry=m && await pinned(root,m) && (await progress(m))?.restart;
+      if (!retry || retry.callback!==ctx.match[0]) {await ctx.reply(stale);return;}
+      const claimed=await once(retry.retryFile,retry.record);
+      await ctx.reply(claimed?"Возобновляю подготовку статьи. Статус доступен в /articles.":"Повторная попытка уже в очереди.");
+    } catch {await ctx.reply("Не удалось возобновить подготовку. Проверьте /articles.");}
+  });
   bot.command("article",manualArticle);
   bot.action("art:now",manualArticle);
   async function preview(v:Version, explicit=false) {
@@ -313,10 +373,14 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       if (vote?.action==="approve") {await ctx.reply("Статья уже одобрена.");return;}
       const status=state?.text ?? (await read(requestFile(m.id)) || vote?.action==="changes" ? "Задание в очереди." :
         m.due>=m.start ? "До встречи меньше суток. Доступен ручной запуск." : "Автозапуск "+scheduled+" МСК.");
-      await ctx.reply(`«${m.title}». ${status}`,{reply_markup:{inline_keyboard:[[{text:"📝 Статья сейчас",callback_data:"art:now"}]]}});
+      const row=[{text:"📝 Статья сейчас",callback_data:"art:now"}];
+      if (state?.restart) row.unshift({text:"Продолжить",callback_data:state.restart.callback});
+      await ctx.reply(`«${m.title}». ${status}`,{reply_markup:{inline_keyboard:[row]}});
+
       return;
     }
-    await ctx.reply("Статьи · выберите материал для проверки.",{reply_markup:{inline_keyboard:buttons}});
+    buttons.push([{text:"📝 Статья сейчас",callback_data:"art:now"}]);
+    await ctx.reply("Нажмите на заголовок для просмотра. «Статья сейчас» запустит новую статью с нуля.",{reply_markup:{inline_keyboard:buttons}});
   }
   bot.command("articles",list);
   bot.action("art:menu",list);
@@ -364,7 +428,8 @@ export function registerArticleDesk(bot:Telegraf, env:EnvShape, keys:AiEnvKeys, 
       if (!comment || comment.length>4000 || comment.startsWith("/")) {await ctx.reply("Пришлите замечания в ответ на запрос, до 4000 символов.");return;}
       const images=target.images===true;
       const note=images?"Подбираю новые иллюстрации с подписями. Текст останется прежним.":"Замечания переданы редакции. Новая версия придёт на согласование.";
-      await ctx.reply(await decide(v,comment,images) ? note : stale);
+      if (!await decide(v,comment,images)) {await ctx.reply(stale);return;}
+      await ctx.reply(note,{reply_markup:{inline_keyboard:[[{text:"Статус статьи",callback_data:"art:menu"}]]}});
     } catch { await ctx.reply("Не удалось обработать замечания. Ответьте текстом на запрос или повторно откройте /articles."); }
   });
   return {poll,start() {void poll();return setInterval(poll, 20_000);}};
