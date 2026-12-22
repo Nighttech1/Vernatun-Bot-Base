@@ -366,7 +366,7 @@ await generateCreatorOrganizerReply(keys, "Почему?", async (_transportKeys
     return Response.json({drafts:[]});
   };
   let facts="", update=350;
-  const makeDesk=(scope:"private"|"group")=>{
+  const makeDesk=(scope:"private"|"group",groupId=-701)=>{
     let handler!:Handler;
     registerCreatorConversation({use:(h:Handler)=>{handler=h;}} as unknown as Telegraf,env,keys,scope,{
       now:()=>Date.parse("2026-12-21T21:10:00Z"),readFactory:fakeRead,
@@ -374,7 +374,15 @@ await generateCreatorOrganizerReply(keys, "Почему?", async (_transportKeys
       complete:async(_,o)=>{generated++;facts=o.messages[1]!.content;return {ok:true,content:"Проверила план.",provider:"openai"};}
     });
     return async(text:string,voice=false,uid=42,forward=false)=>{
-      const a=context(text,{uid,group:scope==="group",replyId:scope==="group"?botId:undefined});
+      const mention=text.indexOf("@vernatunbot");
+      const a=context(text,{uid,group:scope==="group",replyId:scope==="group"&&mention<0?botId:undefined,
+        entities:mention<0?[]:[{type:"mention",offset:mention,length:"@vernatunbot".length}]});
+      if(scope==="group") {
+        Object.assign(a.ctx.chat!,{id:groupId});
+        const msg=a.ctx.message!;
+        if ("reply_to_message" in msg && msg.reply_to_message)
+          Object.assign(msg.reply_to_message,{message_id:8,chat:{id:groupId}});
+      }
       Object.assign(a.ctx.update,{update_id:update++});
       const m=a.ctx.message as unknown as Record<string,unknown>;
       if(voice){delete m.text;m.voice={file_id:"fake",duration:4};}
@@ -383,17 +391,43 @@ await generateCreatorOrganizerReply(keys, "Почему?", async (_transportKeys
       return a.replies[0]?.text??"";
     };
   };
+  const ideaBot=harness("group");
+  const idea=context("Как лучше снять эту сцену? @vernatunbot",{group:true,entities:[{type:"mention",offset:"Как лучше снять эту сцену? ".length,length:12}]});
+  Object.assign(idea.ctx.chat!,{id:QUESTIONS_ADMIN_CHAT_ID});
+  await ideaBot.run(idea.ctx);
+  assert.equal(ideaBot.calls.length,1,"Creative requests still reach the conversation");
   const ask=makeDesk("private");
   const first=await ask("Какие у нас рилсы сегодня надо снять?");
   assert.match(first,/22.12.2026[\s\S]*4[\s\S]*Друг[\s\S]*Свидание[\s\S]*Телефон[\s\S]*Семья/);
   assert.doesNotMatch(first,/Другая дата|монтаже|Опубликовано|Согласовано|Старая|Готовый/);
   assert.equal(generated,0);
+  const question="что там еще сегодня по плану рилсов?";
+  const mention=question+" @vernatunbot";
+  const admin=makeDesk("group",QUESTIONS_ADMIN_CHAT_ID);
+  const start=requests;
+  assert.equal(await admin(mention),first);
+  assert.match(await admin("А завтра?"),/Другая дата/);
+  assert.equal(await admin("Что ещё сегодня по плану Reels?"),first);
+  assert.equal(await ask(question),first);
+  assert.equal(await admin("Что с рилсами у нас на сегодня?"),first);
+  assert.match(await admin("А что там ещё сегодня по плану?"),/Друг.*\n.*Свидание/);
+  assert.equal(requests,start+6,"One new board read per list, no other sources");
+  assert.match(await makeDesk("group")(mention),/личке/);
+  assert.match(await admin(mention,false,42,true),/личке/);
+  assert.equal(await admin(mention,false,77),"");
+  assert.match(await admin("Какие рилсы сегодня надо снять в одиночку?"),/личке/);
+  assert.equal(requests,start+6);
+  assert.equal(generated,0);
+  assert.doesNotMatch(first,/secretAdmin|testCookie|abcSuperSecret|оператор|transport-secret/);
+  console.log("OK admin agenda mention, explicit reply, other groups, forwarded requests, exact board list and zero model calls");
   await ask("А кто нужен на второй?");
   assert.match(facts,/оператор и телефон/);
   assert.doesNotMatch(facts,/secretAdmin|testCookie|abcSuperSecret|transport-secret|followers/);
   await ask("Какие рилсы сегодня надо снять в одиночку?");
   assert.match(facts,/одиночку/);
   revision++;board[0]!.column="development";
+  assert.doesNotMatch(await admin(mention),/Друг/);
+  assert.match(await admin("Что по плану рилсов 31.02.2026?"),/Такой даты/);
   assert.doesNotMatch(await ask(" ",true),/Друг/);assert.equal(transcripts,1);
   assert.match(await ask("Покажи план съёмок на завтра"),/Другая дата/);
   assert.match(await ask("Что снимаем в пятницу?"),/25.12.2026/);
@@ -407,6 +441,10 @@ await generateCreatorOrganizerReply(keys, "Почему?", async (_transportKeys
   await ask("Какой статус проекта Друг в Студии?");
   assert.match(facts,/running/);assert.doesNotMatch(facts,/secretAdmin|testCookie/);
   revision=-1;
+  const beforeFailure=generated;
+  assert.match(await admin(mention),/недоступен/);
+  assert.match(await ask(question),/недоступен/);
+  assert.equal(generated,beforeFailure,"Never invent a plan when the board is unavailable");
   assert.match(await ask("Что снимаем сегодня?"),/недоступен/);
   const count=requests;
   await ask("Что снимаем сегодня?",false,77);
