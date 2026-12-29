@@ -486,6 +486,40 @@ const {QUESTIONS_ADMIN_CHAT_ID:id}=await import('./dist/modules/preflightPoster/
 const {DATA_DIR}=await import('./dist/modules/shared/paths.js');
 const {parseMeetingDiscussion}=await import('./dist/modules/preflightPoster/meetingDiscussion.js');
 const fs=await import('node:fs');
+// Only report whether today's slot already has a Telegram receipt.
+try {
+  const today=new Date(Date.now()+10800000).toISOString().slice(0,10);
+  const state=DATA_DIR+'/club-ideas-v1.json';
+  if(fs.lstatSync(state).isFile() && fs.statSync(state).size<5000000){
+    const item=JSON.parse(fs.readFileSync(state,'utf8')).find(x=>x.day===today);
+    if(item?.root)console.log('DAILY_RECEIPT '+today);
+  }
+} catch {}
+// Exercise the installed scheduler without the real chat, history or LLM.
+{
+  const {clubIdeas}=await import('./dist/organizer/creatorConversation.js');
+  const {tmpdir}=await import('node:os');
+  const temp=fs.mkdtempSync(tmpdir()+'/vernatun-ideas-');
+  try {
+    let now=Date.parse('2026-12-29T06:00:00Z');
+    const posts=[];
+    const mock={telegram:{sendMessage:async(chat,text)=>{
+      if(chat!==id)throw Error('wrong destination');
+      posts.push(text);
+      return {message_id:posts.length};
+    }}};
+    const good='Снимем рилс для тех, кто боится говорить по-армянски, и покажем запись в клуб. Посчитаем, сколько новичков пришло по ролику.';
+    const game='На встрече предложим игру в парах и потом выпустим пост. Посчитаем, сколько новичков пришло по ссылке.';
+    const start=()=>clubIdeas(mock,{},async()=>({ok:true,content:posts.length?game:good}),temp,()=>now);
+    await start().tick();
+    await start().tick();
+    now+=86400000;
+    await start().tick();
+    const ok=posts.length===2 && posts[0].endsWith(good) && !posts[1].includes(game) && /запис|визит/iu.test(posts[1]);
+    console.log(ok?'DAILY_ACQUISITION_OK':'DAILY_ACQUISITION_UNVERIFIED');
+  } catch {console.log('DAILY_ACQUISITION_UNVERIFIED');}
+  finally {fs.rmSync(temp,{recursive:true,force:true});}
+}
 for(const dir of ['meeting-discussions','manual-meeting-questions']){
   try {
     const root=DATA_DIR+'/'+dir;
@@ -576,6 +610,9 @@ process.exit(0);
         if re.fullmatch(r'ANNOUNCEMENT_FOUND (MATCH|OTHER) [0-9T:-]+',item): report(item)
     report('GUIDANCE','voice_ready' if 'VOICE_READY' in result else 'voice_unavailable',next((k for k in ('FOCUS_PRESENT','FOCUS_EMPTY','FOCUS_HEADER') if k in result),'sheet_unavailable'))
     report('admin destination verified','ADMIN_POST_OK' in result)
+    report('daily acquisition verified','DAILY_ACQUISITION_OK' in result)
+    for line in result.splitlines():
+        if re.fullmatch('DAILY_RECEIPT [0-9]{4}-[0-9]{2}-[0-9]{2}',line): report('daily post confirmed',line.split()[-1])
     # Only reparse a previous failed candidate in place, without a model call.
     try:
         user=command('systemctl','show','vernatun-announce','--property=User','--value')
